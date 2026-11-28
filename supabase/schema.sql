@@ -84,10 +84,19 @@ create table if not exists public.integrations (
   updated_at timestamptz not null default now()
 );
 
+-- 5B. CATEGORIAS DE ASSUNTOS (CADASTRO ÚNICO ORGANIZACIONAL — A IA NÃO LÊ)
+create table if not exists public.topic_categories (
+  id text primary key,
+  company_id text not null references public.companies(id) on delete cascade,
+  name text not null,
+  created_at timestamptz not null default now()
+);
+
 -- 6. ASSUNTOS, SERVIÇOS E PRODUTOS COM DIA E HORA EXCLUSIVOS
 create table if not exists public.topics (
   id text primary key,
   company_id text not null references public.companies(id) on delete cascade,
+  category_name text,
   title text not null,
   niche_template text not null default 'servicos',
   prompt_instructions text not null,

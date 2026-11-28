@@ -21,8 +21,10 @@ import {
   checkCompanyQuotaAndStatus,
   createImprovementTip,
   createOrUpdateCompanyByAdmin,
+  createTopicCategory,
   deletePostRecord,
   deleteTopic,
+  deleteTopicCategory,
   deleteTopicPhoto,
   EmailNotConfirmedError,
   getCompanyById,
@@ -32,12 +34,14 @@ import {
   getSuperAdminSnapshot,
   incrementCompanyPostUsage,
   listPostsHistory,
+  listTopicCategories,
   listTopicsByCompany,
   markCompanyCompletedTipsSeen,
   normalizePublishTargets,
   recordGeneratedPost,
   refreshTikTokTokenIfNeeded,
   registerNewAccount,
+  renameTopicCategory,
   resendSupabaseSignupConfirmation,
   resetPasswordWithRecoveryAccessToken,
   resetUserPasswordByAdminOrSecret,
@@ -649,13 +653,58 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ report });
     }
 
+    if (action === "create_topic_category") {
+      const category = await createTopicCategory(
+        targetCompanyId,
+        String(body.name || ""),
+        session.userId
+      );
+      const categories = await listTopicCategories(targetCompanyId);
+      return NextResponse.json({ category, categories });
+    }
+
+    if (action === "rename_topic_category") {
+      const category = await renameTopicCategory(
+        targetCompanyId,
+        String(body.categoryId || ""),
+        String(body.name || ""),
+        session.userId
+      );
+      const categories = await listTopicCategories(targetCompanyId);
+      return NextResponse.json({ category, categories });
+    }
+
+    if (action === "delete_topic_category") {
+      await deleteTopicCategory(
+        targetCompanyId,
+        String(body.categoryId || ""),
+        session.userId
+      );
+      const categories = await listTopicCategories(targetCompanyId);
+      return NextResponse.json({ ok: true, categories });
+    }
+
     if (action === "upsert_topic") {
       const topicPayload = (body.topic || {}) as Record<string, unknown>;
+      const categoryName =
+        typeof topicPayload.category_name === "string"
+          ? topicPayload.category_name.trim()
+          : "";
+      if (!categoryName) {
+        return NextResponse.json(
+          {
+            error:
+              "Informe a Categoria do assunto (obrigatória para organização).",
+          },
+          { status: 400 }
+        );
+      }
       const topic = await upsertTopic(
         targetCompanyId,
         {
           id:
             typeof topicPayload.id === "string" ? topicPayload.id : undefined,
+          category_name: categoryName,
           title: String(topicPayload.title || "Novo Assunto"),
           niche_template: String(topicPayload.niche_template || "custom"),
           prompt_instructions: String(topicPayload.prompt_instructions || ""),

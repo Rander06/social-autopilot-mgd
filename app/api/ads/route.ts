@@ -441,6 +441,12 @@ export async function POST(request: NextRequest) {
 
     if (action === "add_creatives") {
       const campaignId = String(body.campaignId || "").trim();
+      const adsetId =
+        typeof body.adsetId === "string" ? body.adsetId.trim() || null : null;
+      const adsetName =
+        typeof body.adsetName === "string"
+          ? body.adsetName.trim() || null
+          : null;
       const creatives = Array.isArray(body.creatives)
         ? (body.creatives as CreativePostInput[])
         : [];
@@ -456,6 +462,8 @@ export async function POST(request: NextRequest) {
       const result = await CampaignOrchestratorService.addCreativesToCampaign({
         companyId,
         campaignId,
+        adsetId,
+        adsetName,
         creatives,
         userId: session.userId,
       });

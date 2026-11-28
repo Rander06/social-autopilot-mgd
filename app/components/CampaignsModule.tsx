@@ -17,14 +17,22 @@ import {
   ParsedCampaignPlan,
   PostHistoryItem,
   PostOrganicMetrics,
+  Topic,
 } from "@/lib/types";
 import { CampaignsReportCharts } from "./CampaignsReportCharts";
 import { ImageLightboxModal } from "./ImageLightboxModal";
+import { SearchableSelect } from "./SearchableSelect";
 import {
   buildCampaignAdSetGroups,
   buildDateRangeList,
+  buildPostCategoryOptions,
+  buildPostSpecificTopicOptions,
+  buildTopicMetaMap,
   extractRangeMetrics,
   getLocalIsoDate,
+  getPostCategoryKey,
+  getPostSpecificTopicKey,
+  getPostTopicDisplay,
   resolveDateRangeMeta,
   verdictBadgeClass,
 } from "@/lib/ads-report-helpers";
@@ -1625,20 +1633,104 @@ export function BoostCampaignModal({
   );
 }
 
+function getCampaignAdsetSelectOptions(cmp: AdCampaignRecord): Array<{
+  id: string;
+  name: string;
+  status: string;
+  adCount: number;
+}> {
+  const map = new Map<
+    string,
+    { id: string; name: string; status: string; adCount: number }
+  >();
+  const fallbackName =
+    typeof cmp.targeting_json?._adset_name === "string" &&
+    (cmp.targeting_json._adset_name as string).trim()
+      ? (cmp.targeting_json._adset_name as string).trim()
+      : `${cmp.name} — Conjunto`;
+
+  for (const s of cmp.last_insights_json?.adsets || []) {
+    if (!s.meta_adset_id || s.meta_adset_id === "__default__") continue;
+    map.set(s.meta_adset_id, {
+      id: s.meta_adset_id,
+      name: s.name?.trim() || fallbackName,
+      status: s.status || cmp.status,
+      adCount: s.ad_count || 0,
+    });
+  }
+
+  for (const ad of cmp.ads || []) {
+    if (ad.status === "ARCHIVED") continue;
+    const setId = ad.meta_adset_id?.trim() || cmp.meta_adset_id?.trim() || "";
+    if (!setId) continue;
+    const existing = map.get(setId);
+    if (existing) {
+      if (!cmp.last_insights_json?.adsets?.length) {
+        existing.adCount += 1;
+      }
+      if (existing.name === fallbackName && ad.adset_name?.trim()) {
+        existing.name = ad.adset_name.trim();
+      }
+    } else {
+      map.set(setId, {
+        id: setId,
+        name: ad.adset_name?.trim() || fallbackName,
+        status: ad.status || cmp.status,
+        adCount: 1,
+      });
+    }
+  }
+
+  if (cmp.meta_adset_id?.trim() && !map.has(cmp.meta_adset_id.trim())) {
+    map.set(cmp.meta_adset_id.trim(), {
+      id: cmp.meta_adset_id.trim(),
+      name: fallbackName,
+      status: cmp.status,
+      adCount: 0,
+    });
+  }
+
+  return Array.from(map.values());
+}
+
 function AddCreativesModal({
   companyId,
   campaign,
+  availableCampaigns,
   publishedPosts,
+  topics = [],
   onClose,
   onAdded,
 }: {
   companyId: string;
   campaign: AdCampaignRecord;
+  availableCampaigns: AdCampaignRecord[];
   publishedPosts: PostHistoryItem[];
+  topics?: Topic[];
   onClose: () => void;
   onAdded: (addedCount: number, failedCount: number) => void;
 }) {
+  const campaignOptions = availableCampaigns.some((c) => c.id === campaign.id)
+    ? availableCampaigns
+    : [campaign, ...availableCampaigns];
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string>(
+    campaign.id
+  );
+  const activeCampaign =
+    campaignOptions.find((c) => c.id === selectedCampaignId) || campaign;
+  const adsetOptions = getCampaignAdsetSelectOptions(activeCampaign);
+  const [selectedAdsetId, setSelectedAdsetId] = useState<string>(
+    () => adsetOptions[0]?.id || activeCampaign.meta_adset_id || ""
+  );
+  const effectiveAdsetId = adsetOptions.some((s) => s.id === selectedAdsetId)
+    ? selectedAdsetId
+    : adsetOptions[0]?.id || activeCampaign.meta_adset_id || "";
+  const activeAdset =
+    adsetOptions.find((s) => s.id === effectiveAdsetId) || null;
+
   const [selected, setSelected] = useState<SelectedCreativeDraft[]>([]);
+  const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
+  const [topicFilter, setTopicFilter] = useState<string>("ALL");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -1649,8 +1741,46 @@ function AddCreativesModal({
         Boolean(p.ig_post_id) ||
         Boolean(p.image_urls_json?.[0]))
   );
+  const topicMetaMap = buildTopicMetaMap(topics);
+  const categoryOptions = buildPostCategoryOptions(candidates, topics);
+  const effectiveCategoryFilter =
+    categoryFilter === "ALL" ||
+    categoryOptions.some((o) => o.value === categoryFilter)
+      ? categoryFilter
+      : "ALL";
+  const specificTopicOptions = buildPostSpecificTopicOptions(
+    candidates,
+    effectiveCategoryFilter,
+    topics
+  );
+  const effectiveTopicFilter =
+    topicFilter === "ALL" ||
+    specificTopicOptions.some((o) => o.value === topicFilter)
+      ? topicFilter
+      : "ALL";
+  const filteredCandidates = candidates.filter((p) => {
+    if (
+      effectiveCategoryFilter !== "ALL" &&
+      getPostCategoryKey(p, topicMetaMap) !== effectiveCategoryFilter
+    ) {
+      return false;
+    }
+    if (
+      effectiveTopicFilter !== "ALL" &&
+      getPostSpecificTopicKey(p) !== effectiveTopicFilter
+    ) {
+      return false;
+    }
+    return true;
+  });
   const existingPostIds = new Set(
-    (campaign.ads || [])
+    (activeCampaign.ads || [])
+      .filter(
+        (a) =>
+          !effectiveAdsetId ||
+          !a.meta_adset_id ||
+          a.meta_adset_id === effectiveAdsetId
+      )
       .map((a) => a.post_id)
       .filter((id): id is string => Boolean(id))
   );
@@ -1675,7 +1805,7 @@ function AddCreativesModal({
   }
 
   async function handleSubmit() {
-    if (selected.length === 0) return;
+    if (selected.length === 0 || !effectiveAdsetId) return;
     setSubmitting(true);
     setErrorMsg(null);
     try {
@@ -1685,7 +1815,9 @@ function AddCreativesModal({
         body: JSON.stringify({
           action: "add_creatives",
           companyId,
-          campaignId: campaign.id,
+          campaignId: activeCampaign.id,
+          adsetId: effectiveAdsetId,
+          adsetName: activeAdset?.name || null,
           creatives: selected.map((s) => ({
             postId: s.post.id,
             headline: s.headline.trim() || null,
@@ -1716,9 +1848,9 @@ function AddCreativesModal({
               + Adicionar Criativos ao Conjunto
             </h3>
             <p className="mt-0.5 text-xs text-slate-500">
-              Campanha: <strong>{campaign.name}</strong> • Novos anúncios entram{" "}
-              <strong>PAUSADOS</strong> no mesmo conjunto (AdSet) para testar
-              criativos lado a lado.
+              Escolha a <strong>Campanha</strong> e o <strong>Conjunto (AdSet)</strong>{" "}
+              de destino. Novos anúncios entram <strong>PAUSADOS</strong> para
+              testar criativos lado a lado sem parar os anúncios ativos.
             </p>
           </div>
           <button
@@ -1731,13 +1863,127 @@ function AddCreativesModal({
         </div>
 
         <div className="mt-4 space-y-4">
+          {/* Seletores de Campanha e Conjunto de Destino */}
+          <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                Campanha de Destino ({campaignOptions.length})
+              </label>
+              <select
+                value={activeCampaign.id}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedCampaignId(nextId);
+                  const nextCmp = campaignOptions.find((c) => c.id === nextId);
+                  if (nextCmp) {
+                    const nextSets = getCampaignAdsetSelectOptions(nextCmp);
+                    setSelectedAdsetId(
+                      nextSets[0]?.id || nextCmp.meta_adset_id || ""
+                    );
+                  }
+                }}
+                aria-label="Campanha de destino para o novo anúncio"
+                className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+              >
+                {campaignOptions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                Conjunto / AdSet de Destino ({adsetOptions.length})
+              </label>
+              <select
+                value={effectiveAdsetId}
+                onChange={(e) => setSelectedAdsetId(e.target.value)}
+                disabled={adsetOptions.length === 0}
+                aria-label="Conjunto de anúncios de destino"
+                className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500 disabled:opacity-60"
+              >
+                {adsetOptions.length === 0 ? (
+                  <option value="">
+                    Nenhum conjunto disponível — sincronize antes
+                  </option>
+                ) : (
+                  adsetOptions.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.status} • {s.adCount} anúncio(s))
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          {/* Seletores em cascata: Categoria e Assunto */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                Filtrar por Categoria
+              </label>
+              <SearchableSelect
+                value={effectiveCategoryFilter}
+                onChange={(val) => {
+                  setCategoryFilter(val);
+                  setTopicFilter("ALL");
+                }}
+                ariaLabel="Filtrar posts por categoria em +Criativo"
+                searchPlaceholder="Digite para buscar categoria..."
+                className="mt-1"
+                buttonClassName="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                options={[
+                  {
+                    value: "ALL",
+                    label: `Todas as Categorias (${candidates.length})`,
+                  },
+                  ...categoryOptions.map((opt) => ({
+                    value: opt.value,
+                    label: `${opt.label} (${opt.count})`,
+                  })),
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                Filtrar por Assunto
+              </label>
+              <SearchableSelect
+                value={effectiveTopicFilter}
+                onChange={(val) => setTopicFilter(val)}
+                ariaLabel="Filtrar posts por assunto em +Criativo"
+                searchPlaceholder="Digite para buscar assunto..."
+                className="mt-1"
+                buttonClassName="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                options={[
+                  {
+                    value: "ALL",
+                    label:
+                      effectiveCategoryFilter === "ALL"
+                        ? `Todos os Assuntos (${specificTopicOptions.reduce((a, b) => a + b.count, 0)})`
+                        : `Todos da Categoria (${specificTopicOptions.reduce((a, b) => a + b.count, 0)})`,
+                  },
+                  ...specificTopicOptions.map((opt) => ({
+                    value: opt.value,
+                    label: `${opt.label} (${opt.count})`,
+                  })),
+                ]}
+              />
+            </div>
+          </div>
+
           <div className="max-h-60 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-            {candidates.length === 0 ? (
+            {filteredCandidates.length === 0 ? (
               <p className="p-3 text-center text-xs text-slate-500">
-                Nenhum post publicado elegível encontrado.
+                {candidates.length === 0
+                  ? "Nenhum post publicado elegível encontrado."
+                  : "Nenhum post publicado encontrado para esta categoria ou assunto."}
               </p>
             ) : (
-              candidates.map((cand) => {
+              filteredCandidates.map((cand) => {
                 const isSel = selected.some((s) => s.post.id === cand.id);
                 const inCampaign = existingPostIds.has(cand.id);
                 return (
@@ -1763,7 +2009,8 @@ function AddCreativesModal({
                           {cand.headline}
                         </p>
                         <p className="text-[10px] text-slate-500">
-                          {new Date(cand.created_at).toLocaleDateString("pt-BR")}
+                          {new Date(cand.created_at).toLocaleDateString("pt-BR")}{" "}
+                          • {getPostTopicDisplay(cand, topicMetaMap)}
                           {inCampaign ? " • Já possui anúncio neste conjunto" : ""}
                         </p>
                       </div>
@@ -1875,7 +2122,7 @@ function AddCreativesModal({
             </button>
             <button
               type="button"
-              disabled={submitting || selected.length === 0}
+              disabled={submitting || selected.length === 0 || !effectiveAdsetId}
               onClick={() => void handleSubmit()}
               className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2 text-xs font-extrabold text-white shadow-md hover:opacity-95 disabled:opacity-60"
             >
@@ -2714,6 +2961,7 @@ export function CampaignsPanel({
   companyId,
   companyName,
   publishedPosts,
+  topics = [],
   refreshKey,
   onOpenBoostModal,
   onOpenIntegrations,
@@ -2724,6 +2972,7 @@ export function CampaignsPanel({
   companyId: string;
   companyName?: string;
   publishedPosts: PostHistoryItem[];
+  topics?: Topic[];
   refreshKey: number;
   onOpenBoostModal: (post: PostHistoryItem) => void;
   onOpenIntegrations: () => void;
@@ -2780,6 +3029,10 @@ export function CampaignsPanel({
   const [postSortBy, setPostSortBy] = useState<"RECENT" | "ENGAGEMENT">(
     "RECENT"
   );
+  const [readyCategoryFilter, setReadyCategoryFilter] =
+    useState<string>("ALL");
+  const [readyPostTopicFilter, setReadyPostTopicFilter] =
+    useState<string>("ALL");
   const [engagementPermInfo, setEngagementPermInfo] = useState<{
     has_instagram_manage_insights: boolean;
     has_read_insights: boolean;
@@ -3425,11 +3678,43 @@ export function CampaignsPanel({
   const eligiblePosts = publishedPosts.filter(
     (p) => p.status === "PUBLISHED" && (Boolean(p.ig_post_id) || Boolean(p.fb_post_id))
   );
-  const topEngagementScore = eligiblePosts.reduce(
+  const topicMetaMap = buildTopicMetaMap(topics);
+  const readyCategoryOptions = buildPostCategoryOptions(eligiblePosts, topics);
+  const effectiveReadyCategoryFilter =
+    readyCategoryFilter === "ALL" ||
+    readyCategoryOptions.some((o) => o.value === readyCategoryFilter)
+      ? readyCategoryFilter
+      : "ALL";
+  const readyTopicOptions = buildPostSpecificTopicOptions(
+    eligiblePosts,
+    effectiveReadyCategoryFilter,
+    topics
+  );
+  const effectiveReadyTopicFilter =
+    readyPostTopicFilter === "ALL" ||
+    readyTopicOptions.some((o) => o.value === readyPostTopicFilter)
+      ? readyPostTopicFilter
+      : "ALL";
+  const filteredEligiblePosts = eligiblePosts.filter((p) => {
+    if (
+      effectiveReadyCategoryFilter !== "ALL" &&
+      getPostCategoryKey(p, topicMetaMap) !== effectiveReadyCategoryFilter
+    ) {
+      return false;
+    }
+    if (
+      effectiveReadyTopicFilter !== "ALL" &&
+      getPostSpecificTopicKey(p) !== effectiveReadyTopicFilter
+    ) {
+      return false;
+    }
+    return true;
+  });
+  const topEngagementScore = filteredEligiblePosts.reduce(
     (max, p) => Math.max(max, p.organic_metrics?.engagement_score || 0),
     0
   );
-  const readyPosts = [...eligiblePosts]
+  const readyPosts = [...filteredEligiblePosts]
     .sort((a, b) => {
       if (postSortBy === "ENGAGEMENT") {
         const diff =
@@ -4516,6 +4801,48 @@ export function CampaignsPanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <SearchableSelect
+              value={effectiveReadyCategoryFilter}
+              onChange={(val) => {
+                setReadyCategoryFilter(val);
+                setReadyPostTopicFilter("ALL");
+              }}
+              ariaLabel="Filtrar posts prontos para impulsionar por categoria"
+              searchPlaceholder="Digite para buscar categoria..."
+              className="w-full sm:w-auto sm:min-w-[190px]"
+              buttonClassName="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-500"
+              options={[
+                {
+                  value: "ALL",
+                  label: `Todas as Categorias (${eligiblePosts.length})`,
+                },
+                ...readyCategoryOptions.map((opt) => ({
+                  value: opt.value,
+                  label: `${opt.label} (${opt.count})`,
+                })),
+              ]}
+            />
+            <SearchableSelect
+              value={effectiveReadyTopicFilter}
+              onChange={(val) => setReadyPostTopicFilter(val)}
+              ariaLabel="Filtrar posts prontos para impulsionar por assunto"
+              searchPlaceholder="Digite para buscar assunto..."
+              className="w-full sm:w-auto sm:min-w-[190px]"
+              buttonClassName="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-500"
+              options={[
+                {
+                  value: "ALL",
+                  label:
+                    effectiveReadyCategoryFilter === "ALL"
+                      ? `Todos os Assuntos (${readyTopicOptions.reduce((a, b) => a + b.count, 0)})`
+                      : `Todos da Categoria (${readyTopicOptions.reduce((a, b) => a + b.count, 0)})`,
+                },
+                ...readyTopicOptions.map((opt) => ({
+                  value: opt.value,
+                  label: `${opt.label} (${opt.count})`,
+                })),
+              ]}
+            />
             <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1 text-[11px]">
               <button
                 type="button"
@@ -4610,7 +4937,8 @@ export function CampaignsPanel({
                     </p>
                     <p className="text-[10px] text-slate-500">
                       {p.ig_post_id ? "IG OK" : "Sem IG"} •{" "}
-                      {p.fb_post_id ? "FB OK" : "Sem FB"}
+                      {p.fb_post_id ? "FB OK" : "Sem FB"} •{" "}
+                      {getPostTopicDisplay(p, topicMetaMap)}
                     </p>
                     <PostOrganicMetricsBar
                       metrics={p.organic_metrics}
@@ -4960,9 +5288,13 @@ export function CampaignsPanel({
                           </button>
                         )}
                       {cmp.provider === "META" &&
-                        cmp.meta_adset_id &&
                         cmp.status !== "ARCHIVED" &&
-                        cmp.status !== "ERROR" && (
+                        cmp.status !== "ERROR" &&
+                        (Boolean(cmp.meta_adset_id) ||
+                          Boolean(cmp.last_insights_json?.adsets?.length) ||
+                          (cmp.ads || []).some((a) =>
+                            Boolean(a.meta_adset_id)
+                          )) && (
                           <button
                             type="button"
                             disabled={busyAction !== null}
@@ -5364,7 +5696,17 @@ export function CampaignsPanel({
         <AddCreativesModal
           companyId={companyId}
           campaign={addCreativesTarget}
+          availableCampaigns={(state?.campaigns || []).filter(
+            (c) =>
+              c.provider === "META" &&
+              c.status !== "ARCHIVED" &&
+              c.status !== "ERROR" &&
+              (Boolean(c.meta_adset_id) ||
+                Boolean(c.last_insights_json?.adsets?.length) ||
+                (c.ads || []).some((a) => Boolean(a.meta_adset_id)))
+          )}
           publishedPosts={publishedPosts}
+          topics={topics}
           onClose={() => setAddCreativesTarget(null)}
           onAdded={(addedCount, failedCount) => {
             setAddCreativesTarget(null);

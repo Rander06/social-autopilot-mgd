@@ -7,7 +7,300 @@ import {
   AdInsightsWindow,
   AdInsightsWindowMetrics,
   AdSetVerdictSummary,
+  PostHistoryItem,
+  Topic,
 } from "./types";
+
+export interface TopicMetaInfo {
+  title: string;
+  categoryName: string | null;
+}
+
+export function buildTopicMetaMap(
+  topics?: Array<{ id: string; title: string; category_name?: string | null }>
+): Map<string, TopicMetaInfo> {
+  const map = new Map<string, TopicMetaInfo>();
+  for (const t of topics || []) {
+    if (t.id && t.title?.trim()) {
+      map.set(t.id, {
+        title: t.title.trim(),
+        categoryName: t.category_name?.trim() || null,
+      });
+    }
+  }
+  return map;
+}
+
+export function buildTopicTitleMap(
+  topics?: Array<{ id: string; title: string; category_name?: string | null }>
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const t of topics || []) {
+    if (t.id && t.title?.trim()) {
+      map.set(t.id, t.title.trim());
+    }
+  }
+  return map;
+}
+
+function getResolvedPostCategory(
+  post: PostHistoryItem,
+  topicMetaMap?: Map<string, TopicMetaInfo>
+): string | null {
+  const id = post.topic_id?.trim();
+  const fromTopic = id ? topicMetaMap?.get(id)?.categoryName : null;
+  return fromTopic?.trim() || post.category_name?.trim() || null;
+}
+
+export function getPostTopicKey(
+  post: PostHistoryItem,
+  topicMetaMap?: Map<string, TopicMetaInfo>
+): string {
+  const cat = getResolvedPostCategory(post, topicMetaMap);
+  if (cat) return `cat:${cat.toLowerCase()}`;
+  const id = post.topic_id?.trim();
+  if (id) return `id:${id}`;
+  const title = post.topic_title?.trim();
+  if (title) return `title:${title.toLowerCase()}`;
+  return "__MANUAL__";
+}
+
+export function getPostTopicLabel(
+  post: PostHistoryItem,
+  topicMetaMap?: Map<string, TopicMetaInfo> | Map<string, string>
+): string {
+  const id = post.topic_id?.trim();
+  const entry = id ? topicMetaMap?.get(id) : undefined;
+  const resolvedTitle =
+    typeof entry === "string" ? entry : entry?.title;
+  if (resolvedTitle) return resolvedTitle;
+  if (post.topic_title?.trim()) {
+    return post.topic_title.trim();
+  }
+  if (!id) {
+    return "Estúdio Manual / Sem Assunto";
+  }
+  return "Assunto anterior (removido)";
+}
+
+export function getPostTopicDisplay(
+  post: PostHistoryItem,
+  topicMetaMap?: Map<string, TopicMetaInfo>
+): string {
+  const cat = getResolvedPostCategory(post, topicMetaMap);
+  const title = getPostTopicLabel(post, topicMetaMap);
+  if (cat && title && cat.toLowerCase() !== title.toLowerCase()) {
+    return `${cat} › ${title}`;
+  }
+  return cat || title;
+}
+
+export function getPostCategoryFilterLabel(
+  post: PostHistoryItem,
+  topicMetaMap?: Map<string, TopicMetaInfo>
+): string {
+  const cat = getResolvedPostCategory(post, topicMetaMap);
+  if (cat) return cat;
+  return getPostTopicLabel(post, topicMetaMap);
+}
+
+export function normalizeCategoryBasic(raw: string): string {
+  return String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function singularizePtWord(word: string): string {
+  if (word.length <= 3) return word;
+  if (word.endsWith("oes") || word.endsWith("aes") || word.endsWith("aos")) {
+    return `${word.slice(0, -3)}ao`;
+  }
+  if (word.endsWith("eis") && word.length > 4) {
+    return `${word.slice(0, -3)}el`;
+  }
+  if (word.endsWith("ais") && word.length > 4) {
+    return `${word.slice(0, -2)}l`;
+  }
+  if (word.endsWith("ns") && word.length > 3) {
+    return `${word.slice(0, -2)}m`;
+  }
+  if (word.endsWith("is") && word.length > 4) {
+    return `${word.slice(0, -1)}`;
+  }
+  if (word.endsWith("es") && word.length > 4 && !/(ss|ch|sh|x|z)es$/.test(word)) {
+    return word.slice(0, -1);
+  }
+  if (word.endsWith("s") && !word.endsWith("ss")) {
+    return word.slice(0, -1);
+  }
+  return word;
+}
+
+export function normalizeCategoryTokensKey(raw: string): string {
+  const stopWords = new Set(["de", "da", "do", "das", "dos", "e", "para", "com", "em"]);
+  const words = normalizeCategoryBasic(raw)
+    .split(" ")
+    .filter((w) => w && !stopWords.has(w))
+    .map(singularizePtWord);
+  return words.join(" ");
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i += 1) {
+    let cur = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const next = Math.min(prev[j] + 1, cur + 1, prev[j - 1] + cost);
+      prev[j - 1] = cur;
+      cur = next;
+    }
+    prev[b.length] = cur;
+  }
+  return prev[b.length];
+}
+
+export function findSimilarTopicCategory<
+  T extends { id?: string; name: string },
+>(
+  candidateRaw: string,
+  existingCategories: T[],
+  excludeId?: string
+): T | null {
+  const basicA = normalizeCategoryBasic(candidateRaw);
+  const tokenA = normalizeCategoryTokensKey(candidateRaw);
+  if (!basicA) return null;
+
+  for (const cat of existingCategories) {
+    if (excludeId && cat.id === excludeId) continue;
+    const basicB = normalizeCategoryBasic(cat.name);
+    const tokenB = normalizeCategoryTokensKey(cat.name);
+    if (!basicB) continue;
+
+    if (basicA === basicB || (tokenA && tokenA === tokenB)) {
+      return cat;
+    }
+
+    const compactA = tokenA.replace(/\s+/g, "");
+    const compactB = tokenB.replace(/\s+/g, "");
+    const maxLen = Math.max(compactA.length, compactB.length);
+    if (maxLen >= 4 && Math.abs(compactA.length - compactB.length) <= 2) {
+      const dist = levenshteinDistance(compactA, compactB);
+      if (maxLen >= 7 ? dist <= 2 : dist <= 1) {
+        return cat;
+      }
+    }
+  }
+  return null;
+}
+
+export function getPostCategoryKey(
+  post: PostHistoryItem,
+  topicMetaMap?: Map<string, TopicMetaInfo>
+): string {
+  const cat = getResolvedPostCategory(post, topicMetaMap);
+  if (cat) return `cat:${normalizeCategoryBasic(cat) || cat.toLowerCase()}`;
+  if (!post.topic_id?.trim()) return "__MANUAL__";
+  return "__NO_CAT__";
+}
+
+export function getPostCategoryOptionLabel(
+  post: PostHistoryItem,
+  topicMetaMap?: Map<string, TopicMetaInfo>
+): string {
+  const cat = getResolvedPostCategory(post, topicMetaMap);
+  if (cat) return cat;
+  if (!post.topic_id?.trim()) return "Estúdio Manual / Sem Assunto";
+  return "Sem Categoria (Assuntos Antigos)";
+}
+
+export function buildPostCategoryOptions(
+  posts: PostHistoryItem[],
+  topics?: Pick<Topic, "id" | "title" | "category_name">[]
+): Array<{ value: string; label: string; count: number }> {
+  const topicMetaMap = buildTopicMetaMap(topics);
+  const map = new Map<string, { value: string; label: string; count: number }>();
+
+  for (const p of posts) {
+    const value = getPostCategoryKey(p, topicMetaMap);
+    const label = getPostCategoryOptionLabel(p, topicMetaMap);
+    const existing = map.get(value);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      map.set(value, { value, label, count: 1 });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    a.label.localeCompare(b.label, "pt-BR")
+  );
+}
+
+export function getPostSpecificTopicKey(post: PostHistoryItem): string {
+  const id = post.topic_id?.trim();
+  if (id) return `id:${id}`;
+  const title = post.topic_title?.trim();
+  if (title) return `title:${title.toLowerCase()}`;
+  return "__MANUAL__";
+}
+
+export function buildPostSpecificTopicOptions(
+  posts: PostHistoryItem[],
+  categoryFilter: string,
+  topics?: Pick<Topic, "id" | "title" | "category_name">[]
+): Array<{ value: string; label: string; count: number }> {
+  const topicMetaMap = buildTopicMetaMap(topics);
+  const map = new Map<string, { value: string; label: string; count: number }>();
+
+  for (const p of posts) {
+    if (
+      categoryFilter !== "ALL" &&
+      getPostCategoryKey(p, topicMetaMap) !== categoryFilter
+    ) {
+      continue;
+    }
+    const value = getPostSpecificTopicKey(p);
+    const label = getPostTopicLabel(p, topicMetaMap);
+    const existing = map.get(value);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      map.set(value, { value, label, count: 1 });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    a.label.localeCompare(b.label, "pt-BR")
+  );
+}
+
+export function buildPostTopicOptions(
+  posts: PostHistoryItem[],
+  topics?: Pick<Topic, "id" | "title" | "category_name">[]
+): Array<{ value: string; label: string; count: number }> {
+  const topicMetaMap = buildTopicMetaMap(topics);
+  const map = new Map<string, { value: string; label: string; count: number }>();
+
+  for (const p of posts) {
+    const value = getPostTopicKey(p, topicMetaMap);
+    const label = getPostCategoryFilterLabel(p, topicMetaMap);
+    const existing = map.get(value);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      map.set(value, { value, label, count: 1 });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    a.label.localeCompare(b.label, "pt-BR")
+  );
+}
 
 export const WINDOW_LABELS: Record<AdInsightsWindow, string> = {
   "4d": "4 dias",

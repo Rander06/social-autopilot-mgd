@@ -29,9 +29,14 @@ import {
   PostHistoryItem,
   PublishTargets,
   Topic,
+  TopicCategory,
   TopicPhoto,
   UserAccount,
 } from "./types";
+import {
+  findSimilarTopicCategory,
+  normalizeCategoryBasic,
+} from "./ads-report-helpers";
 
 interface InMemoryDatabase {
   plans: Plan[];
@@ -39,6 +44,7 @@ interface InMemoryDatabase {
   users: UserAccount[];
   brands: BrandSettings[];
   integrations: CompanyIntegrations[];
+  topic_categories: TopicCategory[];
   topics: Topic[];
   photos: TopicPhoto[];
   posts: PostHistoryItem[];
@@ -388,6 +394,7 @@ function createInitialSeedData(): InMemoryDatabase {
     users,
     brands,
     integrations,
+    topic_categories: [],
     topics,
     photos: [],
     posts: [],
@@ -1617,10 +1624,28 @@ function unpackTopicRow(t: Topic): Topic {
   let cleanNiche = t.niche_template || "custom";
   let mode = t.ai_photo_mode;
   let imgPref = t.preferred_image_ai ?? null;
+  let categoryName = t.category_name?.trim() || null;
   let publishToStories = Boolean(t.publish_to_stories);
   let parsedTargets: PublishTargets | null = t.publish_targets
     ? normalizePublishTargets(t.publish_targets, publishToStories)
     : null;
+
+  const catMarker = "__cat:";
+  const catIdx = cleanNiche.indexOf(catMarker);
+  if (catIdx >= 0) {
+    const rawHex = cleanNiche.slice(catIdx + catMarker.length).split("__")[0];
+    cleanNiche =
+      (cleanNiche.slice(0, catIdx) +
+        cleanNiche.slice(catIdx + catMarker.length + rawHex.length)) ||
+      "custom";
+    if (!categoryName && /^[0-9a-f]+$/i.test(rawHex)) {
+      try {
+        categoryName = Buffer.from(rawHex, "hex").toString("utf8").trim() || null;
+      } catch {
+        // ignora hex inválido
+      }
+    }
+  }
 
   const targetsMarker = "__targets:";
   const tIdx = cleanNiche.indexOf(targetsMarker);
@@ -1667,6 +1692,7 @@ function unpackTopicRow(t: Topic): Topic {
   const schedule_times = parseScheduleTimes(t.schedule_time, t.schedule_times);
   return {
     ...t,
+    category_name: categoryName,
     niche_template: cleanNiche,
     ai_photo_mode: mode,
     preferred_image_ai: imgPref,
@@ -1676,6 +1702,269 @@ function unpackTopicRow(t: Topic): Topic {
     schedule_times,
     schedule_time: schedule_times[0],
   };
+}
+
+export async function listTopicCategories(
+  companyId: string
+): Promise<TopicCategory[]> {
+  await ensureSeededInSupabase();
+  let rows: TopicCategory[] = [];
+  if (isSupabaseConfigured()) {
+    try {
+      rows = await sbRequest<TopicCategory[]>(
+        `topic_categories?company_id=eq.${encodeURIComponent(companyId)}&order=name.asc`
+      );
+    } catch {
+      rows = getMemDb().topic_categories.filter(
+        (c) => c.company_id === companyId
+      );
+    }
+  } else {
+    rows = getMemDb().topic_categories.filter(
+      (c) => c.company_id === companyId
+    );
+  }
+
+  // Garante que categorias já vinculadas a assuntos antigos também apareçam no cadastro
+  const companyTopics = await listTopicsByCompany(companyId);
+  const byNorm = new Map<string, TopicCategory>();
+  for (const r of rows) {
+    const clean = r.name?.trim();
+    if (!clean) continue;
+    byNorm.set(normalizeCategoryBasic(clean) || clean.toLowerCase(), {
+      ...r,
+      name: clean,
+    });
+  }
+  for (const t of companyTopics) {
+    const catName = t.category_name?.trim();
+    if (!catName) continue;
+    const key = normalizeCategoryBasic(catName) || catName.toLowerCase();
+    if (!byNorm.has(key)) {
+      byNorm.set(key, {
+        id: `legacy_cat_${Buffer.from(key, "utf8").toString("hex").slice(0, 16)}`,
+        company_id: companyId,
+        name: catName,
+        created_at: t.created_at,
+      });
+    }
+  }
+
+  return Array.from(byNorm.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, "pt-BR")
+  );
+}
+
+export async function createTopicCategory(
+  companyId: string,
+  rawName: string,
+  userId?: string
+): Promise<TopicCategory> {
+  const cleanName = String(rawName || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleanName.length < 2) {
+    throw new Error("O nome da categoria deve ter pelo menos 2 caracteres.");
+  }
+  if (cleanName.length > 60) {
+    throw new Error("O nome da categoria deve ter no máximo 60 caracteres.");
+  }
+
+  const existing = await listTopicCategories(companyId);
+  const conflict = findSimilarTopicCategory(cleanName, existing);
+  if (conflict) {
+    throw new Error(
+      `Já existe uma categoria igual ou muito parecida: "${conflict.name}". Use a existente para evitar duplicidade.`
+    );
+  }
+
+  const entry: TopicCategory = {
+    id: generateId("cat"),
+    company_id: companyId,
+    name: cleanName,
+    created_at: new Date().toISOString(),
+  };
+
+  let persistedInSupabase = false;
+  if (isSupabaseConfigured()) {
+    try {
+      await sbRequest("topic_categories", {
+        method: "POST",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(entry),
+      });
+      persistedInSupabase = true;
+    } catch {
+      // Fallback em memória caso a tabela topic_categories ainda não exista no Supabase
+    }
+  }
+
+  if (!persistedInSupabase) {
+    getMemDb().topic_categories.push(entry);
+  }
+
+  await appendAuditLog({
+    company_id: companyId,
+    user_id: userId,
+    action: "TOPIC_CATEGORY_CREATED",
+    details_json: { category_id: entry.id, name: entry.name },
+  });
+
+  return entry;
+}
+
+export async function renameTopicCategory(
+  companyId: string,
+  categoryId: string,
+  rawNewName: string,
+  userId?: string
+): Promise<TopicCategory> {
+  const cleanName = String(rawNewName || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleanName.length < 2) {
+    throw new Error("O nome da categoria deve ter pelo menos 2 caracteres.");
+  }
+  if (cleanName.length > 60) {
+    throw new Error("O nome da categoria deve ter no máximo 60 caracteres.");
+  }
+
+  const existing = await listTopicCategories(companyId);
+  const target = existing.find((c) => c.id === categoryId);
+  if (!target) {
+    throw new Error("Categoria não encontrada para esta empresa.");
+  }
+
+  const conflict = findSimilarTopicCategory(cleanName, existing, categoryId);
+  if (conflict) {
+    throw new Error(
+      `Já existe outra categoria igual ou muito parecida: "${conflict.name}".`
+    );
+  }
+
+  const oldName = target.name;
+  let updatedRow: TopicCategory = { ...target, name: cleanName };
+
+  if (isSupabaseConfigured() && !categoryId.startsWith("legacy_cat_")) {
+    try {
+      const rows = await sbRequest<TopicCategory[]>(
+        `topic_categories?id=eq.${encodeURIComponent(categoryId)}&company_id=eq.${encodeURIComponent(companyId)}`,
+        {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({ name: cleanName }),
+        }
+      );
+      if (rows?.[0]) updatedRow = rows[0];
+    } catch {
+      // fallback
+    }
+  } else if (isSupabaseConfigured() && categoryId.startsWith("legacy_cat_")) {
+    const newRec: TopicCategory = {
+      id: generateId("cat"),
+      company_id: companyId,
+      name: cleanName,
+      created_at: new Date().toISOString(),
+    };
+    try {
+      await sbRequest("topic_categories", {
+        method: "POST",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(newRec),
+      });
+      updatedRow = newRec;
+    } catch {
+      // fallback
+    }
+  }
+
+  const mem = getMemDb();
+  const memIdx = mem.topic_categories.findIndex(
+    (c) => c.id === categoryId && c.company_id === companyId
+  );
+  if (memIdx >= 0) {
+    mem.topic_categories[memIdx] = updatedRow;
+  } else if (categoryId.startsWith("legacy_cat_")) {
+    mem.topic_categories.push(updatedRow);
+  }
+
+  // Propaga a renomeação para todos os assuntos vinculados à categoria antiga
+  const companyTopics = await listTopicsByCompany(companyId);
+  const oldNorm = normalizeCategoryBasic(oldName) || oldName.toLowerCase();
+  for (const t of companyTopics) {
+    const tCat = t.category_name?.trim();
+    if (!tCat) continue;
+    const tNorm = normalizeCategoryBasic(tCat) || tCat.toLowerCase();
+    if (tNorm === oldNorm && tCat !== cleanName) {
+      await upsertTopic(
+        companyId,
+        {
+          ...t,
+          category_name: cleanName,
+        },
+        userId
+      );
+    }
+  }
+
+  await appendAuditLog({
+    company_id: companyId,
+    user_id: userId,
+    action: "TOPIC_CATEGORY_RENAMED",
+    details_json: { category_id: updatedRow.id, from: oldName, to: cleanName },
+  });
+
+  return updatedRow;
+}
+
+export async function deleteTopicCategory(
+  companyId: string,
+  categoryId: string,
+  userId?: string
+): Promise<void> {
+  const existing = await listTopicCategories(companyId);
+  const target = existing.find((c) => c.id === categoryId);
+  if (!target) {
+    throw new Error("Categoria não encontrada para esta empresa.");
+  }
+
+  const targetNorm =
+    normalizeCategoryBasic(target.name) || target.name.toLowerCase();
+  const companyTopics = await listTopicsByCompany(companyId);
+  const linkedCount = companyTopics.filter((t) => {
+    const tCat = t.category_name?.trim();
+    if (!tCat) return false;
+    return (normalizeCategoryBasic(tCat) || tCat.toLowerCase()) === targetNorm;
+  }).length;
+
+  if (linkedCount > 0) {
+    throw new Error(
+      `A categoria "${target.name}" está vinculada a ${linkedCount} assunto(s). Edite ou mova os assuntos para outra categoria antes de excluir.`
+    );
+  }
+
+  if (isSupabaseConfigured() && !categoryId.startsWith("legacy_cat_")) {
+    try {
+      await sbRequest(
+        `topic_categories?id=eq.${encodeURIComponent(categoryId)}&company_id=eq.${encodeURIComponent(companyId)}`,
+        { method: "DELETE" }
+      );
+    } catch {
+      // fallback
+    }
+  }
+
+  const mem = getMemDb();
+  mem.topic_categories = mem.topic_categories.filter(
+    (c) => !(c.id === categoryId && c.company_id === companyId)
+  );
+
+  await appendAuditLog({
+    company_id: companyId,
+    user_id: userId,
+    action: "TOPIC_CATEGORY_DELETED",
+    details_json: { category_id: categoryId, name: target.name },
+  });
 }
 
 export async function listTopicsByCompany(companyId: string): Promise<Topic[]> {
@@ -1782,6 +2071,7 @@ export async function getCompanyWorkspace(companyId: string) {
     plans,
     brand,
     integrations,
+    topic_categories,
     topics,
     photos,
     posts,
@@ -1792,6 +2082,7 @@ export async function getCompanyWorkspace(companyId: string) {
     listPlans(),
     getBrandSettings(companyId),
     getCompanyIntegrations(companyId),
+    listTopicCategories(companyId),
     listTopicsByCompany(companyId),
     listPhotosByCompany(companyId),
     listPostsHistory(companyId, 250),
@@ -1801,6 +2092,15 @@ export async function getCompanyWorkspace(companyId: string) {
 
   if (!company) return null;
   const plan = plans.find((p) => p.id === company.plan_id) || plans[0];
+  const topicById = new Map(topics.map((t) => [t.id, t]));
+  const enrichedPosts = posts.map((p) => {
+    const matchedTopic = p.topic_id ? topicById.get(p.topic_id) : undefined;
+    return {
+      ...p,
+      category_name: matchedTopic?.category_name?.trim() || p.category_name || null,
+      topic_title: p.topic_title?.trim() || matchedTopic?.title,
+    };
+  });
 
   return {
     database_mode: getDatabaseMode(),
@@ -1808,9 +2108,10 @@ export async function getCompanyWorkspace(companyId: string) {
     plan,
     brand,
     integrations: toPublicIntegrations(integrations),
+    topic_categories,
     topics,
     photos,
-    posts,
+    posts: enrichedPosts,
     audits,
     tips,
   };
@@ -2129,6 +2430,43 @@ export async function upsertTopic(
     ? existingTopics.find((t) => t.id === input.id)
     : undefined;
 
+  let cleanCategoryName =
+    input.category_name !== undefined
+      ? String(input.category_name || "").replace(/\s+/g, " ").trim()
+      : String(existing?.category_name || "").replace(/\s+/g, " ").trim();
+  if (!cleanCategoryName) {
+    throw new Error(
+      "Informe a Categoria do assunto (obrigatória para organização)."
+    );
+  }
+
+  // Vincula sempre ao cadastro oficial de Categorias (evita duplicatas ou variações parecidas)
+  const registeredCategories = await listTopicCategories(companyId);
+  const exactCat = registeredCategories.find(
+    (c) =>
+      normalizeCategoryBasic(c.name) ===
+      normalizeCategoryBasic(cleanCategoryName)
+  );
+  if (exactCat) {
+    cleanCategoryName = exactCat.name;
+  } else {
+    const similarCat = findSimilarTopicCategory(
+      cleanCategoryName,
+      registeredCategories
+    );
+    if (similarCat) {
+      throw new Error(
+        `A categoria "${cleanCategoryName}" é muito parecida com "${similarCat.name}". Selecione "${similarCat.name}" no cadastro.`
+      );
+    }
+    const createdCat = await createTopicCategory(
+      companyId,
+      cleanCategoryName,
+      userId
+    );
+    cleanCategoryName = createdCat.name;
+  }
+
   const parsedTimes = parseScheduleTimes(
     input.schedule_time ?? existing?.schedule_time,
     input.schedule_times ?? existing?.schedule_times
@@ -2153,6 +2491,7 @@ export async function upsertTopic(
   const topic: Topic = {
     id: existing?.id || generateId("top"),
     company_id: companyId,
+    category_name: cleanCategoryName,
     title: input.title.trim(),
     niche_template: input.niche_template || existing?.niche_template || "custom",
     prompt_instructions: input.prompt_instructions.trim(),
@@ -2208,22 +2547,39 @@ export async function upsertTopic(
       if (
         msg.includes("23514") ||
         msg.includes("PGRST204") ||
+        msg.includes("category_name") ||
         msg.includes("ai_photo_mode") ||
         msg.includes("preferred_image_ai") ||
         msg.includes("publish_to_stories")
       ) {
+        const packedCat = `__cat:${Buffer.from(cleanCategoryName, "utf8").toString("hex")}`;
+        const hasOtherLegacyCols =
+          msg.includes("23514") ||
+          msg.includes("ai_photo_mode") ||
+          msg.includes("preferred_image_ai") ||
+          msg.includes("publish_to_stories") ||
+          (msg.includes("PGRST204") && !msg.includes("category_name"));
         const legacyNiche = `${topic.niche_template || "custom"}__targets:${serializePublishTargets(
           publishTargets
-        )}__mode:${topic.ai_photo_mode}${
-          topic.preferred_image_ai ? `__img:${topic.preferred_image_ai}` : ""
-        }`;
+        )}${
+          hasOtherLegacyCols
+            ? `__mode:${topic.ai_photo_mode}${
+                topic.preferred_image_ai ? `__img:${topic.preferred_image_ai}` : ""
+              }`
+            : ""
+        }${packedCat}`;
         const legacyTopic: Record<string, unknown> = {
           ...dbTopic,
           niche_template: legacyNiche,
-          ai_photo_mode: "ORIGINAL_FRAME" as const,
+          ...(hasOtherLegacyCols
+            ? { ai_photo_mode: "ORIGINAL_FRAME" as const }
+            : {}),
         };
-        delete legacyTopic.preferred_image_ai;
-        delete legacyTopic.publish_to_stories;
+        delete legacyTopic.category_name;
+        if (hasOtherLegacyCols) {
+          delete legacyTopic.preferred_image_ai;
+          delete legacyTopic.publish_to_stories;
+        }
         await sbRequest("topics?on_conflict=id", {
           method: "POST",
           headers: { Prefer: "resolution=merge-duplicates" },

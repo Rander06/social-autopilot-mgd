@@ -124,9 +124,17 @@ export interface CompanyIntegrationsPublic {
   allow_image_ai_fallback: boolean;
 }
 
+export interface TopicCategory {
+  id: string;
+  company_id: string;
+  name: string;
+  created_at: string;
+}
+
 export interface Topic {
   id: string;
   company_id: string;
+  category_name?: string | null;
   title: string;
   niche_template: string;
   prompt_instructions: string;
@@ -215,6 +223,7 @@ export interface PostHistoryItem {
   id: string;
   company_id: string;
   topic_id?: string | null;
+  category_name?: string | null;
   topic_title?: string;
   ai_provider_used?: string | null;
   format: PostFormat;

@@ -21,12 +21,23 @@ import {
   TIP_ENCOURAGEMENT_TEXT,
 } from "@/lib/support";
 import {
+  buildPostCategoryOptions,
+  buildPostSpecificTopicOptions,
+  buildTopicMetaMap,
+  findSimilarTopicCategory,
+  getPostCategoryKey,
+  getPostSpecificTopicKey,
+  getPostTopicDisplay,
+  normalizeCategoryBasic,
+} from "@/lib/ads-report-helpers";
+import {
   BoostCampaignModal,
   CampaignsPanel,
   PostExternalLinks,
   PostOrganicMetricsBar,
 } from "./components/CampaignsModule";
 import { ImageLightboxModal } from "./components/ImageLightboxModal";
+import { SearchableSelect } from "./components/SearchableSelect";
 import {
   AdAccountConfig,
   AIProvider,
@@ -47,6 +58,7 @@ import {
   PostOrganicMetrics,
   PublishTargets,
   Topic,
+  TopicCategory,
   TopicPhoto,
   UserRole,
 } from "@/lib/types";
@@ -65,6 +77,7 @@ interface WorkspaceData {
   plan: Plan;
   brand: BrandSettings;
   integrations: CompanyIntegrationsPublic;
+  topic_categories?: TopicCategory[];
   topics: Topic[];
   photos: TopicPhoto[];
   posts: PostHistoryItem[];
@@ -1339,9 +1352,19 @@ export default function SaasAppPage() {
     unknown
   > | null>(null);
 
-  // Topic Editor
+  // Topic Editor & Categorias
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
+  const [topicCategoryName, setTopicCategoryName] = useState("");
   const [topicTitle, setTopicTitle] = useState("");
+  const [showCategoryManager, setShowCategoryManager] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [savingCategory, setSavingCategory] = useState(false);
+  const [renamingCategoryId, setRenamingCategoryId] = useState<string | null>(
+    null
+  );
+  const [renamingCategoryName, setRenamingCategoryName] = useState("");
+  const [showQuickNewCategory, setShowQuickNewCategory] = useState(false);
+  const [quickNewCategoryName, setQuickNewCategoryName] = useState("");
   const [topicTemplateId, setTopicTemplateId] = useState("custom");
   const [topicPrompt, setTopicPrompt] = useState("");
   const [showTopicPromptGuide, setShowTopicPromptGuide] = useState(false);
@@ -1547,6 +1570,8 @@ export default function SaasAppPage() {
   // Topics filter & pagination (10 em 10)
   const [topicsVisibleCount, setTopicsVisibleCount] = useState(10);
   const [topicsSearch, setTopicsSearch] = useState("");
+  const [topicsCategoryFilter, setTopicsCategoryFilter] =
+    useState<string>("ALL");
   const [topicsStatusFilter, setTopicsStatusFilter] = useState<
     "ALL" | "ACTIVE" | "PAUSED"
   >("ACTIVE");
@@ -1560,6 +1585,9 @@ export default function SaasAppPage() {
   const [historyDateFrom, setHistoryDateFrom] = useState("");
   const [historyDateTo, setHistoryDateTo] = useState("");
   const [historySearch, setHistorySearch] = useState("");
+  const [historyCategoryFilter, setHistoryCategoryFilter] =
+    useState<string>("ALL");
+  const [historyTopicFilter, setHistoryTopicFilter] = useState<string>("ALL");
   const [historyStatusFilter, setHistoryStatusFilter] = useState<
     "ALL" | "PUBLISHED" | "PENDING_APPROVAL" | "ERROR"
   >("ALL");
@@ -1958,6 +1986,16 @@ export default function SaasAppPage() {
     if (res.ok && data.workspace) {
       setWorkspace(data.workspace);
       syncWorkspaceForms(data.workspace);
+      startNewTopic();
+      setShowCategoryManager(false);
+      setNewCategoryName("");
+      setRenamingCategoryId(null);
+      setRenamingCategoryName("");
+      setShowQuickNewCategory(false);
+      setQuickNewCategoryName("");
+      setTopicsCategoryFilter("ALL");
+      setHistoryCategoryFilter("ALL");
+      setHistoryTopicFilter("ALL");
       setViewScope("client");
       setClientTab("dashboard");
       setStudioPreview(null);
@@ -2268,7 +2306,10 @@ export default function SaasAppPage() {
       tiktok_feed: false,
     };
     setEditingTopicId(null);
+    setTopicCategoryName("");
     setTopicTitle("");
+    setShowQuickNewCategory(false);
+    setQuickNewCategoryName("");
     setTopicTemplateId("custom");
     setTopicPrompt("");
     setTopicPrice("");
@@ -2292,6 +2333,7 @@ export default function SaasAppPage() {
       workspace?.integrations.tiktok_enabled
     );
     setEditingTopicId(t.id);
+    setTopicCategoryName(t.category_name || "");
     setTopicTitle(t.title);
     setTopicTemplateId(t.niche_template || "custom");
     setTopicPrompt(
@@ -2326,9 +2368,168 @@ export default function SaasAppPage() {
     setTopicPhotoPrompt(found.ai_photo_prompt);
   }
 
+  async function handleCreateTopicCategory(
+    rawName: string,
+    applyToTopicForm = false
+  ) {
+    if (!workspace) return;
+    const clean = rawName.replace(/\s+/g, " ").trim();
+    if (clean.length < 2) {
+      setGlobalNotice({
+        type: "error",
+        text: "O nome da categoria deve ter pelo menos 2 caracteres.",
+      });
+      return;
+    }
+    const existingCats = workspace.topic_categories || [];
+    const similar = findSimilarTopicCategory(clean, existingCats);
+    if (similar) {
+      setGlobalNotice({
+        type: "error",
+        text: `Já existe uma categoria igual ou muito parecida: "${similar.name}". Use a existente para evitar duplicidade.`,
+      });
+      if (applyToTopicForm) {
+        setTopicCategoryName(similar.name);
+        setShowQuickNewCategory(false);
+        setQuickNewCategoryName("");
+      }
+      return;
+    }
+    setSavingCategory(true);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create_topic_category",
+          companyId: workspace.company.id,
+          name: clean,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao criar categoria.");
+      await loadState(workspace.company.id);
+      if (applyToTopicForm && data.category?.name) {
+        setTopicCategoryName(data.category.name);
+        setShowQuickNewCategory(false);
+        setQuickNewCategoryName("");
+      } else {
+        setNewCategoryName("");
+      }
+      setGlobalNotice({
+        type: "success",
+        text: `Categoria "${data.category.name}" cadastrada!`,
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Erro ao criar categoria.",
+      });
+    } finally {
+      setSavingCategory(false);
+    }
+  }
+
+  async function handleRenameTopicCategory(categoryId: string) {
+    if (!workspace) return;
+    const clean = renamingCategoryName.replace(/\s+/g, " ").trim();
+    if (clean.length < 2) {
+      setGlobalNotice({
+        type: "error",
+        text: "O nome da categoria deve ter pelo menos 2 caracteres.",
+      });
+      return;
+    }
+    const existingCats = workspace.topic_categories || [];
+    const similar = findSimilarTopicCategory(clean, existingCats, categoryId);
+    if (similar) {
+      setGlobalNotice({
+        type: "error",
+        text: `Já existe outra categoria igual ou muito parecida: "${similar.name}".`,
+      });
+      return;
+    }
+    setSavingCategory(true);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "rename_topic_category",
+          companyId: workspace.company.id,
+          categoryId,
+          name: clean,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao renomear categoria.");
+      setRenamingCategoryId(null);
+      setRenamingCategoryName("");
+      await loadState(workspace.company.id);
+      setGlobalNotice({
+        type: "success",
+        text: `Categoria renomeada para "${data.category.name}"!`,
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Erro ao renomear categoria.",
+      });
+    } finally {
+      setSavingCategory(false);
+    }
+  }
+
+  async function handleDeleteTopicCategory(cat: TopicCategory) {
+    if (!workspace) return;
+    setSavingCategory(true);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete_topic_category",
+          companyId: workspace.company.id,
+          categoryId: cat.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao excluir categoria.");
+      if (
+        normalizeCategoryBasic(topicCategoryName) ===
+        normalizeCategoryBasic(cat.name)
+      ) {
+        setTopicCategoryName("");
+      }
+      await loadState(workspace.company.id);
+      setGlobalNotice({
+        type: "success",
+        text: `Categoria "${cat.name}" excluída.`,
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Erro ao excluir categoria.",
+      });
+    } finally {
+      setSavingCategory(false);
+    }
+  }
+
   async function handleSaveTopic(e: React.FormEvent) {
     e.preventDefault();
     if (!workspace) return;
+    const cleanCategory = topicCategoryName.trim();
+    if (!cleanCategory) {
+      setGlobalNotice({
+        type: "error",
+        text: "Informe a Categoria do assunto (obrigatória para organização).",
+      });
+      return;
+    }
     setSavingTopic(true);
     setGlobalNotice(null);
     try {
@@ -2340,6 +2541,7 @@ export default function SaasAppPage() {
           companyId: workspace.company.id,
           topic: {
             id: editingTopicId || undefined,
+            category_name: cleanCategory,
             title: topicTitle,
             niche_template: topicTemplateId,
             prompt_instructions: topicPrompt,
@@ -4761,6 +4963,36 @@ export default function SaasAppPage() {
                 {/* Lista de assuntos */}
                 <div className="space-y-3 lg:col-span-5">
                   {(() => {
+                    const registeredCategories = workspace.topic_categories || [];
+                    const topicCategoryMap = new Map<
+                      string,
+                      { value: string; label: string; count: number }
+                    >();
+                    for (const c of registeredCategories) {
+                      const key = normalizeCategoryBasic(c.name) || c.name.toLowerCase();
+                      if (!topicCategoryMap.has(key)) {
+                        topicCategoryMap.set(key, { value: key, label: c.name, count: 0 });
+                      }
+                    }
+                    for (const t of workspace.topics) {
+                      const cat = t.category_name?.trim();
+                      if (!cat) continue;
+                      const key = normalizeCategoryBasic(cat) || cat.toLowerCase();
+                      const existing = topicCategoryMap.get(key);
+                      if (existing) existing.count += 1;
+                      else topicCategoryMap.set(key, { value: key, label: cat, count: 1 });
+                    }
+                    const topicCategoryOptions = Array.from(
+                      topicCategoryMap.values()
+                    ).sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+                    const effectiveTopicsCategoryFilter =
+                      topicsCategoryFilter === "ALL" ||
+                      topicCategoryOptions.some(
+                        (c) => c.value === topicsCategoryFilter
+                      )
+                        ? topicsCategoryFilter
+                        : "ALL";
+
                     const activeTopicsTotal = workspace.topics.filter(
                       (t) => t.is_active
                     ).length;
@@ -4773,12 +5005,23 @@ export default function SaasAppPage() {
                       .toLowerCase();
                     const hasActiveTopicFilters = Boolean(
                       searchTerm ||
+                      effectiveTopicsCategoryFilter !== "ALL" ||
                       topicsStatusFilter !== "ACTIVE" ||
                       topicsFormatFilter !== "ALL" ||
                       topicsDayFilter.length > 0
                     );
 
                     const filteredTopics = workspace.topics.filter((t) => {
+                      const tCatNorm = t.category_name?.trim()
+                        ? normalizeCategoryBasic(t.category_name) ||
+                          t.category_name.trim().toLowerCase()
+                        : "";
+                      if (
+                        effectiveTopicsCategoryFilter !== "ALL" &&
+                        tCatNorm !== effectiveTopicsCategoryFilter
+                      ) {
+                        return false;
+                      }
                       if (
                         topicsStatusFilter === "ACTIVE" &&
                         !t.is_active
@@ -4806,11 +5049,11 @@ export default function SaasAppPage() {
                         return false;
                       }
                       if (searchTerm) {
-                        const normalizedTitle = t.title
+                        const normalizedText = `${t.category_name || ""} ${t.title}`
                           .normalize("NFD")
                           .replace(/[\u0300-\u036f]/g, "")
                           .toLowerCase();
-                        if (!normalizedTitle.includes(searchTerm)) return false;
+                        if (!normalizedText.includes(searchTerm)) return false;
                       }
                       return true;
                     });
@@ -4830,14 +5073,182 @@ export default function SaasAppPage() {
                           <h2 className="text-base font-extrabold text-slate-900">
                             Assuntos &amp; Produtos ({workspace.topics.length})
                           </h2>
-                          <button
-                            type="button"
-                            onClick={startNewTopic}
-                            className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
-                          >
-                            + Novo Assunto
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowCategoryManager((prev) => !prev)
+                              }
+                              className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                            >
+                              {showCategoryManager
+                                ? "Fechar Categorias"
+                                : `Categorias (${registeredCategories.length})`}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={startNewTopic}
+                              className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
+                            >
+                              + Novo Assunto
+                            </button>
+                          </div>
                         </div>
+
+                        {showCategoryManager && (
+                          <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-3.5 text-xs shadow-2xs">
+                            <div>
+                              <h3 className="font-extrabold text-indigo-950">
+                                Cadastro Único de Categorias
+                              </h3>
+                              <p className="mt-0.5 text-[11px] text-slate-600">
+                                Evita duplicidades e nomes parecidos (ex.:
+                                &ldquo;Sapato&rdquo; e &ldquo;Sapatos&rdquo; são
+                                bloqueados automaticamente).
+                              </p>
+                            </div>
+                            <div className="flex flex-col gap-2 sm:flex-row">
+                              <input
+                                type="text"
+                                value={newCategoryName}
+                                maxLength={60}
+                                onChange={(e) =>
+                                  setNewCategoryName(e.target.value)
+                                }
+                                placeholder="Nova categoria (ex.: Sapatos)"
+                                className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingCategory}
+                                onClick={() =>
+                                  void handleCreateTopicCategory(
+                                    newCategoryName,
+                                    false
+                                  )
+                                }
+                                className="shrink-0 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                              >
+                                {savingCategory
+                                  ? "Salvando..."
+                                  : "+ Cadastrar"}
+                              </button>
+                            </div>
+
+                            {registeredCategories.length === 0 ? (
+                              <p className="text-[11px] text-slate-500">
+                                Nenhuma categoria cadastrada ainda. Crie a
+                                primeira acima.
+                              </p>
+                            ) : (
+                              <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+                                {registeredCategories.map((cat) => {
+                                  const catNorm =
+                                    normalizeCategoryBasic(cat.name) ||
+                                    cat.name.toLowerCase();
+                                  const linkedCount = workspace.topics.filter(
+                                    (t) =>
+                                      t.category_name?.trim() &&
+                                      (normalizeCategoryBasic(t.category_name) ||
+                                        t.category_name.trim().toLowerCase()) ===
+                                        catNorm
+                                  ).length;
+                                  const isEditingCat =
+                                    renamingCategoryId === cat.id;
+
+                                  return (
+                                    <div
+                                      key={cat.id}
+                                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2"
+                                    >
+                                      {isEditingCat ? (
+                                        <div className="flex w-full flex-wrap items-center gap-1.5">
+                                          <input
+                                            type="text"
+                                            value={renamingCategoryName}
+                                            maxLength={60}
+                                            onChange={(e) =>
+                                              setRenamingCategoryName(
+                                                e.target.value
+                                              )
+                                            }
+                                            className="min-w-0 flex-1 rounded-lg border border-indigo-300 px-2.5 py-1 text-xs outline-none focus:border-indigo-500"
+                                          />
+                                          <button
+                                            type="button"
+                                            disabled={savingCategory}
+                                            onClick={() =>
+                                              void handleRenameTopicCategory(
+                                                cat.id
+                                              )
+                                            }
+                                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                                          >
+                                            Salvar
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setRenamingCategoryId(null);
+                                              setRenamingCategoryName("");
+                                            }}
+                                            className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600"
+                                          >
+                                            Cancelar
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <>
+                                          <div className="min-w-0">
+                                            <span className="font-bold text-slate-900">
+                                              {cat.name}
+                                            </span>
+                                            <span className="ml-2 text-[10px] text-slate-500">
+                                              ({linkedCount} assunto(s))
+                                            </span>
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setRenamingCategoryId(cat.id);
+                                                setRenamingCategoryName(
+                                                  cat.name
+                                                );
+                                              }}
+                                              className="rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-indigo-100 hover:text-indigo-700"
+                                            >
+                                              Renomear
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={
+                                                savingCategory || linkedCount > 0
+                                              }
+                                              title={
+                                                linkedCount > 0
+                                                  ? "Mova ou edite os assuntos desta categoria antes de excluir"
+                                                  : "Excluir categoria"
+                                              }
+                                              onClick={() =>
+                                                void handleDeleteTopicCategory(
+                                                  cat
+                                                )
+                                              }
+                                              className="rounded-lg bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-40"
+                                            >
+                                              Excluir
+                                            </button>
+                                          </div>
+                                        </>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         {/* Filtros da lista de assuntos */}
                         <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
@@ -4848,8 +5259,29 @@ export default function SaasAppPage() {
                               setTopicsSearch(e.target.value);
                               setTopicsVisibleCount(10);
                             }}
-                            placeholder="Buscar assunto por título..."
+                            placeholder="Buscar por categoria ou assunto..."
                             className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
+                          />
+                          <SearchableSelect
+                            value={effectiveTopicsCategoryFilter}
+                            onChange={(val) => {
+                              setTopicsCategoryFilter(val);
+                              setTopicsVisibleCount(10);
+                            }}
+                            ariaLabel="Filtrar assuntos por categoria"
+                            searchPlaceholder="Digite para buscar categoria..."
+                            emptyText="Nenhuma categoria encontrada."
+                            buttonClassName="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2 text-xs font-bold text-slate-700 outline-none focus:border-indigo-500"
+                            options={[
+                              {
+                                value: "ALL",
+                                label: `Todas as Categorias (${workspace.topics.length})`,
+                              },
+                              ...topicCategoryOptions.map((cat) => ({
+                                value: cat.value,
+                                label: `${cat.label} (${cat.count})`,
+                              })),
+                            ]}
                           />
                           <div className="grid grid-cols-2 gap-2">
                             <select
@@ -4943,6 +5375,7 @@ export default function SaasAppPage() {
                                 type="button"
                                 onClick={() => {
                                   setTopicsSearch("");
+                                  setTopicsCategoryFilter("ALL");
                                   setTopicsStatusFilter("ACTIVE");
                                   setTopicsFormatFilter("ALL");
                                   setTopicsDayFilter([]);
@@ -4978,6 +5411,15 @@ export default function SaasAppPage() {
                                 <div className="flex flex-wrap items-start justify-between gap-2">
                                   <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-2">
+                                      {t.category_name?.trim() ? (
+                                        <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-extrabold text-indigo-700">
+                                          {t.category_name.trim()}
+                                        </span>
+                                      ) : (
+                                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                          Sem categoria (edite p/ definir)
+                                        </span>
+                                      )}
                                       <h3 className="break-words text-sm font-extrabold text-slate-900">
                                         {t.title}
                                       </h3>
@@ -5159,16 +5601,89 @@ export default function SaasAppPage() {
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-slate-600">
+                          Categoria (Obrigatório)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowQuickNewCategory((prev) => !prev)
+                          }
+                          className="text-[11px] font-bold text-indigo-600 hover:underline"
+                        >
+                          {showQuickNewCategory ? "Cancelar" : "+ Nova Categoria"}
+                        </button>
+                      </div>
+                      {showQuickNewCategory ? (
+                        <div className="mt-1 flex gap-1.5">
+                          <input
+                            type="text"
+                            value={quickNewCategoryName}
+                            maxLength={60}
+                            onChange={(e) =>
+                              setQuickNewCategoryName(e.target.value)
+                            }
+                            placeholder="Nome da nova categoria..."
+                            className="min-w-0 flex-1 rounded-xl border border-indigo-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingCategory}
+                            onClick={() =>
+                              void handleCreateTopicCategory(
+                                quickNewCategoryName,
+                                true
+                              )
+                            }
+                            className="shrink-0 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                          >
+                            {savingCategory ? "..." : "Criar"}
+                          </button>
+                        </div>
+                      ) : (
+                        <SearchableSelect
+                          value={topicCategoryName}
+                          onChange={(val) => setTopicCategoryName(val)}
+                          ariaLabel="Categoria do assunto"
+                          placeholder="Selecione uma categoria..."
+                          searchPlaceholder="Digite para buscar categoria..."
+                          emptyText="Nenhuma categoria encontrada. Clique em + Nova Categoria."
+                          className="mt-1"
+                          buttonClassName="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-800 outline-none focus:border-indigo-500"
+                          options={(() => {
+                            const list = (workspace.topic_categories || []).map(
+                              (c) => c.name
+                            );
+                            if (
+                              topicCategoryName.trim() &&
+                              !list.some(
+                                (n) =>
+                                  normalizeCategoryBasic(n) ===
+                                  normalizeCategoryBasic(topicCategoryName)
+                              )
+                            ) {
+                              list.unshift(topicCategoryName.trim());
+                            }
+                            return list.map((catName) => ({
+                              value: catName,
+                              label: catName,
+                            }));
+                          })()}
+                        />
+                      )}
+                    </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-600">
-                        Nome do Assunto / Produto
+                        Assunto / Produto para a IA
                       </label>
                       <input
                         value={topicTitle}
                         onChange={(e) => setTopicTitle(e.target.value)}
                         required
-                        placeholder="Ex: Calçados Femininos ou Tráfego Pago"
+                        placeholder="Ex: Sapato Social de Couro ou Landing Pages"
                         className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
                       />
                     </div>
@@ -7613,10 +8128,38 @@ export default function SaasAppPage() {
             {/* ---------- ABA 6: HISTÓRICO DE PUBLICAÇÕES ---------- */}
             {clientTab === "history" &&
               (() => {
+                const historyTopicMetaMap = buildTopicMetaMap(
+                  workspace.topics
+                );
+                const historyCategoryOptions = buildPostCategoryOptions(
+                  workspace.posts,
+                  workspace.topics
+                );
+                const effectiveHistoryCategoryFilter =
+                  historyCategoryFilter === "ALL" ||
+                  historyCategoryOptions.some(
+                    (o) => o.value === historyCategoryFilter
+                  )
+                    ? historyCategoryFilter
+                    : "ALL";
+                const historyTopicOptions = buildPostSpecificTopicOptions(
+                  workspace.posts,
+                  effectiveHistoryCategoryFilter,
+                  workspace.topics
+                );
+                const effectiveHistoryTopicFilter =
+                  historyTopicFilter === "ALL" ||
+                  historyTopicOptions.some(
+                    (o) => o.value === historyTopicFilter
+                  )
+                    ? historyTopicFilter
+                    : "ALL";
                 const hasActiveFilters = Boolean(
                   historyDateFrom ||
                   historyDateTo ||
                   historySearch.trim() ||
+                  effectiveHistoryCategoryFilter !== "ALL" ||
+                  effectiveHistoryTopicFilter !== "ALL" ||
                   historyStatusFilter !== "ALL"
                 );
                 const query = historySearch.trim().toLowerCase();
@@ -7632,6 +8175,20 @@ export default function SaasAppPage() {
                     return false;
                   }
                   if (
+                    effectiveHistoryCategoryFilter !== "ALL" &&
+                    getPostCategoryKey(p, historyTopicMetaMap) !==
+                      effectiveHistoryCategoryFilter
+                  ) {
+                    return false;
+                  }
+                  if (
+                    effectiveHistoryTopicFilter !== "ALL" &&
+                    getPostSpecificTopicKey(p) !==
+                      effectiveHistoryTopicFilter
+                  ) {
+                    return false;
+                  }
+                  if (
                     historyStatusFilter !== "ALL" &&
                     p.status !== historyStatusFilter
                   ) {
@@ -7640,7 +8197,7 @@ export default function SaasAppPage() {
                   if (query) {
                     const haystack = [
                       p.headline,
-                      p.topic_title,
+                      getPostTopicDisplay(p, historyTopicMetaMap),
                       p.content_json?.legenda,
                       p.ig_post_id,
                       p.fb_post_id,
@@ -7734,6 +8291,8 @@ export default function SaasAppPage() {
                               setHistoryDateFrom("");
                               setHistoryDateTo("");
                               setHistorySearch("");
+                              setHistoryCategoryFilter("ALL");
+                              setHistoryTopicFilter("ALL");
                               setHistoryStatusFilter("ALL");
                               setHistoryVisibleCount(20);
                             }}
@@ -7751,8 +8310,8 @@ export default function SaasAppPage() {
                       </div>
                     )}
 
-                    {/* Barra de Filtros por Data, Status e Texto */}
-                    <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:grid-cols-2 lg:grid-cols-4">
+                    {/* Barra de Filtros por Data, Categoria, Assunto, Status e Texto */}
+                    <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:grid-cols-2 lg:grid-cols-3">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600">
                           Data Inicial (De)
@@ -7780,6 +8339,62 @@ export default function SaasAppPage() {
                             setHistoryVisibleCount(20);
                           }}
                           className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-indigo-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600">
+                          Categoria
+                        </label>
+                        <SearchableSelect
+                          value={effectiveHistoryCategoryFilter}
+                          onChange={(val) => {
+                            setHistoryCategoryFilter(val);
+                            setHistoryTopicFilter("ALL");
+                            setHistoryVisibleCount(20);
+                          }}
+                          ariaLabel="Filtrar histórico de publicações por categoria"
+                          searchPlaceholder="Digite para buscar categoria..."
+                          className="mt-1"
+                          options={[
+                            {
+                              value: "ALL",
+                              label: `Todas as Categorias (${workspace.posts.length})`,
+                            },
+                            ...historyCategoryOptions.map((opt) => ({
+                              value: opt.value,
+                              label: `${opt.label} (${opt.count})`,
+                            })),
+                          ]}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600">
+                          Assunto
+                        </label>
+                        <SearchableSelect
+                          value={effectiveHistoryTopicFilter}
+                          onChange={(val) => {
+                            setHistoryTopicFilter(val);
+                            setHistoryVisibleCount(20);
+                          }}
+                          ariaLabel="Filtrar histórico de publicações por assunto"
+                          searchPlaceholder="Digite para buscar assunto..."
+                          className="mt-1"
+                          options={[
+                            {
+                              value: "ALL",
+                              label:
+                                effectiveHistoryCategoryFilter === "ALL"
+                                  ? `Todos os Assuntos (${historyTopicOptions.reduce((a, b) => a + b.count, 0)})`
+                                  : `Todos da Categoria (${historyTopicOptions.reduce((a, b) => a + b.count, 0)})`,
+                            },
+                            ...historyTopicOptions.map((opt) => ({
+                              value: opt.value,
+                              label: `${opt.label} (${opt.count})`,
+                            })),
+                          ]}
                         />
                       </div>
 
@@ -7919,6 +8534,13 @@ export default function SaasAppPage() {
                                   <p className="break-words text-sm font-extrabold text-slate-900">
                                     {p.headline}
                                   </p>
+                                  <p className="text-[11px] font-semibold text-indigo-700">
+                                    Categoria / Assunto:{" "}
+                                    {getPostTopicDisplay(
+                                      p,
+                                      historyTopicMetaMap
+                                    )}
+                                  </p>
                                   <p className="text-[11px] text-slate-600">
                                     IA: {p.ai_provider_used} • {p.format} (
                                     {p.slides_count}x {p.aspect_ratio})
@@ -8047,6 +8669,7 @@ export default function SaasAppPage() {
                 companyId={workspace.company.id}
                 companyName={workspace.company.name}
                 publishedPosts={workspace.posts}
+                topics={workspace.topics}
                 refreshKey={campaignsRefreshKey}
                 onOpenBoostModal={(post) => void handleOpenBoostModal(post)}
                 onOpenIntegrations={() => setClientTab("integrations")}

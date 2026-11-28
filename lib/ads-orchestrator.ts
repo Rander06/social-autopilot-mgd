@@ -2423,6 +2423,8 @@ export class CampaignOrchestratorService {
   static async addCreativesToCampaign(params: {
     companyId: string;
     campaignId: string;
+    adsetId?: string | null;
+    adsetName?: string | null;
     creatives: CreativePostInput[];
     userId?: string | null;
   }): Promise<{
@@ -2445,9 +2447,17 @@ export class CampaignOrchestratorService {
     if (campaign.provider !== "META") {
       throw new Error("Adição de múltiplos criativos suportada apenas no Meta Ads.");
     }
-    if (!campaign.meta_adset_id) {
+    const requestedAdsetId = params.adsetId?.trim() || "";
+    const targetAdsetId =
+      (requestedAdsetId && requestedAdsetId !== "__default__"
+        ? requestedAdsetId
+        : "") ||
+      campaign.meta_adset_id ||
+      existingAds.find((a) => Boolean(a.meta_adset_id))?.meta_adset_id ||
+      "";
+    if (!targetAdsetId) {
       throw new Error(
-        "Esta campanha não possui Conjunto de Anúncios (meta_adset_id) criado na Meta."
+        "Esta campanha não possui Conjunto de Anúncios (meta_adset_id) selecionado ou criado na Meta."
       );
     }
     if (campaign.status === "ARCHIVED") {
@@ -2508,7 +2518,7 @@ export class CampaignOrchestratorService {
       const { post, input } = selectedEntries[i];
       const adResult = await metaAds.createAdInAdSet({
         adAccountId: campaign.ad_account_id,
-        adsetId: campaign.meta_adset_id,
+        adsetId: targetAdsetId,
         campaignName: campaign.name,
         objective: normalizeObjective(campaign.objective),
         destinationType: campaign.destination_type,
@@ -2537,8 +2547,17 @@ export class CampaignOrchestratorService {
       stepsLog.push(...adResult.stepsLog);
       if (adResult.status === "ERROR") failedCount += 1;
 
+      const matchedAdsetSummary = (campaign.last_insights_json?.adsets || []).find(
+        (s) => s.meta_adset_id === targetAdsetId
+      );
+      const matchedExistingAd = existingAds.find(
+        (a) => a.meta_adset_id === targetAdsetId && Boolean(a.adset_name?.trim())
+      );
       const targetAdsetName =
-        typeof (campaign.targeting_json as Record<string, unknown>)?._adset_name ===
+        params.adsetName?.trim() ||
+        matchedAdsetSummary?.name?.trim() ||
+        matchedExistingAd?.adset_name?.trim() ||
+        (typeof (campaign.targeting_json as Record<string, unknown>)?._adset_name ===
           "string" &&
         (
           (campaign.targeting_json as Record<string, unknown>)
@@ -2548,7 +2567,7 @@ export class CampaignOrchestratorService {
               (campaign.targeting_json as Record<string, unknown>)
                 ._adset_name as string
             ).trim()
-          : `${campaign.name} — AdSet`;
+          : `${campaign.name} — AdSet`);
 
       const savedAd = await createAdCampaignAdRecord({
         campaign_id: campaign.id,
@@ -2562,7 +2581,7 @@ export class CampaignOrchestratorService {
         source_story_id: adResult.sourceStoryId || null,
         meta_creative_id: adResult.creativeId,
         meta_ad_id: adResult.adId,
-        meta_adset_id: campaign.meta_adset_id || null,
+        meta_adset_id: targetAdsetId,
         adset_name: targetAdsetName,
         status: adResult.status === "ERROR" ? "ERROR" : "PAUSED",
         error_message: adResult.errorMessage || null,
