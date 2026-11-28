@@ -20,6 +20,14 @@ import {
 } from "@/lib/types";
 import { CampaignsReportCharts } from "./CampaignsReportCharts";
 import { ImageLightboxModal } from "./ImageLightboxModal";
+import {
+  buildCampaignAdSetGroups,
+  buildDateRangeList,
+  extractRangeMetrics,
+  getLocalIsoDate,
+  resolveDateRangeMeta,
+  verdictBadgeClass,
+} from "@/lib/ads-report-helpers";
 
 export function PostOrganicMetricsBar({
   metrics,
@@ -2753,6 +2761,20 @@ export function CampaignsPanel({
   const [selectedAIProvider, setSelectedAIProvider] =
     useState<AdsAIProviderPreference>("AUTO");
   const [selectedWindow, setSelectedWindow] = useState<AdInsightsWindow>("7d");
+  const perfDefaultEndDate = getLocalIsoDate(0);
+  const perfDefaultStartDate = getLocalIsoDate(-6);
+  const [perfStartDate, setPerfStartDate] = useState<string>(() =>
+    getLocalIsoDate(-6)
+  );
+  const [perfEndDate, setPerfEndDate] = useState<string>(() =>
+    getLocalIsoDate(0)
+  );
+  const perfDateMeta = resolveDateRangeMeta(
+    perfStartDate,
+    perfEndDate,
+    perfDefaultStartDate,
+    perfDefaultEndDate
+  );
   const [accountFilter, setAccountFilter] = useState<string>("ALL");
   const [providerFilter, setProviderFilter] = useState<"ALL" | AdProvider>("ALL");
   const [postSortBy, setPostSortBy] = useState<"RECENT" | "ENGAGEMENT">(
@@ -4650,13 +4672,19 @@ export function CampaignsPanel({
         return (
       <div className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-extrabold text-slate-900">
-            Campanhas &amp; Performance ({filteredCampaigns.length}
-            {filteredCampaigns.length !== allCampaigns.length
-              ? ` de ${allCampaigns.length}`
-              : ""}
-            )
-          </h3>
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Campanhas &amp; Performance ({filteredCampaigns.length}
+              {filteredCampaigns.length !== allCampaigns.length
+                ? ` de ${allCampaigns.length}`
+                : ""}
+              )
+            </h3>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Período: <strong>{perfDateMeta.periodLabel}</strong> • Estrutura:{" "}
+              <strong>Campanha → Conjunto → Anúncio</strong>
+            </p>
+          </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             {distinctAccountIds.length > 0 && (
               <select
@@ -4687,24 +4715,85 @@ export function CampaignsPanel({
               <option value="META">Meta Ads (IG &amp; FB)</option>
               <option value="TIKTOK">TikTok Ads (Em breve)</option>
             </select>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold text-slate-500">
-                Janela:
-              </span>
-              {(["4d", "7d", "14d", "30d"] as AdInsightsWindow[]).map((win) => (
+            <div className="flex w-full flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 sm:w-auto">
+              <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                <span>De</span>
+                <input
+                  type="date"
+                  aria-label="Data de início de Campanhas e Performance"
+                  value={perfDateMeta.effectiveStartDate}
+                  max={perfDateMeta.effectiveEndDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) return;
+                    setPerfStartDate(val);
+                    const nextEnd =
+                      val > perfDateMeta.effectiveEndDate
+                        ? val
+                        : perfDateMeta.effectiveEndDate;
+                    if (val > perfDateMeta.effectiveEndDate) {
+                      setPerfEndDate(val);
+                    }
+                    const days = buildDateRangeList(val, nextEnd).length;
+                    setSelectedWindow(
+                      days <= 4
+                        ? "4d"
+                        : days <= 7
+                          ? "7d"
+                          : days <= 14
+                            ? "14d"
+                            : "30d"
+                    );
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-800 outline-none focus:border-indigo-500"
+                />
+              </label>
+              <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                <span>Até</span>
+                <input
+                  type="date"
+                  aria-label="Data final de Campanhas e Performance"
+                  value={perfDateMeta.effectiveEndDate}
+                  min={perfDateMeta.effectiveStartDate}
+                  max={perfDefaultEndDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) return;
+                    setPerfEndDate(val);
+                    const nextStart =
+                      val < perfDateMeta.effectiveStartDate
+                        ? val
+                        : perfDateMeta.effectiveStartDate;
+                    if (val < perfDateMeta.effectiveStartDate) {
+                      setPerfStartDate(val);
+                    }
+                    const days = buildDateRangeList(nextStart, val).length;
+                    setSelectedWindow(
+                      days <= 4
+                        ? "4d"
+                        : days <= 7
+                          ? "7d"
+                          : days <= 14
+                            ? "14d"
+                            : "30d"
+                    );
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-800 outline-none focus:border-indigo-500"
+                />
+              </label>
+              {!perfDateMeta.isDefault7Days && (
                 <button
-                  key={win}
                   type="button"
-                  onClick={() => setSelectedWindow(win)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
-                    selectedWindow === win
-                      ? "bg-indigo-600 text-white"
-                      : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                  }`}
+                  onClick={() => {
+                    setPerfStartDate(perfDefaultStartDate);
+                    setPerfEndDate(perfDefaultEndDate);
+                    setSelectedWindow("7d");
+                  }}
+                  className="rounded-lg bg-indigo-50 px-2 py-1 text-[10px] font-extrabold text-indigo-700 hover:bg-indigo-100"
                 >
-                  {win.replace("d", " dias")}
+                  7 dias (padrão)
                 </button>
-              ))}
+              )}
             </div>
           </div>
         </div>
@@ -4720,19 +4809,36 @@ export function CampaignsPanel({
         ) : (
           <div className="space-y-3">
             {filteredCampaigns.map((cmp) => {
-              const winMetrics =
-                cmp.last_insights_json?.windows?.[selectedWindow] ||
-                cmp.last_insights_json;
-              const spend = winMetrics?.spend;
-              const impressions = winMetrics?.impressions;
-              const clicks = winMetrics?.clicks;
-              const ctr = winMetrics?.ctr;
-              const cpc = winMetrics?.cpc;
-              const cpm = winMetrics?.cpm;
-              const freq = winMetrics?.frequency;
-              const conversions = winMetrics?.conversions;
-              const cpa = winMetrics?.cpa;
-              const roas = winMetrics?.roas;
+              const winMetrics = extractRangeMetrics(
+                cmp.last_insights_json,
+                perfDateMeta.effectiveStartDate,
+                perfDateMeta.effectiveEndDate,
+                perfDateMeta.matchedPresetWindow,
+                perfDateMeta.nearestWindow
+              );
+              const spend = winMetrics.spend;
+              const impressions = winMetrics.impressions;
+              const clicks = winMetrics.clicks;
+              const ctr = winMetrics.ctr;
+              const cpc = winMetrics.cpc;
+              const cpm = winMetrics.cpm;
+              const freq = winMetrics.frequency;
+              const conversions = winMetrics.conversions;
+              const cpa = winMetrics.cpa;
+              const roas = winMetrics.roas;
+              const cmpCpaMax =
+                state?.ad_accounts?.find(
+                  (a) => a.ad_account_id === cmp.ad_account_id
+                )?.cpa_maximo ?? 35;
+              const adSetGroups = buildCampaignAdSetGroups({
+                campaign: cmp,
+                campaignMetrics: winMetrics,
+                startIso: perfDateMeta.effectiveStartDate,
+                endIso: perfDateMeta.effectiveEndDate,
+                matchedPreset: perfDateMeta.matchedPresetWindow,
+                nearestWindow: perfDateMeta.nearestWindow,
+                cpaMaximo: cmpCpaMax,
+              });
               const adManagerLink = buildCampaignAdLink(cmp);
               const accountLabel =
                 accountNameMap.get(cmp.ad_account_id) || cmp.ad_account_id;
@@ -4745,6 +4851,9 @@ export function CampaignsPanel({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-white">
+                          Campanha
+                        </span>
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
                             cmp.status === "ACTIVE"
@@ -4994,125 +5103,251 @@ export function CampaignsPanel({
                     </p>
                   )}
 
-                  {cmp.ads && cmp.ads.length > 0 && (
-                    <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+                  {adSetGroups.length > 0 && (
+                    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3">
                       <p className="text-[11px] font-extrabold text-slate-700">
-                        Anúncios no Conjunto ({cmp.ads.length})
+                        Estrutura: Conjuntos ({adSetGroups.length}) &amp; Anúncios (
+                        {(cmp.ads || []).filter((a) => a.status !== "ARCHIVED").length})
                       </p>
-                      <div className="space-y-1.5">
-                        {cmp.ads.map((ad) => {
-                          const adWin = ad.last_insights_json?.windows?.[selectedWindow];
-                          const adSpend = adWin?.spend ?? ad.last_insights_json?.spend;
-                          const adClicks = adWin?.clicks ?? ad.last_insights_json?.clicks;
-                          const adCtr = adWin?.ctr ?? ad.last_insights_json?.ctr;
-                          const adConv =
-                            adWin?.conversions ?? ad.last_insights_json?.conversions;
-                          const adCpa = adWin?.cpa ?? ad.last_insights_json?.cpa;
-
-                          return (
-                            <div
-                              key={ad.id}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 text-[11px]"
-                            >
-                              <div className="flex min-w-0 items-center gap-2">
-                                {ad.image_url && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setLightboxState({
-                                        images: [ad.image_url!],
-                                        title: ad.headline || ad.ad_name,
-                                      })
-                                    }
-                                    title="Clique para ampliar a imagem"
-                                    className="h-9 w-9 shrink-0 cursor-zoom-in overflow-hidden rounded border border-slate-200"
+                      <div className="space-y-2.5">
+                        {adSetGroups.map((grp) => (
+                          <div
+                            key={grp.id}
+                            className="space-y-2 rounded-xl border border-violet-200/80 bg-indigo-50/25 p-2.5"
+                          >
+                            {/* Nível 2: Conjunto de Anúncios */}
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="rounded bg-violet-600 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-white">
+                                    ↳ Conjunto
+                                  </span>
+                                  <span
+                                    className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
+                                      grp.status === "ACTIVE"
+                                        ? "bg-emerald-100 text-emerald-800"
+                                        : grp.status === "ERROR"
+                                          ? "bg-rose-100 text-rose-800"
+                                          : "bg-amber-100 text-amber-800"
+                                    }`}
                                   >
-                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                    <img
-                                      src={ad.image_url}
-                                      alt={ad.headline || ad.ad_name}
-                                      className="h-full w-full object-cover transition hover:scale-105"
-                                    />
-                                  </button>
-                                )}
-                                <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span
-                                      className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
-                                        ad.status === "ACTIVE"
-                                          ? "bg-emerald-100 text-emerald-800"
-                                          : ad.status === "ERROR"
-                                            ? "bg-rose-100 text-rose-800"
-                                            : "bg-amber-100 text-amber-800"
-                                      }`}
-                                    >
-                                      {ad.status}
-                                    </span>
-                                    <span className="truncate font-bold text-slate-900">
-                                      {ad.headline || ad.ad_name}
-                                    </span>
-                                  </div>
-                                  <p className="mt-0.5 text-[10px] text-slate-600">
-                                    Gasto:{" "}
-                                    <strong>{formatMoney(adSpend, cmp.currency)}</strong>{" "}
-                                    • Cliques: <strong>{adClicks ?? "—"}</strong> • CTR:{" "}
-                                    <strong>
-                                      {adCtr !== undefined
-                                        ? `${Number(adCtr).toFixed(2)}%`
-                                        : "—"}
-                                    </strong>{" "}
-                                    • Conv.: <strong>{adConv ?? "—"}</strong> • CPA:{" "}
-                                    <strong>{formatMoney(adCpa, cmp.currency)}</strong>
-                                  </p>
-                                  {ad.error_message && (
-                                    <p className="mt-0.5 text-[10px] font-bold text-rose-700">
-                                      Erro: {ad.error_message}
-                                    </p>
-                                  )}
+                                    {grp.status}
+                                  </span>
+                                  <span className="break-words text-xs font-extrabold text-slate-900">
+                                    {grp.name}
+                                  </span>
+                                  <span className="text-[10px] font-semibold text-slate-500">
+                                    ({grp.ads.length} anúncio(s))
+                                  </span>
                                 </div>
+                                <p className="mt-1 text-[10px] text-slate-600">
+                                  Gasto:{" "}
+                                  <strong>
+                                    {formatMoney(grp.metrics.spend, cmp.currency)}
+                                  </strong>{" "}
+                                  • Impr.:{" "}
+                                  <strong>
+                                    {Math.round(
+                                      grp.metrics.impressions
+                                    ).toLocaleString("pt-BR")}
+                                  </strong>{" "}
+                                  • Cliques:{" "}
+                                  <strong>
+                                    {Math.round(
+                                      grp.metrics.clicks
+                                    ).toLocaleString("pt-BR")}
+                                  </strong>{" "}
+                                  • CTR:{" "}
+                                  <strong>
+                                    {`${Number(grp.metrics.ctr).toFixed(2)}%`}
+                                  </strong>{" "}
+                                  • Conv.:{" "}
+                                  <strong>
+                                    {Math.round(
+                                      grp.metrics.conversions
+                                    ).toLocaleString("pt-BR")}
+                                  </strong>{" "}
+                                  • CPA:{" "}
+                                  <strong>
+                                    {formatMoney(grp.metrics.cpa, cmp.currency)}
+                                  </strong>
+                                </p>
                               </div>
 
-                              <div className="flex shrink-0 items-center gap-1">
-                                {ad.meta_ad_id &&
-                                  ad.status !== "ERROR" &&
-                                  ad.status !== "ARCHIVED" && (
-                                    <button
-                                      type="button"
-                                      disabled={busyAction !== null}
-                                      onClick={() => setEditAdTarget(ad)}
-                                      className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
-                                    >
-                                      Editar
-                                    </button>
-                                  )}
-                                {ad.meta_ad_id && ad.status === "PAUSED" && (
-                                  <button
-                                    type="button"
-                                    disabled={busyAction !== null}
-                                    onClick={() =>
-                                      void handleToggleAdStatus(ad, "ACTIVE")
-                                    }
-                                    className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
-                                  >
-                                    Ativar
-                                  </button>
-                                )}
-                                {ad.meta_ad_id && ad.status === "ACTIVE" && (
-                                  <button
-                                    type="button"
-                                    disabled={busyAction !== null}
-                                    onClick={() =>
-                                      void handleToggleAdStatus(ad, "PAUSED")
-                                    }
-                                    className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
-                                  >
-                                    Pausar
-                                  </button>
+                              {grp.verdict && (
+                                <span
+                                  title={grp.verdictReason || undefined}
+                                  className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(grp.verdict)}`}
+                                >
+                                  Veredito: {grp.verdict}
+                                </span>
+                              )}
+                            </div>
+
+                            {grp.verdictReason && (
+                              <details className="text-[10px] text-slate-600">
+                                <summary className="cursor-pointer font-semibold text-indigo-700">
+                                  Ver motivo do conjunto
+                                </summary>
+                                <p className="mt-0.5 leading-snug">
+                                  {grp.verdictReason}
+                                </p>
+                              </details>
+                            )}
+
+                            {/* Nível 3: Anúncios do Conjunto */}
+                            {grp.ads.length === 0 ? (
+                              <p className="rounded-lg border border-dashed border-slate-200 bg-white px-2.5 py-2 text-[10px] text-slate-500">
+                                Nenhum anúncio ativo registrado neste conjunto.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5 pl-2 sm:pl-3">
+                                {grp.ads.map(
+                                  ({
+                                    ad,
+                                    metrics: adM,
+                                    verdict: adVerdict,
+                                    verdictReason: adVerdictReason,
+                                  }) => {
+                                    const adSpend = adM.spend;
+                                    const adClicks = adM.clicks;
+                                    const adCtr = adM.ctr;
+                                    const adConv = adM.conversions;
+                                    const adCpa = adM.cpa;
+
+                                    return (
+                                      <div
+                                        key={ad.id}
+                                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/90 bg-white px-2.5 py-2 text-[11px]"
+                                      >
+                                        <div className="flex min-w-0 items-center gap-2">
+                                          {ad.image_url && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setLightboxState({
+                                                  images: [ad.image_url!],
+                                                  title: ad.headline || ad.ad_name,
+                                                })
+                                              }
+                                              title="Clique para ampliar a imagem"
+                                              className="h-9 w-9 shrink-0 cursor-zoom-in overflow-hidden rounded border border-slate-200"
+                                            >
+                                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                                              <img
+                                                src={ad.image_url}
+                                                alt={ad.headline || ad.ad_name}
+                                                className="h-full w-full object-cover transition hover:scale-105"
+                                              />
+                                            </button>
+                                          )}
+                                          <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-slate-700">
+                                                • Anúncio
+                                              </span>
+                                              <span
+                                                className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
+                                                  ad.status === "ACTIVE"
+                                                    ? "bg-emerald-100 text-emerald-800"
+                                                    : ad.status === "ERROR"
+                                                      ? "bg-rose-100 text-rose-800"
+                                                      : "bg-amber-100 text-amber-800"
+                                                }`}
+                                              >
+                                                {ad.status}
+                                              </span>
+                                              <span className="truncate font-bold text-slate-900">
+                                                {ad.headline || ad.ad_name}
+                                              </span>
+                                              {adVerdict && (
+                                                <span
+                                                  title={adVerdictReason || undefined}
+                                                  className={`rounded-full border px-1.5 py-0.5 text-[9px] font-extrabold ${verdictBadgeClass(adVerdict)}`}
+                                                >
+                                                  Veredito: {adVerdict}
+                                                </span>
+                                              )}
+                                            </div>
+                                            <p className="mt-0.5 text-[10px] text-slate-600">
+                                              Gasto:{" "}
+                                              <strong>
+                                                {formatMoney(adSpend, cmp.currency)}
+                                              </strong>{" "}
+                                              • Cliques: <strong>{adClicks}</strong> •
+                                              CTR:{" "}
+                                              <strong>
+                                                {`${Number(adCtr).toFixed(2)}%`}
+                                              </strong>{" "}
+                                              • Conv.: <strong>{adConv}</strong> • CPA:{" "}
+                                              <strong>
+                                                {formatMoney(adCpa, cmp.currency)}
+                                              </strong>
+                                            </p>
+                                            {adVerdictReason && (
+                                              <details className="mt-0.5 text-[10px] text-slate-500">
+                                                <summary className="cursor-pointer font-semibold text-indigo-700">
+                                                  Ver motivo do veredito
+                                                </summary>
+                                                <p className="mt-0.5 leading-snug text-slate-600">
+                                                  {adVerdictReason}
+                                                </p>
+                                              </details>
+                                            )}
+                                            {ad.error_message && (
+                                              <p className="mt-0.5 text-[10px] font-bold text-rose-700">
+                                                Erro: {ad.error_message}
+                                              </p>
+                                            )}
+                                          </div>
+                                        </div>
+
+                                        <div className="flex shrink-0 items-center gap-1">
+                                          {ad.meta_ad_id &&
+                                            ad.status !== "ERROR" &&
+                                            ad.status !== "ARCHIVED" && (
+                                              <button
+                                                type="button"
+                                                disabled={busyAction !== null}
+                                                onClick={() => setEditAdTarget(ad)}
+                                                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                                              >
+                                                Editar
+                                              </button>
+                                            )}
+                                          {ad.meta_ad_id && ad.status === "PAUSED" && (
+                                            <button
+                                              type="button"
+                                              disabled={busyAction !== null}
+                                              onClick={() =>
+                                                void handleToggleAdStatus(ad, "ACTIVE")
+                                              }
+                                              className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                            >
+                                              Ativar
+                                            </button>
+                                          )}
+                                          {ad.meta_ad_id && ad.status === "ACTIVE" && (
+                                            <button
+                                              type="button"
+                                              disabled={busyAction !== null}
+                                              onClick={() =>
+                                                void handleToggleAdStatus(ad, "PAUSED")
+                                              }
+                                              className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
+                                            >
+                                              Pausar
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  }
                                 )}
                               </div>
-                            </div>
-                          );
-                        })}
+                            )}
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}
