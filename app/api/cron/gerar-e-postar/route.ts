@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  resolveCompanyAIServicePreferences,
+  toLegacyImageProvider,
+  toLegacyTextProvider,
+} from "@/lib/ai-catalog";
+import {
   AICreditError,
   buildVertical916FromFeedUrl,
   cleanCreativePrompt,
@@ -194,10 +199,32 @@ async function runPostPipeline(params: {
     params.aiPhotoPrompt !== undefined
       ? params.aiPhotoPrompt
       : topic?.ai_photo_prompt || null;
+  const aiPrefs = resolveCompanyAIServicePreferences({
+    preferred_text_ai: secrets.preferred_text_ai,
+    preferred_image_ai: secrets.preferred_image_ai,
+    ai_service_preferences: secrets.ai_service_preferences,
+  });
+
+  const effectivePhotoEnhanceAI =
+    params.preferredImageAI ||
+    topic?.preferred_image_ai ||
+    toLegacyImageProvider(aiPrefs.photo_enhance.provider);
+  const effectivePhotoEnhanceModel =
+    params.preferredImageAI || topic?.preferred_image_ai
+      ? null
+      : aiPrefs.photo_enhance.model;
+
   const effectiveImageAI =
     params.preferredImageAI ||
     topic?.preferred_image_ai ||
-    secrets.preferred_image_ai;
+    toLegacyImageProvider(aiPrefs.creative_image.provider);
+  const effectiveImageModel =
+    params.preferredImageAI || topic?.preferred_image_ai
+      ? null
+      : aiPrefs.creative_image.model;
+  const shouldAllowFallback =
+    Boolean(params.allowImageFallback) ||
+    (!params.forcePublish && Boolean(secrets.allow_image_ai_fallback));
 
   log(
     `Iniciando pipeline para "${quota.company.name}" | Assunto: "${topicTitle}" | ${format} (${slidesCount}x ${aspectRatio})`
@@ -246,7 +273,9 @@ async function runPostPipeline(params: {
       originalPhotoUrl,
       aiPhotoMode,
       aiPhotoPrompt,
-      preferredImageAI: effectiveImageAI,
+      preferredImageAI: effectivePhotoEnhanceAI,
+      preferredImageModel: effectivePhotoEnhanceModel,
+      allowFallback: shouldAllowFallback,
       keys: {
         gemini: secrets.gemini_api_key,
         openai: secrets.openai_api_key,
@@ -288,7 +317,8 @@ async function runPostPipeline(params: {
       slidesCount,
       ctaDefault: brand.cta_default,
       previousHeadlines,
-      preferredProvider: secrets.preferred_text_ai,
+      preferredProvider: toLegacyTextProvider(aiPrefs.post_copy.provider),
+      preferredModel: aiPrefs.post_copy.model,
       keys: {
         gemini: secrets.gemini_api_key,
         openai: secrets.openai_api_key,
@@ -340,9 +370,6 @@ async function runPostPipeline(params: {
   } else if (aiPhotoMode === "AI_FULL_CREATIVE") {
     const basePrompt =
       cleanedVisualPrompt || `${content.headline_arte} - ${promptInstructions}`;
-    const shouldAllowFallback =
-      Boolean(params.allowImageFallback) ||
-      (!params.forcePublish && Boolean(secrets.allow_image_ai_fallback));
 
     const CREATIVE_LAYOUT_DIRECTIONS = [
       {
@@ -493,6 +520,7 @@ Escreva na imagem APENAS esses textos em português do Brasil com ortografia e a
           promptText: singleStructuredPrompt,
           aspectRatio,
           preferredImageAI: effectiveImageAI,
+          preferredImageModel: effectiveImageModel,
           allowFallback: shouldAllowFallback,
           referencePhotoUrl: photoToRender,
           brandLogoUrl: userWantsNoLogo ? null : brand.logo_url,
@@ -580,6 +608,7 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
               promptText: slidePrompt,
               aspectRatio,
               preferredImageAI: effectiveImageAI,
+              preferredImageModel: effectiveImageModel,
               allowFallback: shouldAllowFallback,
               referencePhotoUrl: photoToRender,
               brandLogoUrl: userWantsNoLogo ? null : brand.logo_url,

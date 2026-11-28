@@ -36,8 +36,19 @@ import {
   PostExternalLinks,
   PostOrganicMetricsBar,
 } from "./components/CampaignsModule";
+import { AIServiceSelectorCard } from "./components/AIServiceSelectorCard";
 import { ImageLightboxModal } from "./components/ImageLightboxModal";
 import { SearchableSelect } from "./components/SearchableSelect";
+import {
+  AI_SERVICE_DEFINITIONS,
+  AIServiceKey,
+  AIServicePreference,
+  getDefaultAIServicePreferences,
+  getServiceDefinition,
+  resolveCompanyAIServicePreferences,
+  toLegacyImageProvider,
+  toLegacyTextProvider,
+} from "@/lib/ai-catalog";
 import {
   AdAccountConfig,
   AIProvider,
@@ -1330,6 +1341,9 @@ export default function SaasAppPage() {
   // Integrations form
   const [integTextAi, setIntegTextAi] = useState<AIProvider>("GEMINI");
   const [integImageAi, setIntegImageAi] = useState<ImageAIProvider>("GEMINI");
+  const [integServicePrefs, setIntegServicePrefs] = useState<
+    Record<AIServiceKey, AIServicePreference>
+  >(() => getDefaultAIServicePreferences());
   const [integAllowImageFallback, setIntegAllowImageFallback] = useState(false);
   const [integGeminiKey, setIntegGeminiKey] = useState("");
   const [integOpenAiKey, setIntegOpenAiKey] = useState("");
@@ -1623,6 +1637,7 @@ export default function SaasAppPage() {
     setBrandForm(ws.brand);
     setIntegTextAi(ws.integrations.preferred_text_ai);
     setIntegImageAi(ws.integrations.preferred_image_ai);
+    setIntegServicePrefs(resolveCompanyAIServicePreferences(ws.integrations));
     setIntegAllowImageFallback(Boolean(ws.integrations.allow_image_ai_fallback));
     setIntegIgUserId(ws.integrations.ig_user_id || "");
     setIntegFbPageId(ws.integrations.fb_page_id || "");
@@ -2129,8 +2144,13 @@ export default function SaasAppPage() {
     setGlobalNotice(null);
     try {
       const payload: Record<string, unknown> = {
-        preferred_text_ai: integTextAi,
-        preferred_image_ai: integImageAi,
+        preferred_text_ai: toLegacyTextProvider(
+          integServicePrefs.post_copy.provider
+        ),
+        preferred_image_ai: toLegacyImageProvider(
+          integServicePrefs.creative_image.provider
+        ),
+        ai_service_preferences: integServicePrefs,
         allow_image_ai_fallback: integAllowImageFallback,
         ig_user_id: integIgUserId,
         fb_page_id: integFbPageId,
@@ -2218,8 +2238,51 @@ export default function SaasAppPage() {
                 : "GEMINI"
           : integTextAi;
 
+      const fallbackTextPref: AIServicePreference =
+        nextPreferred === "OPENAI"
+          ? { provider: "OPENAI", model: "gpt-4.1-mini" }
+          : { provider: "GEMINI", model: "gemini-3.8-flash" };
+
+      const fallbackImgProvider: "GEMINI" | "OPENAI" =
+        provider === "GEMINI"
+          ? "OPENAI"
+          : provider === "OPENAI"
+            ? "GEMINI"
+            : "GEMINI";
+
+      const isMatchingRemoved = (p: string) =>
+        p === provider || (provider === "OPENAI" && p === "OPENAI_MINI");
+
+      const updatedServicePrefs: Record<AIServiceKey, AIServicePreference> = {
+        ...integServicePrefs,
+      };
+      for (const def of AI_SERVICE_DEFINITIONS) {
+        const cur = updatedServicePrefs[def.key];
+        if (!cur || !isMatchingRemoved(cur.provider)) continue;
+        if (def.category === "image") {
+          updatedServicePrefs[def.key] =
+            fallbackImgProvider === "OPENAI"
+              ? { provider: "OPENAI", model: "chatgpt-image-latest" }
+              : {
+                  provider: "GEMINI",
+                  model:
+                    def.key === "photo_enhance"
+                      ? "gemini-3.1-flash-image"
+                      : "gemini-3-pro-image",
+                };
+        } else {
+          updatedServicePrefs[def.key] = { ...fallbackTextPref };
+        }
+      }
+
       const integrationsPayload: Record<string, unknown> = {
-        preferred_text_ai: nextPreferred,
+        preferred_text_ai: toLegacyTextProvider(
+          updatedServicePrefs.post_copy.provider
+        ),
+        preferred_image_ai: toLegacyImageProvider(
+          updatedServicePrefs.creative_image.provider
+        ),
+        ai_service_preferences: updatedServicePrefs,
       };
       if (provider === "GEMINI") integrationsPayload.gemini_api_key = "";
       if (provider === "OPENAI") integrationsPayload.openai_api_key = "";
@@ -2239,6 +2302,9 @@ export default function SaasAppPage() {
 
       setWorkspace({ ...workspace, integrations: data.integrations });
       setIntegTextAi(nextPreferred);
+      setIntegServicePrefs(
+        resolveCompanyAIServicePreferences(data.integrations)
+      );
       if (provider === "GEMINI") setIntegGeminiKey("");
       if (provider === "OPENAI") setIntegOpenAiKey("");
       if (provider === "CLAUDE") setIntegAnthropicKey("");
@@ -7337,7 +7403,7 @@ export default function SaasAppPage() {
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                 <form
                   onSubmit={handleSaveIntegrations}
-                  className="space-y-5 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm lg:col-span-7"
+                  className="min-w-0 space-y-5 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6 lg:col-span-7"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-extrabold text-slate-900">
@@ -7449,32 +7515,92 @@ export default function SaasAppPage() {
                     );
                   })()}
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600">
-                        IA Principal de Texto / Copy
-                      </label>
-                      <select
-                        value={integTextAi}
-                        onChange={(e) =>
-                          setIntegTextAi(e.target.value as AIProvider)
-                        }
-                        className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-bold"
+                  <div className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+                          Motores e Modelos de IA por Serviço
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-slate-600">
+                          Escolha o provedor e modelo específico de cada ambiente
+                          com foco em custo-benefício. O padrão de arte 100% IA
+                          mantém o Google Gemini Image aprovado.
+                        </p>
+                        <p className="mt-1 text-[10px] font-medium text-amber-700">
+                          Nota: os valores em US$ e R$ exibidos abaixo são
+                          referências aproximadas e não são 100% atualizados em
+                          tempo real (variam conforme tabela dos provedores e
+                          cotação do dólar).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const defaults = getDefaultAIServicePreferences();
+                          setIntegServicePrefs(defaults);
+                          setIntegTextAi(
+                            toLegacyTextProvider(defaults.post_copy.provider)
+                          );
+                          setIntegImageAi(
+                            toLegacyImageProvider(
+                              defaults.creative_image.provider
+                            )
+                          );
+                        }}
+                        className="w-full shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-center text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-slate-100 sm:w-auto"
                       >
-                        <option value="GEMINI">Google Gemini</option>
-                        <option value="CLAUDE">Anthropic Claude</option>
-                        <option value="OPENAI">OpenAI (ChatGPT)</option>
-                      </select>
+                        Restaurar todos os padrões
+                      </button>
                     </div>
-                    <div>
-                      <ImageModelGuide
-                        value={integImageAi}
-                        onChange={(val) =>
-                          setIntegImageAi((val || "GEMINI") as ImageAIProvider)
-                        }
-                        allowDefault={false}
-                        label="IA de Imagem Padrão da Empresa"
-                      />
+
+                    <div className="grid grid-cols-1 gap-3">
+                      {AI_SERVICE_DEFINITIONS.map((def) => (
+                        <AIServiceSelectorCard
+                          key={def.key}
+                          definition={def}
+                          value={integServicePrefs[def.key]}
+                          keyAvailability={{
+                            gemini: workspace.integrations.has_gemini_key,
+                            openai: workspace.integrations.has_openai_key,
+                            claude: workspace.integrations.has_anthropic_key,
+                          }}
+                          onChange={(nextPref) => {
+                            setIntegServicePrefs((prev) => ({
+                              ...prev,
+                              [def.key]: nextPref,
+                            }));
+                            if (def.key === "post_copy") {
+                              setIntegTextAi(
+                                toLegacyTextProvider(nextPref.provider)
+                              );
+                            }
+                            if (def.key === "creative_image") {
+                              setIntegImageAi(
+                                toLegacyImageProvider(nextPref.provider)
+                              );
+                            }
+                          }}
+                          onRestoreDefault={() => {
+                            const fallback = getServiceDefinition(
+                              def.key
+                            ).defaultPreference;
+                            setIntegServicePrefs((prev) => ({
+                              ...prev,
+                              [def.key]: { ...fallback },
+                            }));
+                            if (def.key === "post_copy") {
+                              setIntegTextAi(
+                                toLegacyTextProvider(fallback.provider)
+                              );
+                            }
+                            if (def.key === "creative_image") {
+                              setIntegImageAi(
+                                toLegacyImageProvider(fallback.provider)
+                              );
+                            }
+                          }}
+                        />
+                      ))}
                     </div>
                   </div>
 

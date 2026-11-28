@@ -1,0 +1,507 @@
+import type { AIProvider, ImageAIProvider } from "@/lib/types";
+
+export type AIServiceKey =
+  | "post_copy"
+  | "photo_enhance"
+  | "creative_image"
+  | "ads_parser"
+  | "ads_advisor"
+  | "ads_diagnosis";
+
+export type AIServiceProvider =
+  | "GEMINI"
+  | "OPENAI"
+  | "OPENAI_MINI"
+  | "CLAUDE";
+
+export interface AIServicePreference {
+  provider: AIServiceProvider;
+  model: string;
+}
+
+export interface AIModelCatalogOption {
+  id: string;
+  provider: AIServiceProvider;
+  groupLabel: "Google Gemini" | "OpenAI (GPT)" | "Anthropic Claude";
+  category: "text" | "image";
+  label: string;
+  costSummary: string;
+  usageSummary: string;
+  isSystemDefault?: boolean;
+}
+
+export interface AIServiceCatalogDefinition {
+  key: AIServiceKey;
+  title: string;
+  subtitle: string;
+  category: "text" | "image";
+  defaultPreference: AIServicePreference;
+  preservesApprovedRule?: boolean;
+}
+
+export const AI_TEXT_MODELS_CATALOG: AIModelCatalogOption[] = [
+  // Google Gemini
+  {
+    id: "gemini-3.8-flash",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "text",
+    label: "gemini-3.8-flash (Padrão Custo-Benefício)",
+    costSummary: "~US$ 0,75/1M in • US$ 3,75/1M out (~R$ 0,014/exec. ou grátis no Free Tier)",
+    usageSummary: "Melhor equilíbrio entre raciocínio, velocidade e JSON estrito em PT-BR para posts e tráfego.",
+    isSystemDefault: true,
+  },
+  {
+    id: "gemini-3.7-flash",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "text",
+    label: "gemini-3.7-flash",
+    costSummary: "~US$ 0,75/1M in • US$ 3,75/1M out (~R$ 0,014/exec.)",
+    usageSummary: "Modelo Flash rápido intermediário para copywriting e análises de campanha.",
+  },
+  {
+    id: "gemini-3.6-flash",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "text",
+    label: "gemini-3.6-flash",
+    costSummary: "~US$ 0,50–0,75/1M in • US$ 3,00–3,75/1M out (~R$ 0,012/exec.)",
+    usageSummary: "Variante Flash equilibrada para geração contínua de conteúdo.",
+  },
+  {
+    id: "gemini-3.5-flash",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "text",
+    label: "gemini-3.5-flash (Econômico)",
+    costSummary: "~US$ 0,30–0,50/1M in • US$ 2,50–3,00/1M out (~R$ 0,009/exec.)",
+    usageSummary: "Excelente custo-benefício consolidado para legendas, ganchos e diagnósticos diários.",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "text",
+    label: "gemini-3.5-flash-lite (Ultra Econômico)",
+    costSummary: "~US$ 0,30/1M in • US$ 2,50/1M out (~R$ 0,008/exec.)",
+    usageSummary: "Mais leve e veloz no Gemini; ideal para parser de prompts e alto volume com baixo custo.",
+  },
+
+  // OpenAI (GPT)
+  {
+    id: "gpt-4.1-mini",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "text",
+    label: "gpt-4.1-mini (Econômico OpenAI)",
+    costSummary: "US$ 0,40/1M in • US$ 1,60/1M out (~R$ 0,006/exec.)",
+    usageSummary: "Melhor custo-benefício pago da OpenAI, com JSON estrito confiável e português natural.",
+  },
+  {
+    id: "gpt-5.4-nano",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "text",
+    label: "gpt-5.4-nano (Ultra Barato)",
+    costSummary: "US$ 0,20/1M in • US$ 1,25/1M out (~R$ 0,004/exec.)",
+    usageSummary: "Opção mais econômica da geração GPT-5 para estruturação de campanhas e copy ágil.",
+  },
+  {
+    id: "gpt-5.4-mini",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "text",
+    label: "gpt-5.4-mini (Intermediário)",
+    costSummary: "US$ 0,75/1M in • US$ 4,50/1M out (~R$ 0,016/exec.)",
+    usageSummary: "Mais moderno e criativo para legendas de alta conversão, carrosséis e novos ganchos.",
+  },
+  {
+    id: "gpt-4.1",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "text",
+    label: "gpt-4.1 (Avançado)",
+    costSummary: "US$ 2,00/1M in • US$ 8,00/1M out (~R$ 0,03/exec.)",
+    usageSummary: "Alta consistência analítica para relatórios executivos e briefings detalhados.",
+  },
+  {
+    id: "gpt-5.4",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "text",
+    label: "gpt-5.4 (Avançado GPT-5)",
+    costSummary: "US$ 2,50/1M in • US$ 15,00/1M out (~R$ 0,05/exec.)",
+    usageSummary: "Raciocínio avançado de fronteira para análises complexas de tráfego pago.",
+  },
+  {
+    id: "gpt-5.5",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "text",
+    label: "gpt-5.5 (Máxima Capacidade)",
+    costSummary: "US$ 5,00/1M in • US$ 30,00/1M out (~R$ 0,11/exec.)",
+    usageSummary: "Topo de linha OpenAI para textos estratégicos complexos (maior custo por execução).",
+  },
+
+  // Anthropic Claude
+  {
+    id: "claude-haiku-5-5",
+    provider: "CLAUDE",
+    groupLabel: "Anthropic Claude",
+    category: "text",
+    label: "claude-haiku-5-5 (Ultra Econômico Claude)",
+    costSummary: "US$ 0,10/1M in • US$ 0,50/1M out (~R$ 0,002/exec.)",
+    usageSummary: "Modelo Claude mais barato e rápido da lista oficial; ótimo custo para alto volume.",
+  },
+  {
+    id: "claude-haiku-4-5-20251001",
+    provider: "CLAUDE",
+    groupLabel: "Anthropic Claude",
+    category: "text",
+    label: "claude-haiku-4-5 (Econômico 4.5)",
+    costSummary: "US$ 1,00/1M in • US$ 5,00/1M out (~R$ 0,02/exec.)",
+    usageSummary: "Geração 4.5 ágil para copywriting leve e resumos de métricas.",
+  },
+  {
+    id: "claude-sonnet-5-5",
+    provider: "CLAUDE",
+    groupLabel: "Anthropic Claude",
+    category: "text",
+    label: "claude-sonnet-5-5 (Recomendado Claude)",
+    costSummary: "US$ 2,00/1M in • US$ 10,00/1M out (~R$ 0,04/exec.)",
+    usageSummary: "Redação humana muito natural em PT-BR e análises estratégicas equilibradas.",
+  },
+  {
+    id: "claude-sonnet-4-5-20250929",
+    provider: "CLAUDE",
+    groupLabel: "Anthropic Claude",
+    category: "text",
+    label: "claude-sonnet-4-5",
+    costSummary: "US$ 3,00/1M in • US$ 15,00/1M out (~R$ 0,06/exec.)",
+    usageSummary: "Versão 4.5 clássica de alta precisão textual e leitura analítica.",
+  },
+  {
+    id: "claude-sonnet-4-6",
+    provider: "CLAUDE",
+    groupLabel: "Anthropic Claude",
+    category: "text",
+    label: "claude-sonnet-4-6",
+    costSummary: "US$ 3,00/1M in • US$ 15,00/1M out (~R$ 0,06/exec.)",
+    usageSummary: "Evolução direta do Sonnet 4.5 para análises detalhadas de campanhas e copy.",
+  },
+  {
+    id: "claude-opus-5-5",
+    provider: "CLAUDE",
+    groupLabel: "Anthropic Claude",
+    category: "text",
+    label: "claude-opus-5-5 (Máxima Inteligência)",
+    costSummary: "US$ 4,00/1M in • US$ 20,00/1M out (~R$ 0,08/exec.)",
+    usageSummary: "Maior profundidade de raciocínio Anthropic para diagnósticos executivos complexos.",
+  },
+];
+
+export const AI_IMAGE_MODELS_CATALOG: AIModelCatalogOption[] = [
+  // Google Gemini Image
+  {
+    id: "gemini-3-pro-image",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "image",
+    label: "Google Gemini Image Padrão (gemini-3-pro / 3.1-flash)",
+    costSummary: "~US$ 0,067–0,134/img (~R$ 0,40–0,80)",
+    usageSummary: "Padrão aprovado do sistema: Pro em imagem única (~R$ 0,80) e Flash 3.1 em carrossel (~R$ 0,40), full-bleed e logo livre. Requer faturamento ativo no Google AI Studio.",
+    isSystemDefault: true,
+  },
+  {
+    id: "gemini-3.1-flash-image",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "image",
+    label: "gemini-3.1-flash-image (Econômico Gemini)",
+    costSummary: "~US$ 0,067/img (~R$ 0,40)",
+    usageSummary: "Usa Gemini 3.1 Flash também em imagem única e ambientação; cerca de metade do custo do Pro.",
+  },
+  {
+    id: "gemini-2.5-flash-image",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "image",
+    label: "gemini-2.5-flash-image (Alternativa Legada)",
+    costSummary: "~US$ 0,039/img (~R$ 0,23)",
+    usageSummary: "Modelo anterior do Gemini Image para artes simples com menor custo no Google AI Studio.",
+  },
+
+  // OpenAI Image
+  {
+    id: "chatgpt-image-latest",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "image",
+    label: "OpenAI Máxima Qualidade (chatgpt-image-latest)",
+    costSummary: "~US$ 0,034–0,04/img (~R$ 0,20–0,25)",
+    usageSummary: "Melhor nitidez para artes com muito texto em português, mockups de sistema/celular e carrosséis elaborados (qualidade padrão econômica).",
+  },
+  {
+    id: "gpt-image-1-mini",
+    provider: "OPENAI_MINI",
+    groupLabel: "OpenAI (GPT)",
+    category: "image",
+    label: "OpenAI Econômica (gpt-image-1-mini • ~4x mais barata)",
+    costSummary: "~US$ 0,008/img (~R$ 0,05)",
+    usageSummary: "Cerca de 4x mais barata que a linha padrão; ótima para fotos de ambientes, paisagens ou artes simples com pouco texto.",
+  },
+  {
+    id: "gpt-image-1.5",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "image",
+    label: "gpt-image-1.5 (OpenAI Intermediária)",
+    costSummary: "US$ 8,00/1M in • US$ 32,00/1M out (~R$ 0,20–0,28/img)",
+    usageSummary: "Boa consistência de produto e fidelidade de instruções em artes comerciais.",
+  },
+  {
+    id: "gpt-image-2",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "image",
+    label: "gpt-image-2 (OpenAI Avançada)",
+    costSummary: "US$ 8,00/1M in • US$ 30,00/1M out (~R$ 0,25–0,45/img)",
+    usageSummary: "Nova geração visual OpenAI para composições complexas e alta aderência ao briefing.",
+  },
+];
+
+export const AI_SERVICE_DEFINITIONS: AIServiceCatalogDefinition[] = [
+  {
+    key: "post_copy",
+    title: "1. Texto & Copywriting de Posts",
+    subtitle: "Título da arte, subtítulo, benefícios, slides de carrossel, legenda e hashtags (Estúdio e Cron).",
+    category: "text",
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.8-flash" },
+  },
+  {
+    key: "photo_enhance",
+    title: "2. Ambientação / Edição de Foto Real do Produto",
+    subtitle: "Recria cenário e iluminação preservando o produto quando o post usa foto real em modo ENHANCE.",
+    category: "image",
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.1-flash-image" },
+  },
+  {
+    key: "creative_image",
+    title: "3. Geração de Arte / Criativo Completo 100% IA",
+    subtitle: "Padrão aprovado mantido: Google Gemini Image (Pro em única e 3.1-Flash em carrossel, full-bleed 1K).",
+    category: "image",
+    defaultPreference: { provider: "GEMINI", model: "gemini-3-pro-image" },
+    preservesApprovedRule: true,
+  },
+  {
+    key: "ads_parser",
+    title: "4. Parser de Prompt de Campanha",
+    subtitle: "Interpreta texto livre ao impulsionar um post (verba, cidade, WhatsApp, objetivo) na Meta Ads.",
+    category: "text",
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.8-flash" },
+  },
+  {
+    key: "ads_advisor",
+    title: "5. Consultor IA de Verba & Novos Ganchos",
+    subtitle: "Cria 3 novos ganchos de copy com base nos top 5 posts impulsionados na aba Campanhas.",
+    category: "text",
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.8-flash" },
+  },
+  {
+    key: "ads_diagnosis",
+    title: "6. Diagnóstico IA de Métricas",
+    subtitle: "Analisa métricas reais da conta ou campanha e gera resumo executivo, alertas e próximas ações.",
+    category: "text",
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.8-flash" },
+  },
+];
+
+export function getServiceDefinition(
+  key: AIServiceKey
+): AIServiceCatalogDefinition {
+  return (
+    AI_SERVICE_DEFINITIONS.find((d) => d.key === key) ||
+    AI_SERVICE_DEFINITIONS[0]
+  );
+}
+
+export function getCatalogForService(
+  key: AIServiceKey
+): AIModelCatalogOption[] {
+  const def = getServiceDefinition(key);
+  return def.category === "image"
+    ? AI_IMAGE_MODELS_CATALOG
+    : AI_TEXT_MODELS_CATALOG;
+}
+
+export function encodeAIServiceOptionValue(pref: AIServicePreference): string {
+  return `${pref.provider}::${pref.model}`;
+}
+
+export function decodeAIServiceOptionValue(
+  raw: string,
+  fallback: AIServicePreference
+): AIServicePreference {
+  const idx = raw.indexOf("::");
+  if (idx <= 0) return fallback;
+  const providerRaw = raw.slice(0, idx).trim().toUpperCase();
+  const model = raw.slice(idx + 2).trim();
+  if (
+    (providerRaw === "GEMINI" ||
+      providerRaw === "OPENAI" ||
+      providerRaw === "OPENAI_MINI" ||
+      providerRaw === "CLAUDE") &&
+    model
+  ) {
+    return { provider: providerRaw, model };
+  }
+  return fallback;
+}
+
+export function defaultModelForTextProvider(provider: AIProvider): string {
+  if (provider === "OPENAI") return "gpt-4.1-mini";
+  if (provider === "CLAUDE") return "claude-sonnet-5-5";
+  return "gemini-3.8-flash";
+}
+
+export function defaultPrefForImageProvider(
+  provider: ImageAIProvider,
+  serviceKey: "photo_enhance" | "creative_image"
+): AIServicePreference {
+  if (provider === "OPENAI") {
+    return { provider: "OPENAI", model: "chatgpt-image-latest" };
+  }
+  if (provider === "OPENAI_MINI") {
+    return { provider: "OPENAI_MINI", model: "gpt-image-1-mini" };
+  }
+  return {
+    provider: "GEMINI",
+    model:
+      serviceKey === "photo_enhance"
+        ? "gemini-3.1-flash-image"
+        : "gemini-3-pro-image",
+  };
+}
+
+export function getDefaultAIServicePreferences(): Record<
+  AIServiceKey,
+  AIServicePreference
+> {
+  return {
+    post_copy: { ...getServiceDefinition("post_copy").defaultPreference },
+    photo_enhance: { ...getServiceDefinition("photo_enhance").defaultPreference },
+    creative_image: {
+      ...getServiceDefinition("creative_image").defaultPreference,
+    },
+    ads_parser: { ...getServiceDefinition("ads_parser").defaultPreference },
+    ads_advisor: { ...getServiceDefinition("ads_advisor").defaultPreference },
+    ads_diagnosis: { ...getServiceDefinition("ads_diagnosis").defaultPreference },
+  };
+}
+
+export function resolveCompanyAIServicePreferences(source?: {
+  preferred_text_ai?: AIProvider;
+  preferred_image_ai?: ImageAIProvider;
+  ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
+}): Record<AIServiceKey, AIServicePreference> {
+  const defaults = getDefaultAIServicePreferences();
+  const saved = source?.ai_service_preferences;
+
+  const textProvider = source?.preferred_text_ai;
+  const imageProvider = source?.preferred_image_ai;
+
+  const legacyPostCopy: AIServicePreference = textProvider
+    ? {
+        provider: textProvider,
+        model: defaultModelForTextProvider(textProvider),
+      }
+    : defaults.post_copy;
+
+  const legacyPhotoEnhance: AIServicePreference = imageProvider
+    ? defaultPrefForImageProvider(imageProvider, "photo_enhance")
+    : defaults.photo_enhance;
+
+  const legacyCreativeImage: AIServicePreference = imageProvider
+    ? defaultPrefForImageProvider(imageProvider, "creative_image")
+    : defaults.creative_image;
+
+  const normalizeEntry = (
+    key: AIServiceKey,
+    fallback: AIServicePreference
+  ): AIServicePreference => {
+    const candidate = saved?.[key];
+    if (!candidate?.provider || !candidate?.model) return fallback;
+    const catalog = getCatalogForService(key);
+    const matched = catalog.find(
+      (item) =>
+        item.provider === candidate.provider && item.id === candidate.model
+    );
+    return matched
+      ? { provider: matched.provider, model: matched.id }
+      : { provider: candidate.provider, model: candidate.model };
+  };
+
+  return {
+    post_copy: normalizeEntry("post_copy", legacyPostCopy),
+    photo_enhance: normalizeEntry("photo_enhance", legacyPhotoEnhance),
+    creative_image: normalizeEntry("creative_image", legacyCreativeImage),
+    ads_parser: normalizeEntry("ads_parser", defaults.ads_parser),
+    ads_advisor: normalizeEntry("ads_advisor", defaults.ads_advisor),
+    ads_diagnosis: normalizeEntry("ads_diagnosis", defaults.ads_diagnosis),
+  };
+}
+
+export function sanitizeAIServicePreferencesInput(
+  raw: unknown
+): Partial<Record<AIServiceKey, AIServicePreference>> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const record = raw as Record<string, unknown>;
+  const out: Partial<Record<AIServiceKey, AIServicePreference>> = {};
+  for (const def of AI_SERVICE_DEFINITIONS) {
+    const item = record[def.key];
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const provider = String(obj.provider || "")
+      .trim()
+      .toUpperCase();
+    const model = String(obj.model || "").trim();
+    if (!model) continue;
+    const catalog = getCatalogForService(def.key);
+    const validEntry = catalog.find(
+      (opt) => opt.provider === provider && opt.id === model
+    );
+    if (validEntry) {
+      out[def.key] = { provider: validEntry.provider, model: validEntry.id };
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function findCatalogModelOption(
+  key: AIServiceKey,
+  pref: AIServicePreference
+): AIModelCatalogOption | null {
+  const catalog = getCatalogForService(key);
+  return (
+    catalog.find(
+      (item) => item.provider === pref.provider && item.id === pref.model
+    ) ||
+    catalog.find((item) => item.id === pref.model) ||
+    null
+  );
+}
+
+export function toLegacyTextProvider(provider: AIServiceProvider): AIProvider {
+  if (provider === "OPENAI" || provider === "OPENAI_MINI") return "OPENAI";
+  if (provider === "CLAUDE") return "CLAUDE";
+  return "GEMINI";
+}
+
+export function toLegacyImageProvider(
+  provider: AIServiceProvider
+): ImageAIProvider {
+  if (provider === "OPENAI") return "OPENAI";
+  if (provider === "OPENAI_MINI") return "OPENAI_MINI";
+  return "GEMINI";
+}

@@ -1,5 +1,9 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import {
+  resolveCompanyAIServicePreferences,
+  toLegacyTextProvider,
+} from "./ai-catalog";
+import {
   getMinimumDailyBudgetCents,
   isBrokenFacebookPermalink,
   MetaAdsApiError,
@@ -169,6 +173,7 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
   openaiKey?: string | null;
   anthropicKey?: string | null;
   preferredProvider?: AdsAIProviderPreference | null;
+  preferredModel?: string | null;
   systemPrompt: string;
   userPrompt: string;
   geminiSchema: Record<string, unknown>;
@@ -219,11 +224,19 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         continue;
       }
       const ai = new GoogleGenAI({ apiKey: params.geminiKey.trim() });
-      for (const model of [
-        "gemini-3.8-flash",
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-      ]) {
+      const explicitGemini =
+        params.preferredModel && params.preferredModel.startsWith("gemini-")
+          ? params.preferredModel.trim()
+          : null;
+      const geminiModels = Array.from(
+        new Set([
+          ...(explicitGemini ? [explicitGemini] : []),
+          "gemini-3.8-flash",
+          "gemini-3.5-flash",
+          "gemini-3.5-flash-lite",
+        ])
+      );
+      for (const model of geminiModels) {
         try {
           const response = await Promise.race([
             ai.models.generateContent({
@@ -236,7 +249,7 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
               },
             }),
             new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error("Timeout Gemini Ads")), 12_000)
+              setTimeout(() => reject(new Error("Timeout Gemini Ads")), 20_000)
             ),
           ]);
           if (response.text) {
@@ -260,16 +273,17 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         providerErrors.OPENAI = "missing_key";
         continue;
       }
-      try {
-        const res = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${params.openaiKey.trim()}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model: "gpt-4.1-mini",
-            temperature: 0.2,
+      const explicitOpenAi =
+        params.preferredModel && /^(?:gpt-|o[1-9])/i.test(params.preferredModel)
+          ? params.preferredModel.trim()
+          : null;
+      const openAiModels = Array.from(
+        new Set([...(explicitOpenAi ? [explicitOpenAi] : []), "gpt-4.1-mini"])
+      );
+      for (const model of openAiModels) {
+        try {
+          const payload: Record<string, unknown> = {
+            model,
             response_format: {
               type: "json_schema",
               json_schema: {
@@ -282,27 +296,46 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
               { role: "system", content: params.systemPrompt },
               { role: "user", content: params.userPrompt },
             ],
-          }),
-          signal: AbortSignal.timeout(14_000),
-        });
-        const data = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-          error?: { message?: string };
-        };
-        const text = data.choices?.[0]?.message?.content;
-        if (res.ok && text) {
-          const label = "OPENAI (gpt-4.1-mini)";
-          return {
-            data: JSON.parse(text) as T,
-            provider: label,
-            fallbackNotice: buildFallbackNotice("OPENAI", label),
           };
+          if (!model.startsWith("gpt-5")) {
+            payload.temperature = 0.2;
+          }
+          const res = await fetch("https://api.openai.com/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${params.openaiKey.trim()}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(20_000),
+          });
+          const data = (await res.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+            error?: { message?: string };
+          };
+          const text = data.choices?.[0]?.message?.content;
+          if (res.ok && text) {
+            const label = `OPENAI (${model})`;
+            return {
+              data: JSON.parse(text) as T,
+              provider: label,
+              fallbackNotice: buildFallbackNotice("OPENAI", label),
+            };
+          }
+          const rawErr =
+            data.error?.message || `HTTP ${res.status} na OpenAI`;
+          providerErrors.OPENAI = rawErr;
+          if (
+            res.status === 401 ||
+            res.status === 403 ||
+            /quota|billing|insufficient_quota|invalid_api_key/i.test(rawErr)
+          ) {
+            break;
+          }
+        } catch (err) {
+          providerErrors.OPENAI =
+            err instanceof Error ? err.message : String(err);
         }
-        providerErrors.OPENAI =
-          data.error?.message || `HTTP ${res.status} na OpenAI`;
-      } catch (err) {
-        providerErrors.OPENAI =
-          err instanceof Error ? err.message : String(err);
       }
     }
 
@@ -311,7 +344,20 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         providerErrors.CLAUDE = "missing_key";
         continue;
       }
-      for (const model of ["claude-sonnet-4-5", "claude-haiku-4-5"]) {
+      const explicitClaude =
+        params.preferredModel && params.preferredModel.startsWith("claude-")
+          ? params.preferredModel.trim()
+          : null;
+      const claudeModels = Array.from(
+        new Set([
+          ...(explicitClaude ? [explicitClaude] : []),
+          "claude-sonnet-5-5",
+          "claude-haiku-5-5",
+          "claude-sonnet-4-5-20250929",
+          "claude-haiku-4-5-20251001",
+        ])
+      );
+      for (const model of claudeModels) {
         try {
           const res = await fetch("https://api.anthropic.com/v1/messages", {
             method: "POST",
@@ -331,7 +377,7 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
                 },
               ],
             }),
-            signal: AbortSignal.timeout(14_000),
+            signal: AbortSignal.timeout(20_000),
           });
           const data = (await res.json()) as {
             content?: Array<{ type: string; text?: string }>;
@@ -519,6 +565,7 @@ export class CampaignLauncherService {
     adAccount: AdAccountConfig | null;
     channel: AdChannel;
     aiProvider?: AdsAIProviderPreference;
+    preferredModel?: string | null;
     keys: {
       gemini?: string | null;
       openai?: string | null;
@@ -571,6 +618,7 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
       openaiKey: params.keys.openai,
       anthropicKey: params.keys.anthropic,
       preferredProvider: effectiveAI,
+      preferredModel: params.preferredModel,
       systemPrompt,
       userPrompt,
       geminiSchema: {
@@ -918,10 +966,16 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
       );
     }
 
+    const parserPref = resolveCompanyAIServicePreferences({
+      preferred_text_ai: secrets.preferred_text_ai,
+      preferred_image_ai: secrets.preferred_image_ai,
+      ai_service_preferences: secrets.ai_service_preferences,
+    }).ads_parser;
+
     const effectiveAI: AdsAIProviderPreference =
       params.aiProvider && params.aiProvider !== "AUTO"
         ? params.aiProvider
-        : selectedAccount?.preferred_ai_provider || "AUTO";
+        : toLegacyTextProvider(parserPref.provider);
 
     const parsed = await CampaignLauncherService.parseCampaignPromptWithAI({
       companyName: company?.name || "Empresa",
@@ -934,6 +988,10 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
       adAccount: selectedAccount,
       channel: params.channel,
       aiProvider: effectiveAI,
+      preferredModel:
+        effectiveAI === toLegacyTextProvider(parserPref.provider)
+          ? parserPref.model
+          : null,
       keys: {
         gemini: secrets.gemini_api_key,
         openai: secrets.openai_api_key,
@@ -1902,10 +1960,15 @@ export class BudgetAndCreativeAdvisor {
       accounts.find((a) => a.is_default) ||
       accounts[0] ||
       null;
+    const advisorPref = resolveCompanyAIServicePreferences({
+      preferred_text_ai: secrets.preferred_text_ai,
+      preferred_image_ai: secrets.preferred_image_ai,
+      ai_service_preferences: secrets.ai_service_preferences,
+    }).ads_advisor;
     const preferredProvider: AdsAIProviderPreference =
       options?.aiProvider && options.aiProvider !== "AUTO"
         ? options.aiProvider
-        : targetAccount?.preferred_ai_provider || "AUTO";
+        : toLegacyTextProvider(advisorPref.provider);
 
     const budgetRecommendations: AdsAdvisorReport["budget_recommendations"] = [];
 
@@ -1982,6 +2045,10 @@ export class BudgetAndCreativeAdvisor {
         openaiKey: secrets.openai_api_key,
         anthropicKey: secrets.anthropic_api_key,
         preferredProvider,
+        preferredModel:
+          preferredProvider === toLegacyTextProvider(advisorPref.provider)
+            ? advisorPref.model
+            : null,
         systemPrompt:
           "Você é um diretor criativo e estrategista de Meta Ads. Com base nos posts impulsionados que mais converteram ou cansaram (fadiga), sugira 3 novos ganchos inéditos em português do Brasil para o cliente testar nos próximos posts orgânicos e impulsionamentos.",
         userPrompt: `Posts impulsionados recentes:\n${JSON.stringify(topPosts, null, 2)}`,
@@ -2155,6 +2222,11 @@ export class CampaignOrchestratorService {
         openai: Boolean(secrets.openai_api_key?.trim()),
         claude: Boolean(secrets.anthropic_api_key?.trim()),
       },
+      ai_service_preferences: resolveCompanyAIServicePreferences({
+        preferred_text_ai: secrets.preferred_text_ai,
+        preferred_image_ai: secrets.preferred_image_ai,
+        ai_service_preferences: secrets.ai_service_preferences,
+      }),
       tiktok_ads_enabled: false,
       tiktok_ads_status_label: "Em breve (aguardando TikTok Marketing API)",
       ad_accounts: adAccounts,
@@ -2400,6 +2472,17 @@ export class CampaignOrchestratorService {
         ? allAccounts.find((a) => a.ad_account_id === requestedAccId)
         : null) || defaultAccount;
 
+    const parserPref = resolveCompanyAIServicePreferences({
+      preferred_text_ai: secrets.preferred_text_ai,
+      preferred_image_ai: secrets.preferred_image_ai,
+      ai_service_preferences: secrets.ai_service_preferences,
+    }).ads_parser;
+
+    const effectiveAI: AdsAIProviderPreference =
+      params.aiProvider && params.aiProvider !== "AUTO"
+        ? params.aiProvider
+        : toLegacyTextProvider(parserPref.provider);
+
     return CampaignLauncherService.parseCampaignPromptWithAI({
       companyName: company?.name || "Empresa",
       userPrompt: params.userPrompt,
@@ -2407,7 +2490,11 @@ export class CampaignOrchestratorService {
       postCaption: post.content_json?.legenda || "",
       adAccount: selectedAccount,
       channel: params.channel,
-      aiProvider: params.aiProvider,
+      aiProvider: effectiveAI,
+      preferredModel:
+        effectiveAI === toLegacyTextProvider(parserPref.provider)
+          ? parserPref.model
+          : null,
       keys: {
         gemini: secrets.gemini_api_key,
         openai: secrets.openai_api_key,
@@ -3406,16 +3493,16 @@ export class CampaignOrchestratorService {
         ) || null
       : state.default_ad_account;
 
+    const diagPref = resolveCompanyAIServicePreferences({
+      preferred_text_ai: secrets.preferred_text_ai,
+      preferred_image_ai: secrets.preferred_image_ai,
+      ai_service_preferences: secrets.ai_service_preferences,
+    }).ads_diagnosis;
+
     const preferredProvider: AdsAIProviderPreference =
       params.aiProvider && params.aiProvider !== "AUTO"
         ? params.aiProvider
-        : singleCampaign?.ai_provider_preference &&
-            singleCampaign.ai_provider_preference !== "AUTO"
-          ? singleCampaign.ai_provider_preference
-          : matchingAccount?.preferred_ai_provider &&
-              matchingAccount.preferred_ai_provider !== "AUTO"
-            ? matchingAccount.preferred_ai_provider
-            : "AUTO";
+        : toLegacyTextProvider(diagPref.provider);
 
     const scopeLabel = singleCampaign
       ? `Campanha "${singleCampaign.name}" (janela ${windowKey})`
@@ -3477,6 +3564,10 @@ export class CampaignOrchestratorService {
       openaiKey: secrets.openai_api_key,
       anthropicKey: secrets.anthropic_api_key,
       preferredProvider,
+      preferredModel:
+        preferredProvider === toLegacyTextProvider(diagPref.provider)
+          ? diagPref.model
+          : null,
       systemPrompt:
         "Você é um analista sênior de tráfego pago (Meta Ads) para um SaaS multiempresa brasileiro. Analise os números reais fornecidos (gasto, impressões, cliques, CTR, CPC, conversões, CPA, ROAS, fadiga criativa e metas CPA máximo/ROAS mínimo) em português do Brasil claro e prático. Não invente números fora do JSON enviado. Se uma campanha tiver 0 gasto ou pouca amostra, diga isso claramente.",
       userPrompt: `Escopo: ${scopeLabel}\nMetas da conta referência: CPA máximo = ${

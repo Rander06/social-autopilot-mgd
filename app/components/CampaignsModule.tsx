@@ -19,6 +19,7 @@ import {
   PostOrganicMetrics,
   Topic,
 } from "@/lib/types";
+import type { AIServiceKey, AIServicePreference } from "@/lib/ai-catalog";
 import { CampaignsReportCharts } from "./CampaignsReportCharts";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import { SearchableSelect } from "./SearchableSelect";
@@ -309,6 +310,7 @@ interface AdsDashboardStateResponse {
     openai: boolean;
     claude: boolean;
   };
+  ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
   tiktok_ads_enabled: boolean;
   tiktok_ads_status_label: string;
   ad_accounts: AdAccountConfig[];
@@ -325,7 +327,7 @@ function formatAIProviderLabel(pref?: AdsAIProviderPreference | null): string {
     case "CLAUDE":
       return "Anthropic Claude";
     default:
-      return "Automático (Gemini → OpenAI → Claude)";
+      return "Padrão das Integrações (Automático)";
   }
 }
 
@@ -507,11 +509,6 @@ export function BoostCampaignModal({
 
   const selectedAccount =
     adAccounts.find((a) => a.ad_account_id === selectedAccountId) || null;
-  const [aiProviderChoice, setAiProviderChoice] =
-    useState<AdsAIProviderPreference>(
-      selectedAccount?.preferred_ai_provider || "AUTO"
-    );
-  const aiTouchedRef = useRef(false);
   const currency = selectedAccount?.currency || "BRL";
   const [destinationUrlInput, setDestinationUrlInput] = useState(
     selectedAccount?.link_destino_padrao || ""
@@ -540,14 +537,10 @@ export function BoostCampaignModal({
     if (selectedAccount?.localizacao_base && !locationTouchedRef.current) {
       setLocationInput(selectedAccount.localizacao_base);
     }
-    if (!aiTouchedRef.current) {
-      setAiProviderChoice(selectedAccount?.preferred_ai_provider || "AUTO");
-    }
   }, [
     selectedAccount?.ad_account_id,
     selectedAccount?.link_destino_padrao,
     selectedAccount?.localizacao_base,
-    selectedAccount?.preferred_ai_provider,
   ]);
 
   useEffect(() => {
@@ -599,7 +592,7 @@ export function BoostCampaignModal({
           channel,
           userPrompt,
           adAccountId: selectedAccountId || null,
-          aiProvider: aiProviderChoice,
+          aiProvider: "AUTO",
         }),
       });
       const data = await res.json();
@@ -780,7 +773,7 @@ export function BoostCampaignModal({
           channel,
           userPrompt,
           adAccountId: selectedAccountId || null,
-          aiProvider: aiProviderChoice,
+          aiProvider: "AUTO",
           overridePlan:
             Object.keys(overridePlan).length > 0 ? overridePlan : undefined,
         }),
@@ -1083,45 +1076,7 @@ export function BoostCampaignModal({
                 </div>
               )}
             </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700">
-                IA para estruturar esta Campanha
-              </label>
-              <select
-                value={aiProviderChoice}
-                onChange={(e) => {
-                  aiTouchedRef.current = true;
-                  setAiProviderChoice(
-                    e.target.value as AdsAIProviderPreference
-                  );
-                }}
-                className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800"
-              >
-                <option value="AUTO">
-                  Automático (Gemini → OpenAI → Claude)
-                </option>
-                <option value="GEMINI">Google Gemini</option>
-                <option value="OPENAI">OpenAI (GPT)</option>
-                <option value="CLAUDE">Anthropic Claude</option>
-              </select>
-            </div>
           </div>
-
-          <details className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600">
-            <summary className="cursor-pointer font-bold text-slate-700 hover:text-indigo-700">
-              Como funciona a escolha de IA por campanha?
-            </summary>
-            <p className="mt-1.5 leading-relaxed">
-              Cada conta de anúncios tem uma IA padrão, mas aqui você pode
-              escolher qual IA desta empresa (Gemini, OpenAI ou Claude) vai
-              interpretar o seu objetivo em texto e estruturar verba, público e
-              posicionamento desta campanha. Em{" "}
-              <strong>Automático</strong>, o sistema usa as chaves configuradas
-              em Integrações com fallback automático caso alguma falhe. A opção
-              escolhida fica salva nesta campanha para análises futuras.
-            </p>
-          </details>
 
           {/* Comando em linguagem natural */}
           <div>
@@ -3017,8 +2972,6 @@ export function CampaignsPanel({
   const [advisor, setAdvisor] = useState<AdsAdvisorReport | null>(null);
   const [metricsDiagnosis, setMetricsDiagnosis] =
     useState<AdsMetricsAIDiagnosis | null>(null);
-  const [selectedAIProvider, setSelectedAIProvider] =
-    useState<AdsAIProviderPreference>("AUTO");
   const [selectedWindow, setSelectedWindow] = useState<AdInsightsWindow>("7d");
   const perfDefaultEndDate = getLocalIsoDate(0);
   const perfDefaultStartDate = getLocalIsoDate(-6);
@@ -3072,8 +3025,6 @@ export function CampaignsPanel({
   const [defaultLink, setDefaultLink] = useState("");
   const [baseLocation, setBaseLocation] = useState("Brasil");
   const [autoPause, setAutoPause] = useState(false);
-  const [accPreferredAI, setAccPreferredAI] =
-    useState<AdsAIProviderPreference>("AUTO");
   const [accIsDefault, setAccIsDefault] = useState(false);
 
   const resetAndCloseAccountForm = useCallback(() => {
@@ -3089,7 +3040,6 @@ export function CampaignsPanel({
     setDefaultLink("");
     setBaseLocation("Brasil");
     setAutoPause(false);
-    setAccPreferredAI("AUTO");
     setAccIsDefault(false);
     setEditingAccountRowId(null);
     setAccountFormMode("closed");
@@ -3116,7 +3066,6 @@ export function CampaignsPanel({
     setDefaultLink(acc.link_destino_padrao || "");
     setBaseLocation(acc.localizacao_base || "Brasil");
     setAutoPause(Boolean(acc.auto_pause_enabled));
-    setAccPreferredAI(acc.preferred_ai_provider || "AUTO");
     setAccIsDefault(Boolean(acc.is_default));
     setEditingAccountRowId(acc.id);
     setAccountFormMode("edit");
@@ -3135,7 +3084,6 @@ export function CampaignsPanel({
     setDefaultLink("");
     setBaseLocation("Brasil");
     setAutoPause(false);
-    setAccPreferredAI("AUTO");
     setAccIsDefault((state?.ad_accounts.length || 0) === 0);
     setEditingAccountRowId(null);
     setAccountFormMode("create");
@@ -3302,7 +3250,7 @@ export function CampaignsPanel({
           link_destino_padrao: defaultLink.trim() || null,
           localizacao_base: baseLocation.trim() || "Brasil",
           auto_pause_enabled: autoPause,
-          preferred_ai_provider: accPreferredAI,
+          preferred_ai_provider: "AUTO",
         }),
       });
       const data = await res.json();
@@ -3451,7 +3399,7 @@ export function CampaignsPanel({
         body: JSON.stringify({
           action: "get_advisor",
           companyId,
-          aiProvider: selectedAIProvider,
+          aiProvider: "AUTO",
           adAccountId: accountFilter !== "ALL" ? accountFilter : null,
         }),
       });
@@ -3497,7 +3445,7 @@ export function CampaignsPanel({
           companyId,
           campaignId: campaignId || null,
           adAccountId: accountFilter !== "ALL" ? accountFilter : null,
-          aiProvider: selectedAIProvider,
+          aiProvider: "AUTO",
           window: selectedWindow,
         }),
       });
@@ -3809,40 +3757,6 @@ export function CampaignsPanel({
         </div>
 
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <select
-            value={selectedAIProvider}
-            onChange={(e) =>
-              setSelectedAIProvider(e.target.value as AdsAIProviderPreference)
-            }
-            aria-label="Escolher IA para métricas e consultor"
-            title="IA usada no Diagnóstico de Métricas e no Consultor de Verba & Copy"
-            className="w-full max-w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-800 sm:w-auto"
-          >
-            <option value="AUTO">
-              IA: Automático (Gemini → OpenAI → Claude)
-            </option>
-            <option value="GEMINI">
-              IA: Google Gemini
-              {state?.available_ai_providers &&
-              !state.available_ai_providers.gemini
-                ? " (chave ausente)"
-                : ""}
-            </option>
-            <option value="OPENAI">
-              IA: OpenAI (GPT)
-              {state?.available_ai_providers &&
-              !state.available_ai_providers.openai
-                ? " (chave ausente)"
-                : ""}
-            </option>
-            <option value="CLAUDE">
-              IA: Anthropic Claude
-              {state?.available_ai_providers &&
-              !state.available_ai_providers.claude
-                ? " (chave ausente)"
-                : ""}
-            </option>
-          </select>
           <button
             type="button"
             disabled={busyAction !== null}
@@ -3878,16 +3792,18 @@ export function CampaignsPanel({
 
       <details className="rounded-2xl border border-slate-200 bg-white/90 px-4 py-3 text-[11px] text-slate-600 shadow-sm">
         <summary className="cursor-pointer font-bold text-slate-800 hover:text-indigo-700">
-          Como usar a escolha de IA, Diagnóstico de Métricas e Consultor?
+          Como usar Sincronização, Diagnóstico de Métricas e Consultor?
         </summary>
         <ul className="mt-2 list-disc space-y-1 pl-4 leading-relaxed">
           <li>
-            <strong>Seletor de IA no topo:</strong> define qual motor (Gemini,
-            OpenAI ou Claude configurado nas Integrações desta empresa) gera o{" "}
-            <strong>Diagnóstico IA (Métricas)</strong> e o{" "}
-            <strong>Consultor IA (Verba &amp; Copy)</strong>. Em{" "}
-            <strong>Automático</strong>, o sistema respeita a preferência da
-            conta/campanha e faz fallback automático entre as chaves ativas.
+            <strong>Motores de IA (padrão das Integrações):</strong> o{" "}
+            <strong>Diagnóstico IA (Métricas)</strong> (
+            {state?.ai_service_preferences?.ads_diagnosis?.model || "padrão"}) e
+            o <strong>Consultor IA (Verba &amp; Copy)</strong> (
+            {state?.ai_service_preferences?.ads_advisor?.model || "padrão"})
+            seguem o provedor e modelo escolhidos na aba{" "}
+            <strong>Integrações</strong> desta empresa (ou eventual
+            override definido na Conta/Campanha).
           </li>
           <li>
             <strong>Sincronizar Meta &amp; Métricas:</strong> puxa os números
@@ -3964,6 +3880,7 @@ export function CampaignsPanel({
           state?.default_ad_account?.roas_minimo ?? (Number(roasMin) || 2)
         }
         metricsDiagnosis={metricsDiagnosis}
+        advisor={advisor}
       />
 
       {/* Diagnóstico IA das Métricas (por Conta ou Campanha) */}
@@ -4043,6 +3960,111 @@ export function CampaignsPanel({
         </div>
       )}
 
+      {/* Consultor IA (Verba & Novos Ganchos) */}
+      {advisor && (
+        <div
+          id="consultor-ia-verba"
+          className="scroll-mt-4 space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 shadow-sm sm:p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-indigo-950">
+                Consultor IA de Verba &amp; Novos Ganchos Orgânicos
+              </h3>
+              <p className="text-[11px] text-indigo-800/80">
+                Gerado em{" "}
+                {new Date(advisor.generated_at).toLocaleString("pt-BR")}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                Motor: {advisor.provider_used}
+              </span>
+              <button
+                type="button"
+                onClick={() => setAdvisor(null)}
+                className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+
+          {advisor.budget_recommendations.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-700">
+                Realocação de Orçamento:
+              </p>
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                {advisor.budget_recommendations.map((rec, i) => (
+                  <div
+                    key={i}
+                    className="rounded-xl border border-slate-200 bg-white p-3 text-xs"
+                  >
+                    <span
+                      className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                        rec.action === "ESCALAR"
+                          ? "bg-emerald-100 text-emerald-800"
+                          : rec.action === "PAUSAR"
+                            ? "bg-rose-100 text-rose-800"
+                            : "bg-indigo-100 text-indigo-800"
+                      }`}
+                    >
+                      {rec.action}
+                    </span>
+                    <p className="mt-1 font-extrabold text-slate-900">
+                      {rec.title}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-600">
+                      {rec.reason}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {advisor.creative_hooks.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-700">
+                Novos Ganchos de Copy para Testar no Estúdio Manual:
+              </p>
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+                {advisor.creative_hooks.map((hook, i) => (
+                  <div
+                    key={i}
+                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 text-xs"
+                  >
+                    <div>
+                      <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
+                        {hook.angle}
+                      </span>
+                      <p className="mt-1.5 font-extrabold text-slate-900">
+                        {hook.headline_suggestion}
+                      </p>
+                      <p className="mt-1 text-[11px] text-slate-600">
+                        {hook.hook_text}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUseHookInStudio(
+                          `Título em destaque: "${hook.headline_suggestion}"\nÂngulo: ${hook.angle}\nDireção: ${hook.hook_text}`
+                        )
+                      }
+                      className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      Testar no Estúdio Manual →
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Conta de Anúncios & Metas decide() */}
       <form
         onSubmit={handleSaveAdAccount}
@@ -4055,7 +4077,7 @@ export function CampaignsPanel({
             </h3>
             <p className="text-[11px] text-slate-500">
               Conecte uma ou mais contas de anúncios desta empresa, escolha a
-              conta padrão, defina a IA preferida e os limites de CPA/ROAS.
+              conta padrão e defina os limites de CPA/ROAS.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -4088,7 +4110,7 @@ export function CampaignsPanel({
                 {state?.ad_accounts.length || 0})
               </p>
               <span className="text-[10px] text-slate-500">
-                Clique em Editar para ajustar metas/IA ou em Tornar Padrão
+                Clique em Editar para ajustar metas ou em Tornar Padrão
               </span>
             </div>
 
@@ -4205,9 +4227,6 @@ export function CampaignsPanel({
                                       Padrão
                                     </span>
                                   )}
-                                  <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
-                                    IA: {acc.preferred_ai_provider || "AUTO"}
-                                  </span>
                                 </div>
                                 <p className="text-[10px] text-slate-600">
                                   <span className="font-mono">
@@ -4480,7 +4499,6 @@ export function CampaignsPanel({
                                   setDefaultLink("");
                                   setBaseLocation("Brasil");
                                   setAutoPause(false);
-                                  setAccPreferredAI("AUTO");
                                   setAccId(acc.id);
                                   setAccName(acc.name);
                                   setAccBusinessId(acc.business_id || "");
@@ -4672,31 +4690,6 @@ export function CampaignsPanel({
                   className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600">
-                  IA Padrão desta Conta
-                </label>
-                <select
-                  value={accPreferredAI}
-                  onChange={(e) =>
-                    setAccPreferredAI(
-                      e.target.value as AdsAIProviderPreference
-                    )
-                  }
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800"
-                >
-                  <option value="AUTO">
-                    Automático (Gemini → OpenAI → Claude)
-                  </option>
-                  <option value="GEMINI">Google Gemini</option>
-                  <option value="OPENAI">OpenAI (GPT)</option>
-                  <option value="CLAUDE">Anthropic Claude</option>
-                </select>
-                <p className="mt-1 text-[10px] leading-snug text-slate-500">
-                  IA pré-selecionada ao criar campanhas e analisar métricas
-                  desta conta.
-                </p>
-              </div>
             </div>
 
             <details className="rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-[11px] text-slate-600">
@@ -4767,105 +4760,6 @@ export function CampaignsPanel({
           </div>
         )}
       </form>
-
-      {/* Consultor IA (Verba & Novos Ganchos) */}
-      {advisor && (
-        <div
-          id="consultor-ia-verba"
-          className="scroll-mt-4 space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 shadow-sm sm:p-6"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-extrabold text-indigo-950">
-              Consultor IA de Verba &amp; Novos Ganchos Orgânicos
-            </h3>
-            <div className="flex items-center gap-2">
-              <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                Motor: {advisor.provider_used}
-              </span>
-              <button
-                type="button"
-                onClick={() => setAdvisor(null)}
-                className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
-              >
-                Fechar
-              </button>
-            </div>
-          </div>
-
-          {advisor.budget_recommendations.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-700">
-                Realocação de Orçamento:
-              </p>
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                {advisor.budget_recommendations.map((rec, i) => (
-                  <div
-                    key={i}
-                    className="rounded-xl border border-slate-200 bg-white p-3 text-xs"
-                  >
-                    <span
-                      className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                        rec.action === "ESCALAR"
-                          ? "bg-emerald-100 text-emerald-800"
-                          : rec.action === "PAUSAR"
-                            ? "bg-rose-100 text-rose-800"
-                            : "bg-indigo-100 text-indigo-800"
-                      }`}
-                    >
-                      {rec.action}
-                    </span>
-                    <p className="mt-1 font-extrabold text-slate-900">
-                      {rec.title}
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-slate-600">
-                      {rec.reason}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {advisor.creative_hooks.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-700">
-                Novos Ganchos de Copy para Testar no Estúdio Manual:
-              </p>
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                {advisor.creative_hooks.map((hook, i) => (
-                  <div
-                    key={i}
-                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 text-xs"
-                  >
-                    <div>
-                      <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
-                        {hook.angle}
-                      </span>
-                      <p className="mt-1.5 font-extrabold text-slate-900">
-                        {hook.headline_suggestion}
-                      </p>
-                      <p className="mt-1 text-[11px] text-slate-600">
-                        {hook.hook_text}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUseHookInStudio(
-                          `Título em destaque: "${hook.headline_suggestion}"\nÂngulo: ${hook.angle}\nDireção: ${hook.hook_text}`
-                        )
-                      }
-                      className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
-                    >
-                      Testar no Estúdio Manual →
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Posts Publicados Prontos para Impulsionar */}
       <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6">

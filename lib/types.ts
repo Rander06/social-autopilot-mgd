@@ -1,3 +1,8 @@
+import type {
+  AIServiceKey,
+  AIServicePreference,
+} from "@/lib/ai-catalog";
+
 export type AIProvider = "GEMINI" | "OPENAI" | "CLAUDE";
 export type ImageAIProvider = "GEMINI" | "OPENAI" | "OPENAI_MINI";
 export type AspectRatio = "1:1" | "4:5" | "9:16";
@@ -93,6 +98,7 @@ export interface CompanyIntegrations {
   tiktok_open_id?: string | null;
   tiktok_enabled: boolean;
   allow_image_ai_fallback?: boolean;
+  ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
 }
 
 export interface CompanyIntegrationsPublic {
@@ -122,6 +128,7 @@ export interface CompanyIntegrationsPublic {
   tiktok_open_id: string;
   tiktok_enabled: boolean;
   allow_image_ai_fallback: boolean;
+  ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
 }
 
 export interface TopicCategory {

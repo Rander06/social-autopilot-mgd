@@ -303,12 +303,15 @@ function extractJsonString(text: string): string {
 async function runGeminiText(
   apiKey: string,
   prompt: string,
-  logs: string[]
+  logs: string[],
+  preferredModel?: string | null
 ): Promise<{ raw: Partial<GeneratedContentPayload>; model: string }> {
   const ai = new GoogleGenAI({ apiKey });
   const envModel = process.env.GEMINI_MODEL?.trim();
+  const explicit = preferredModel?.trim();
   const candidates = Array.from(
     new Set([
+      ...(explicit && explicit.startsWith("gemini-") ? [explicit] : []),
       ...(envModel ? [envModel] : []),
       "gemini-3.8-flash",
       "gemini-3.5-flash",
@@ -367,7 +370,7 @@ async function runGeminiText(
             temperature: 0.9,
           },
         }),
-        15_000,
+        22_000,
         `Gemini (${model})`
       );
       if (!response.text) throw new Error("Resposta vazia do Gemini.");
@@ -395,9 +398,17 @@ async function runGeminiText(
 async function runOpenAIText(
   apiKey: string,
   prompt: string,
-  logs: string[]
+  logs: string[],
+  preferredModel?: string | null
 ): Promise<{ raw: Partial<GeneratedContentPayload>; model: string }> {
-  const models = ["gpt-4.1-mini", "gpt-4o-mini"];
+  const explicit = preferredModel?.trim();
+  const models = Array.from(
+    new Set([
+      ...(explicit && /^(?:gpt-|o[1-9])/i.test(explicit) ? [explicit] : []),
+      "gpt-4.1-mini",
+      "gpt-4o-mini",
+    ])
+  );
   let lastError: unknown;
 
   for (const model of models) {
@@ -426,7 +437,7 @@ async function runOpenAIText(
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(22_000),
       });
 
       const data = (await res.json()) as {
@@ -463,9 +474,19 @@ async function runOpenAIText(
 async function runClaudeText(
   apiKey: string,
   prompt: string,
-  logs: string[]
+  logs: string[],
+  preferredModel?: string | null
 ): Promise<{ raw: Partial<GeneratedContentPayload>; model: string }> {
-  const models = ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"];
+  const explicit = preferredModel?.trim();
+  const models = Array.from(
+    new Set([
+      ...(explicit && explicit.startsWith("claude-") ? [explicit] : []),
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "claude-sonnet-4-5-20250929",
+      "claude-haiku-4-5-20251001",
+    ])
+  );
   let lastErr: unknown;
 
   for (const model of models) {
@@ -484,6 +505,7 @@ async function runClaudeText(
           temperature: 0.85,
           messages: [{ role: "user", content: prompt }],
         }),
+        signal: AbortSignal.timeout(22_000),
       });
 
       const data = (await res.json()) as {
@@ -544,6 +566,7 @@ export async function generateContentWithMultiAI(params: {
   ctaDefault: string;
   previousHeadlines: string[];
   preferredProvider: AIProvider;
+  preferredModel?: string | null;
   keys: {
     gemini?: string | null;
     openai?: string | null;
@@ -584,12 +607,29 @@ export async function generateContentWithMultiAI(params: {
   for (const provider of available) {
     try {
       let res: { raw: Partial<GeneratedContentPayload>; model: string };
+      const targetModel =
+        provider === params.preferredProvider ? params.preferredModel : null;
       if (provider === "GEMINI") {
-        res = await runGeminiText(params.keys.gemini!, prompt, params.logs);
+        res = await runGeminiText(
+          params.keys.gemini!,
+          prompt,
+          params.logs,
+          targetModel
+        );
       } else if (provider === "OPENAI") {
-        res = await runOpenAIText(params.keys.openai!, prompt, params.logs);
+        res = await runOpenAIText(
+          params.keys.openai!,
+          prompt,
+          params.logs,
+          targetModel
+        );
       } else {
-        res = await runClaudeText(params.keys.anthropic!, prompt, params.logs);
+        res = await runClaudeText(
+          params.keys.anthropic!,
+          prompt,
+          params.logs,
+          targetModel
+        );
       }
 
       const normalized = normalizePayload(
@@ -621,6 +661,8 @@ export async function enhanceProductPhotoWithAI(params: {
   aiPhotoMode: AIPhotoMode;
   aiPhotoPrompt?: string | null;
   preferredImageAI: ImageAIProvider;
+  preferredImageModel?: string | null;
+  allowFallback?: boolean;
   keys: { gemini?: string | null; openai?: string | null };
   r2Config?: R2StorageConfig;
   logs: string[];
@@ -651,147 +693,174 @@ export async function enhanceProductPhotoWithAI(params: {
 
     const editInstruction = `${params.aiPhotoPrompt.trim()}. Preserve fielmente o produto original, suas cores, formato e detalhes, gerando fotografia publicitária nítida e iluminada em alta qualidade.`;
 
-    if (
-      (params.preferredImageAI === "OPENAI" ||
-        params.preferredImageAI === "OPENAI_MINI") &&
-      params.keys.openai
-    ) {
-      const openAiModels =
-        params.preferredImageAI === "OPENAI_MINI"
-          ? ["gpt-image-1-mini", "gpt-image-1.5", "chatgpt-image-latest"]
-          : [
-            "chatgpt-image-latest",
-            "gpt-image-1.5",
-            "gpt-image-2",
-            "gpt-image-1-mini",
-          ];
-      for (const openAiModel of openAiModels) {
-        try {
-          appendLog(
-            params.logs,
-            `Ambientação IA: gerando cenário do produto via OpenAI (${openAiModel})...`
-          );
-          const form = new FormData();
-          form.append("model", openAiModel);
-          form.append("prompt", editInstruction);
-          form.append("size", "1024x1024");
-          form.append(
-            "image",
-            new Blob([originalBuffer], { type: mimeType }),
-            "product.png"
-          );
+    const allowFallback = params.allowFallback ?? true;
+    const preferOpenAi =
+      params.preferredImageAI === "OPENAI" ||
+      params.preferredImageAI === "OPENAI_MINI";
+    const photoOrder: Array<"OPENAI" | "GEMINI"> = preferOpenAi
+      ? allowFallback
+        ? ["OPENAI", "GEMINI"]
+        : ["OPENAI"]
+      : allowFallback
+        ? ["GEMINI", "OPENAI"]
+        : ["GEMINI"];
 
-          const res = await fetch("https://api.openai.com/v1/images/edits", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${params.keys.openai}` },
-            body: form,
-            signal: AbortSignal.timeout(45_000),
-          });
-
-          const data = (await res.json()) as {
-            data?: Array<{ b64_json?: string; url?: string }>;
-            error?: { message?: string };
-          };
-
-          const item = data.data?.[0];
-          let outBuf: Buffer | null = null;
-          if (res.ok && item?.b64_json) {
-            outBuf = Buffer.from(item.b64_json, "base64");
-          } else if (res.ok && item?.url) {
-            const fetched = await fetch(item.url, {
-              signal: AbortSignal.timeout(15_000),
-            });
-            if (fetched.ok) outBuf = Buffer.from(await fetched.arrayBuffer());
-          }
-
-          if (outBuf) {
-            const uploaded = await uploadBufferToR2(
-              outBuf,
-              `companies/${params.companyId}/enhanced/${Date.now()}.png`,
-              "image/png",
-              params.r2Config
-            );
+    for (const stepProvider of photoOrder) {
+      if (stepProvider === "OPENAI" && params.keys.openai) {
+        const explicitOpenAiModel =
+          params.preferredImageModel &&
+          /(?:chatgpt-image|gpt-image)/i.test(params.preferredImageModel)
+            ? params.preferredImageModel
+            : null;
+        const openAiModels = Array.from(
+          new Set([
+            ...(explicitOpenAiModel ? [explicitOpenAiModel] : []),
+            ...(params.preferredImageAI === "OPENAI_MINI"
+              ? ["gpt-image-1-mini", "gpt-image-1.5", "chatgpt-image-latest"]
+              : [
+                  "chatgpt-image-latest",
+                  "gpt-image-1.5",
+                  "gpt-image-2",
+                  "gpt-image-1-mini",
+                ]),
+          ])
+        );
+        for (const openAiModel of openAiModels) {
+          try {
             appendLog(
               params.logs,
-              `Ambientação IA (OpenAI ${openAiModel}) concluída: ${uploaded}`
+              `Ambientação IA: gerando cenário do produto via OpenAI (${openAiModel})...`
             );
-            return uploaded;
-          }
+            const form = new FormData();
+            form.append("model", openAiModel);
+            form.append("prompt", editInstruction);
+            form.append("size", "1024x1024");
+            form.append(
+              "image",
+              new Blob([originalBuffer], { type: mimeType }),
+              "product.png"
+            );
 
-          appendLog(
-            params.logs,
-            `Ambientação IA (OpenAI ${openAiModel}) ignorada (${data.error?.message || res.statusText
-            }).`
-          );
-        } catch (err) {
-          appendLog(
-            params.logs,
-            `Ambientação IA (OpenAI ${openAiModel}) erro: ${err instanceof Error ? err.message : String(err)
-            }`
-          );
+            const res = await fetch("https://api.openai.com/v1/images/edits", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${params.keys.openai}` },
+              body: form,
+              signal: AbortSignal.timeout(45_000),
+            });
+
+            const data = (await res.json()) as {
+              data?: Array<{ b64_json?: string; url?: string }>;
+              error?: { message?: string };
+            };
+
+            const item = data.data?.[0];
+            let outBuf: Buffer | null = null;
+            if (res.ok && item?.b64_json) {
+              outBuf = Buffer.from(item.b64_json, "base64");
+            } else if (res.ok && item?.url) {
+              const fetched = await fetch(item.url, {
+                signal: AbortSignal.timeout(15_000),
+              });
+              if (fetched.ok) outBuf = Buffer.from(await fetched.arrayBuffer());
+            }
+
+            if (outBuf) {
+              const uploaded = await uploadBufferToR2(
+                outBuf,
+                `companies/${params.companyId}/enhanced/${Date.now()}.png`,
+                "image/png",
+                params.r2Config
+              );
+              appendLog(
+                params.logs,
+                `Ambientação IA (OpenAI ${openAiModel}) concluída: ${uploaded}`
+              );
+              return uploaded;
+            }
+
+            appendLog(
+              params.logs,
+              `Ambientação IA (OpenAI ${openAiModel}) ignorada (${data.error?.message || res.statusText
+              }).`
+            );
+          } catch (err) {
+            appendLog(
+              params.logs,
+              `Ambientação IA (OpenAI ${openAiModel}) erro: ${err instanceof Error ? err.message : String(err)
+              }`
+            );
+          }
         }
       }
-    }
 
-    if (params.keys.gemini) {
-      const geminiEditModels = [
-        "gemini-3.1-flash-image",
-        "gemini-3-pro-image",
-        "gemini-2.5-flash-image",
-      ];
-      for (const editModel of geminiEditModels) {
-        try {
-          appendLog(
-            params.logs,
-            `Ambientação IA: tentando edição da foto via ${editModel}...`
-          );
-          const ai = new GoogleGenAI({ apiKey: params.keys.gemini });
-          const res = await withTimeout(
-            ai.models.generateContent({
-              model: editModel,
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    {
-                      inlineData: {
-                        mimeType,
-                        data: originalBuffer.toString("base64"),
-                      },
-                    },
-                    { text: editInstruction },
-                  ],
-                },
-              ],
-              config: { responseModalities: ["IMAGE", "TEXT"] },
-            }),
-            25_000,
-            `Gemini Image (${editModel})`
-          );
-
-          const parts = res.candidates?.[0]?.content?.parts || [];
-          const imgPart = parts.find((p) => p.inlineData?.data);
-          if (imgPart?.inlineData?.data) {
-            const outBuf = Buffer.from(imgPart.inlineData.data, "base64");
-            const outMime = imgPart.inlineData.mimeType || "image/png";
-            const uploaded = await uploadBufferToR2(
-              outBuf,
-              `companies/${params.companyId}/enhanced/${Date.now()}.png`,
-              outMime,
-              params.r2Config
-            );
+      if (stepProvider === "GEMINI" && params.keys.gemini) {
+        const explicitGeminiEdit =
+          params.preferredImageModel &&
+          params.preferredImageModel.startsWith("gemini-")
+            ? params.preferredImageModel
+            : null;
+        const geminiEditModels = Array.from(
+          new Set([
+            ...(explicitGeminiEdit ? [explicitGeminiEdit] : []),
+            "gemini-3.1-flash-image",
+            "gemini-3-pro-image",
+            "gemini-2.5-flash-image",
+          ])
+        );
+        for (const editModel of geminiEditModels) {
+          try {
             appendLog(
               params.logs,
-              `Ambientação IA (${editModel}) concluída: ${uploaded}`
+              `Ambientação IA: tentando edição da foto via ${editModel}...`
             );
-            return uploaded;
+            const ai = new GoogleGenAI({ apiKey: params.keys.gemini });
+            const res = await withTimeout(
+              ai.models.generateContent({
+                model: editModel,
+                contents: [
+                  {
+                    role: "user",
+                    parts: [
+                      {
+                        inlineData: {
+                          mimeType,
+                          data: originalBuffer.toString("base64"),
+                        },
+                      },
+                      { text: editInstruction },
+                    ],
+                  },
+                ],
+                config: { responseModalities: ["IMAGE", "TEXT"] },
+              }),
+              25_000,
+              `Gemini Image (${editModel})`
+            );
+
+            const parts = res.candidates?.[0]?.content?.parts || [];
+            const imgPart = parts.find((p) => p.inlineData?.data);
+            if (imgPart?.inlineData?.data) {
+              const outBuf = Buffer.from(imgPart.inlineData.data, "base64");
+              const outMime = imgPart.inlineData.mimeType || "image/png";
+              const uploaded = await uploadBufferToR2(
+                outBuf,
+                `companies/${params.companyId}/enhanced/${Date.now()}.png`,
+                outMime,
+                params.r2Config
+              );
+              appendLog(
+                params.logs,
+                `Ambientação IA (${editModel}) concluída: ${uploaded}`
+              );
+              return uploaded;
+            }
+          } catch (err) {
+            appendLog(
+              params.logs,
+              `Ambientação IA (${editModel}) sem cota ou indisponível: ${err instanceof Error ? err.message.slice(0, 140) : String(err)
+              }`
+            );
           }
-        } catch (err) {
-          appendLog(
-            params.logs,
-            `Ambientação IA (${editModel}) sem cota ou indisponível: ${err instanceof Error ? err.message.slice(0, 140) : String(err)
-            }`
-          );
         }
       }
     }
@@ -971,6 +1040,7 @@ export async function generateFullCreativeWithAI(params: {
   promptText: string;
   aspectRatio: AspectRatio;
   preferredImageAI: ImageAIProvider;
+  preferredImageModel?: string | null;
   allowFallback?: boolean;
   referencePhotoUrl?: string | null;
   brandLogoUrl?: string | null;
@@ -1044,7 +1114,12 @@ export async function generateFullCreativeWithAI(params: {
     if (provider === "OPENAI" && params.keys.openai?.trim()) {
       const openAiKey = params.keys.openai.trim();
       const gptSize = params.aspectRatio === "1:1" ? "1024x1024" : "1024x1536";
-      const openAiModels = params.isCarouselSlide
+      const explicitOpenAiModel =
+        params.preferredImageModel &&
+        /(?:chatgpt-image|gpt-image)/i.test(params.preferredImageModel)
+          ? params.preferredImageModel
+          : null;
+      const baseOpenAiModels = params.isCarouselSlide
         ? params.preferredImageAI === "OPENAI_MINI"
           ? ["gpt-image-1-mini", "chatgpt-image-latest"]
           : ["chatgpt-image-latest", "gpt-image-1-mini"]
@@ -1056,6 +1131,12 @@ export async function generateFullCreativeWithAI(params: {
             "gpt-image-2",
             "gpt-image-1-mini",
           ];
+      const openAiModels = Array.from(
+        new Set([
+          ...(explicitOpenAiModel ? [explicitOpenAiModel] : []),
+          ...baseOpenAiModels,
+        ])
+      );
 
       const extractOpenAiBuffer = async (data: {
         data?: Array<{ b64_json?: string; url?: string }>;
@@ -1165,7 +1246,7 @@ export async function generateFullCreativeWithAI(params: {
 
     if (provider === "GEMINI" && params.keys.gemini?.trim()) {
       const ai = new GoogleGenAI({ apiKey: params.keys.gemini.trim() });
-      const geminiModels = params.isCarouselSlide
+      const baseGeminiModels = params.isCarouselSlide
         ? [
           "gemini-3.1-flash-image",
           "gemini-3-pro-image",
@@ -1178,6 +1259,20 @@ export async function generateFullCreativeWithAI(params: {
           "gemini-nano-banana-2.1",
           "gemini-2.5-flash-image",
         ];
+      // Preserva o padrão aprovado (gemini-3-pro-image única / gemini-3.1-flash-image carrossel);
+      // só antecipa modelo explícito se o cliente tiver escolhido outro modelo Gemini alternativo.
+      const explicitAltGemini =
+        params.preferredImageModel &&
+        params.preferredImageModel !== "gemini-3-pro-image" &&
+        params.preferredImageModel.startsWith("gemini-")
+          ? params.preferredImageModel
+          : null;
+      const geminiModels = Array.from(
+        new Set([
+          ...(explicitAltGemini ? [explicitAltGemini] : []),
+          ...baseGeminiModels,
+        ])
+      );
       for (const model of geminiModels) {
         const remaining = Math.min(35_000, budgetMs - (Date.now() - startedAt));
         if (remaining < 5_000) break;
@@ -1200,16 +1295,20 @@ export async function generateFullCreativeWithAI(params: {
               : `${cleanedPrompt}\nProporção exata: ${params.aspectRatio}. Fotografia publicitária ultrarrealista full-bleed (luz natural real, câmera DSLR 35mm, cores autênticas — jamais ilustração, desenho ou caixa cinza/branca chapada tampando a foto). Botão CTA centralizado (~55% de largura) deixando o canto inferior esquerdo livre para a logomarca. Renderize na imagem APENAS os textos solicitados, com ortografia e acentuação perfeitas em PT-BR.`,
           });
 
+          const imageConfig: { aspectRatio: string; imageSize?: string } = {
+            aspectRatio: params.aspectRatio === "9:16" ? "9:16" : "1:1",
+          };
+          if (model !== "gemini-2.5-flash-image") {
+            imageConfig.imageSize = "1K";
+          }
+
           const res = await withTimeout(
             ai.models.generateContent({
               model,
               contents: [{ role: "user", parts }],
               config: {
                 responseModalities: ["IMAGE", "TEXT"],
-                imageConfig: {
-                  aspectRatio: params.aspectRatio === "9:16" ? "9:16" : "1:1",
-                  imageSize: "1K",
-                },
+                imageConfig,
               },
             }),
             remaining,

@@ -6,6 +6,14 @@ import {
   maskSecret,
   verifyPassword,
 } from "./crypto";
+import {
+  AIServiceKey,
+  AIServicePreference,
+  resolveCompanyAIServicePreferences,
+  sanitizeAIServicePreferencesInput,
+  toLegacyImageProvider,
+  toLegacyTextProvider,
+} from "./ai-catalog";
 import { LUMINOUS_THEME_PRESETS, NICHE_TOPIC_TEMPLATES } from "./presets";
 import {
   AdAccountConfig,
@@ -1091,6 +1099,9 @@ function unpackIntegrationsRow(raw: CompanyIntegrations): CompanyIntegrations {
         tiktok_refresh_token?: string | null;
         tiktok_expires_at?: string | null;
         allow_image_ai_fallback?: boolean;
+        ai_service_preferences?: Partial<
+          Record<AIServiceKey, AIServicePreference>
+        >;
         r2?: {
           account_id?: string | null;
           access_key_id?: string | null;
@@ -1125,6 +1136,11 @@ function unpackIntegrationsRow(raw: CompanyIntegrations): CompanyIntegrations {
       }
       if (typeof packed.allow_image_ai_fallback === "boolean") {
         result.allow_image_ai_fallback = packed.allow_image_ai_fallback;
+      }
+      if (packed.ai_service_preferences) {
+        result.ai_service_preferences = sanitizeAIServicePreferencesInput(
+          packed.ai_service_preferences
+        );
       }
     } catch {
       // Ignora JSON inválido
@@ -1179,6 +1195,7 @@ export function toPublicIntegrations(
     tiktok_open_id: integ.tiktok_open_id || "",
     tiktok_enabled: Boolean(decryptSecret(integ.tiktok_token_enc)),
     allow_image_ai_fallback: Boolean(integ.allow_image_ai_fallback),
+    ai_service_preferences: resolveCompanyAIServicePreferences(integ),
   };
 }
 
@@ -1475,6 +1492,7 @@ export async function getCompanySecrets(companyId: string) {
     tiktok_open_id: integ.tiktok_open_id?.trim() || null,
     tiktok_enabled: Boolean(decryptSecret(integ.tiktok_token_enc)),
     allow_image_ai_fallback: Boolean(integ.allow_image_ai_fallback),
+    ai_service_preferences: resolveCompanyAIServicePreferences(integ),
   };
 }
 
@@ -2240,16 +2258,35 @@ export async function saveCompanyIntegrations(
     tiktok_open_id?: string;
     tiktok_enabled?: boolean;
     allow_image_ai_fallback?: boolean;
+    ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
   },
   userId?: string
 ): Promise<CompanyIntegrationsPublic> {
   const current = await getCompanyIntegrations(companyId);
+  const incomingServicePrefs = sanitizeAIServicePreferencesInput(
+    input.ai_service_preferences
+  );
+  const mergedServicePrefs = incomingServicePrefs
+    ? {
+        ...(current.ai_service_preferences || {}),
+        ...incomingServicePrefs,
+      }
+    : current.ai_service_preferences;
+
+  const nextPreferredTextAi = incomingServicePrefs?.post_copy
+    ? toLegacyTextProvider(incomingServicePrefs.post_copy.provider)
+    : input.preferred_text_ai || current.preferred_text_ai;
+
+  const nextPreferredImageAi = incomingServicePrefs?.creative_image
+    ? toLegacyImageProvider(incomingServicePrefs.creative_image.provider)
+    : input.preferred_image_ai || current.preferred_image_ai;
 
   const next: CompanyIntegrations = {
     ...current,
     company_id: companyId,
-    preferred_text_ai: input.preferred_text_ai || current.preferred_text_ai,
-    preferred_image_ai: input.preferred_image_ai || current.preferred_image_ai,
+    preferred_text_ai: nextPreferredTextAi,
+    preferred_image_ai: nextPreferredImageAi,
+    ai_service_preferences: mergedServicePrefs,
     allow_image_ai_fallback:
       input.allow_image_ai_fallback !== undefined
         ? Boolean(input.allow_image_ai_fallback)
@@ -2333,7 +2370,11 @@ export async function saveCompanyIntegrations(
   const rawTk = decryptSecret(next.tiktok_token_enc);
   next.tiktok_enabled = Boolean(rawTk);
   const rawRefresh = decryptSecret(next.tiktok_refresh_token_enc);
-  if (rawRefresh || next.tiktok_expires_at) {
+  const hasServicePrefs = Boolean(
+    next.ai_service_preferences &&
+      Object.keys(next.ai_service_preferences).length > 0
+  );
+  if (rawRefresh || next.tiktok_expires_at || hasServicePrefs) {
     next.tiktok_token_enc = encryptSecret(
       JSON.stringify({
         __packed: true,
@@ -2341,6 +2382,9 @@ export async function saveCompanyIntegrations(
         tiktok_refresh_token: rawRefresh,
         tiktok_expires_at: next.tiktok_expires_at || null,
         allow_image_ai_fallback: Boolean(next.allow_image_ai_fallback),
+        ...(hasServicePrefs
+          ? { ai_service_preferences: next.ai_service_preferences }
+          : {}),
       })
     );
   }
@@ -2350,6 +2394,7 @@ export async function saveCompanyIntegrations(
     const dbRow: Record<string, unknown> = { ...next, updated_at: nowIso };
     delete dbRow.tiktok_refresh_token_enc;
     delete dbRow.tiktok_expires_at;
+    delete dbRow.ai_service_preferences;
     try {
       await sbRequest("integrations?on_conflict=company_id", {
         method: "POST",
@@ -2366,6 +2411,9 @@ export async function saveCompanyIntegrations(
           tiktok_refresh_token: rawRefresh,
           tiktok_expires_at: next.tiktok_expires_at || null,
           allow_image_ai_fallback: Boolean(next.allow_image_ai_fallback),
+          ...(hasServicePrefs
+            ? { ai_service_preferences: next.ai_service_preferences }
+            : {}),
           r2: {
             account_id: next.r2_account_id,
             access_key_id: decryptSecret(next.r2_access_key_id_enc),

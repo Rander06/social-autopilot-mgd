@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
+import { sanitizeAIServicePreferencesInput } from "@/lib/ai-catalog";
 import {
   buildVertical916FromFeedUrl,
   inspectMetaTokenValidity,
@@ -492,6 +493,9 @@ export async function POST(request: NextRequest) {
             typeof integInput.allow_image_ai_fallback === "boolean"
               ? integInput.allow_image_ai_fallback
               : undefined,
+          ai_service_preferences: sanitizeAIServicePreferencesInput(
+            integInput.ai_service_preferences
+          ),
         },
         session.userId
       );

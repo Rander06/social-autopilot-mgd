@@ -8,6 +8,7 @@ import {
   AdDecisionVerdict,
   AdInsightsDailyPoint,
   AdInsightsWindow,
+  AdsAdvisorReport,
   AdsMetricsAIDiagnosis,
 } from "@/lib/types";
 import {
@@ -119,6 +120,7 @@ export function CampaignsReportCharts({
   cpaMaximo = 35,
   roasMinimo = 2,
   metricsDiagnosis = null,
+  advisor = null,
 }: {
   companyName: string;
   accountName?: string | null;
@@ -130,6 +132,7 @@ export function CampaignsReportCharts({
   cpaMaximo?: number;
   roasMinimo?: number;
   metricsDiagnosis?: AdsMetricsAIDiagnosis | null;
+  advisor?: AdsAdvisorReport | null;
 }) {
   const [selectedAccountId, setSelectedAccountId] = useState<string>("ALL");
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>("ALL");
@@ -743,6 +746,7 @@ export function CampaignsReportCharts({
     const dailySectionHtml = report.hasDailyData
       ? `<div class="section-box">
           <h2>Evolução Diária (${safeWindow})</h2>
+          <div class="table-wrap">
           <table>
             <thead>
               <tr>
@@ -771,6 +775,7 @@ export function CampaignsReportCharts({
                 .join("")}
             </tbody>
           </table>
+          </div>
         </div>`
       : report.hasAnyWindowData
         ? `<div class="section-box">
@@ -895,18 +900,103 @@ export function CampaignsReportCharts({
         </div>`
       : "";
 
+    const advisorBudgetHtml =
+      advisor && advisor.budget_recommendations.length > 0
+        ? `<div style="margin-bottom:10px;">
+            <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:6px;">Realocação de Orçamento:</div>
+            <div class="budget-grid">
+              ${advisor.budget_recommendations
+                .map((rec) => {
+                  const pill =
+                    rec.action === "ESCALAR"
+                      ? "background:#d1fae5;color:#065f46;"
+                      : rec.action === "PAUSAR"
+                        ? "background:#ffe4e6;color:#9f1239;"
+                        : "background:#e0e7ff;color:#3730a3;";
+                  return `<div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;">
+                    <span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:9px;font-weight:800;${pill}">${escapeHtml(
+                      rec.action
+                    )}</span>
+                    <div style="font-size:11px;font-weight:800;color:#0f172a;margin-top:4px;">${escapeHtml(
+                      rec.title
+                    )}</div>
+                    <div style="font-size:10px;color:#475569;margin-top:2px;line-height:1.4;">${escapeHtml(
+                      rec.reason
+                    )}</div>
+                  </div>`;
+                })
+                .join("")}
+            </div>
+          </div>`
+        : "";
+
+    const advisorHooksHtml =
+      advisor && advisor.creative_hooks.length > 0
+        ? `<div>
+            <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:6px;">Novos Ganchos de Copy para Testar no Estúdio Manual:</div>
+            <div class="funnel" style="margin:0;">
+              ${advisor.creative_hooks
+                .map(
+                  (hook) => `<div class="funnel-step" style="background:#ffffff;border-color:#cbd5e1;">
+                    <span style="display:inline-block;background:#ede9fe;color:#5b21b6;border-radius:999px;padding:2px 7px;font-size:9px;font-weight:700;">${escapeHtml(
+                      hook.angle
+                    )}</span>
+                    <div style="font-size:11px;font-weight:800;color:#0f172a;margin-top:5px;">${escapeHtml(
+                      hook.headline_suggestion
+                    )}</div>
+                    <div style="font-size:10px;color:#475569;margin-top:3px;line-height:1.4;">${escapeHtml(
+                      hook.hook_text
+                    )}</div>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </div>`
+        : "";
+
+    const advisorHtml = advisor
+      ? `<div class="section-box" style="border-color:#c7d2fe;background:#eef2ff;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px;">
+            <div>
+              <h2 style="margin:0;color:#1e1b4b;">Consultor IA de Verba &amp; Novos Ganchos Orgânicos</h2>
+              <div style="font-size:10px;color:#4338ca;margin-top:2px;">Gerado em ${escapeHtml(
+                new Date(advisor.generated_at).toLocaleString("pt-BR")
+              )}</div>
+            </div>
+            <span style="display:inline-block;background:#ffffff;border:1px solid #c7d2fe;color:#3730a3;font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;">Motor: ${escapeHtml(
+              advisor.provider_used
+            )}</span>
+          </div>
+          ${advisorBudgetHtml}
+          ${advisorHooksHtml}
+        </div>`
+      : "";
+
+    const printToolbarHtml = `
+  <div class="no-print print-toolbar">
+    <span class="toolbar-title">Prévia de Impressão / PDF</span>
+    <div class="toolbar-actions">
+      <button type="button" class="btn-print" onclick="window.print()">Imprimir / Salvar PDF</button>
+      <button type="button" class="btn-exit" onclick="exitPrintView()">← Sair da Impressão</button>
+    </div>
+    <div id="exit-fallback-msg" class="exit-hint"></div>
+  </div>`;
+
     const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Relatório de Tráfego Pago — ${safeCompany}</title>
   <style>
+    * { box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 24px; }
     h1 { margin: 0; font-size: 21px; }
     h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #334155; }
     .meta { color: #475569; font-size: 12px; margin-top: 4px; }
     .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 18px 0; }
     .win-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .budget-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
     .kpi { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; background: #f8fafc; }
     .kpi-label { font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase; }
     .kpi-val { font-size: 16px; font-weight: 800; margin-top: 4px; }
@@ -914,13 +1004,83 @@ export function CampaignsReportCharts({
     .funnel { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 14px 0 18px; }
     .funnel-step { border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 12px; font-size: 12px; }
     .section-box { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; margin-bottom: 16px; background: #fff; break-inside: avoid; }
+    .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
     table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11px; }
     th, td { border-bottom: 1px solid #e2e8f0; padding: 7px 6px; text-align: left; vertical-align: top; }
     th { background: #e2e8f0; font-size: 10px; text-transform: uppercase; color: #334155; }
-    @media print { body { margin: 10px; } }
+    .print-toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #0f172a;
+      color: #ffffff;
+      padding: 10px 14px;
+      border-radius: 12px;
+      margin-bottom: 16px;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+    }
+    .toolbar-title { font-size: 12px; font-weight: 700; color: #e2e8f0; }
+    .toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .btn-print, .btn-exit {
+      appearance: none;
+      border: 0;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      min-height: 38px;
+    }
+    .btn-print { background: #4f46e5; color: #ffffff; }
+    .btn-exit { background: #e11d48; color: #ffffff; }
+    .exit-hint { display: none; width: 100%; font-size: 11px; color: #fde68a; font-weight: 600; }
+    @media screen and (max-width: 640px) {
+      body { margin: 10px; }
+      h1 { font-size: 17px; }
+      .kpis, .win-grid { grid-template-columns: repeat(2, 1fr); }
+      .funnel, .budget-grid { grid-template-columns: 1fr; }
+      .print-toolbar { padding: 10px; }
+      .toolbar-actions { width: 100%; }
+      .btn-print, .btn-exit { flex: 1; text-align: center; }
+    }
+    @media print {
+      body { margin: 10px; }
+      .no-print { display: none !important; }
+      .table-wrap { overflow: visible; }
+    }
   </style>
+  <script>
+    function exitPrintView() {
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.focus();
+        }
+      } catch (e) {}
+      try {
+        window.close();
+      } catch (e) {}
+      setTimeout(function () {
+        if (!window.closed) {
+          if (window.history.length > 1) {
+            window.history.back();
+          }
+          var el = document.getElementById("exit-fallback-msg");
+          if (el) {
+            el.style.display = "block";
+            el.textContent = "Se a janela não fechou automaticamente no celular, toque no botão Voltar ou feche esta aba do navegador.";
+          }
+        }
+      }, 150);
+    }
+  </script>
 </head>
 <body>
+  ${printToolbarHtml}
   <h1>Relatório de Performance — Tráfego Pago</h1>
   <div class="meta">Empresa: <strong>${safeCompany}</strong> • Conta: ${safeAccount}${safeCampaignScope} • Janela: <strong>${safeWindow}</strong> • Gerado em ${escapeHtml(
       nowFormatted
@@ -979,6 +1139,7 @@ export function CampaignsReportCharts({
 
   <div class="section-box">
     <h2>Detalhamento &amp; Vereditos (Campanha → Conjunto → Anúncio)</h2>
+    <div class="table-wrap">
     <table>
       <thead>
         <tr>
@@ -996,9 +1157,19 @@ export function CampaignsReportCharts({
       </thead>
       <tbody>${rowsHtml}</tbody>
     </table>
+    </div>
   </div>
 
   ${diagnosisHtml}
+  ${advisorHtml}
+
+  <div class="no-print print-toolbar" style="position:static;margin-top:16px;margin-bottom:0;">
+    <span class="toolbar-title">Fim do relatório</span>
+    <div class="toolbar-actions">
+      <button type="button" class="btn-print" onclick="window.print()">Imprimir / Salvar PDF</button>
+      <button type="button" class="btn-exit" onclick="exitPrintView()">← Sair da Impressão</button>
+    </div>
+  </div>
 </body>
 </html>`;
 
