@@ -45,6 +45,7 @@ import {
   AdsAIProviderPreference,
   AdsAdvisorReport,
   AdsMetricsAIDiagnosis,
+  AdSetVerdictSummary,
   CreativePostInput,
   MetaAdObjective,
   ParsedCampaignPlan,
@@ -965,6 +966,12 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
         created_by_user_id: params.userId || null,
       });
 
+      const defaultAdsetName =
+        typeof dbTargetingJson._adset_name === "string" &&
+        dbTargetingJson._adset_name.trim()
+          ? dbTargetingJson._adset_name.trim()
+          : `${plan.name} — AdSet`;
+
       const savedAds = await Promise.all(
         created.createdAds.map((item) =>
           createAdCampaignAdRecord({
@@ -979,6 +986,8 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
             source_story_id: item.sourceStoryId || null,
             meta_creative_id: item.creativeId,
             meta_ad_id: item.adId,
+            meta_adset_id: created.adsetId || null,
+            adset_name: defaultAdsetName,
             status: item.status === "ERROR" ? "ERROR" : "PAUSED",
             error_message: item.errorMessage || null,
           })
@@ -1409,40 +1418,102 @@ export class MetricsFetcherWorker {
             }
           }
 
-          if (cmp.meta_adset_id && cmp.status !== "ARCHIVED") {
-            const remoteAdsInSet = await metaAds
-              .listAdsInAdSet(cmp.meta_adset_id)
-              .catch(() => []);
-            const knownMetaAdIds = new Set(
-              children.map((c) => c.meta_ad_id).filter(Boolean)
-            );
-            for (const rAd of remoteAdsInSet) {
-              if (!rAd.id || knownMetaAdIds.has(rAd.id)) continue;
-              const rStatus = mapMetaEntityStatus(
-                rAd.status,
-                rAd.effective_status
-              );
-              if (rStatus === "ARCHIVED") continue;
+          if (cmp.status !== "ARCHIVED") {
+            // Lista TODOS os conjuntos da campanha (suporte a múltiplos AdSets)
+            let remoteAdSets: Array<{
+              id: string;
+              name: string;
+              status?: string;
+              effective_status?: string;
+            }> = [];
+            if (cmp.meta_campaign_id) {
+              remoteAdSets = await metaAds
+                .listAdSetsInCampaign(cmp.meta_campaign_id)
+                .catch(() => []);
+            }
+            if (remoteAdSets.length === 0 && cmp.meta_adset_id) {
+              remoteAdSets = [
+                {
+                  id: cmp.meta_adset_id,
+                  name:
+                    (typeof rAdSet?.name === "string" && rAdSet.name.trim()) ||
+                    (typeof cmp.targeting_json?._adset_name === "string"
+                      ? (cmp.targeting_json._adset_name as string)
+                      : "Conjunto de Anúncios"),
+                  status: rAdSet?.status as string | undefined,
+                  effective_status: rAdSet?.effective_status as
+                    | string
+                    | undefined,
+                },
+              ];
+            }
 
-              const imported = await createAdCampaignAdRecord({
-                campaign_id: cmp.id,
-                company_id: companyId,
-                post_id:
-                  rAd.id === cmp.meta_ad_id ? cmp.post_id || null : null,
-                ad_name: rAd.name,
-                headline: rAd.creative?.title?.trim() || rAd.name,
-                primary_text: rAd.creative?.body?.trim() || "",
-                image_url:
-                  rAd.creative?.image_url ||
-                  rAd.creative?.thumbnail_url ||
-                  null,
-                meta_creative_id: rAd.creative?.id || null,
-                meta_ad_id: rAd.id,
-                status: rStatus === "ACTIVE" ? "ACTIVE" : "PAUSED",
-              });
-              children.push(imported);
-              adsByCampaign.set(cmp.id, children);
-              metadataSynced += 1;
+            const byMetaAdId = new Map<string, AdCampaignAdRecord>();
+            for (const ch of children) {
+              if (ch.meta_ad_id) byMetaAdId.set(ch.meta_ad_id, ch);
+            }
+
+            for (const rSet of remoteAdSets) {
+              const setStatus = mapMetaEntityStatus(
+                rSet.status,
+                rSet.effective_status
+              );
+              if (setStatus === "ARCHIVED") continue;
+
+              const remoteAdsInSet = await metaAds
+                .listAdsInAdSet(rSet.id)
+                .catch(() => []);
+
+              for (const rAd of remoteAdsInSet) {
+                if (!rAd.id) continue;
+                const known = byMetaAdId.get(rAd.id);
+                if (known) {
+                  if (
+                    known.meta_adset_id !== rSet.id ||
+                    known.adset_name !== rSet.name
+                  ) {
+                    known.meta_adset_id = rSet.id;
+                    known.adset_name = rSet.name;
+                    if (!known.id.startsWith("legacy_")) {
+                      await updateAdCampaignAdRecord(known.id, {
+                        meta_adset_id: rSet.id,
+                        adset_name: rSet.name,
+                      });
+                      metadataSynced += 1;
+                    }
+                  }
+                  continue;
+                }
+
+                const rStatus = mapMetaEntityStatus(
+                  rAd.status,
+                  rAd.effective_status
+                );
+                if (rStatus === "ARCHIVED") continue;
+
+                const imported = await createAdCampaignAdRecord({
+                  campaign_id: cmp.id,
+                  company_id: companyId,
+                  post_id:
+                    rAd.id === cmp.meta_ad_id ? cmp.post_id || null : null,
+                  ad_name: rAd.name,
+                  headline: rAd.creative?.title?.trim() || rAd.name,
+                  primary_text: rAd.creative?.body?.trim() || "",
+                  image_url:
+                    rAd.creative?.image_url ||
+                    rAd.creative?.thumbnail_url ||
+                    null,
+                  meta_creative_id: rAd.creative?.id || null,
+                  meta_ad_id: rAd.id,
+                  meta_adset_id: rSet.id,
+                  adset_name: rSet.name,
+                  status: rStatus === "ACTIVE" ? "ACTIVE" : "PAUSED",
+                });
+                children.push(imported);
+                byMetaAdId.set(rAd.id, imported);
+                adsByCampaign.set(cmp.id, children);
+                metadataSynced += 1;
+              }
             }
           }
         }
@@ -1516,10 +1587,36 @@ export class MetricsFetcherWorker {
 
           if (children.length > 0) {
             const childSnapshots: AdInsightsSnapshot[] = [];
+            const adsetGroups = new Map<
+              string,
+              {
+                name: string;
+                snapshots: AdInsightsSnapshot[];
+                statuses: string[];
+                adCount: number;
+              }
+            >();
+            const fallbackAdsetName =
+              typeof cmp.targeting_json?._adset_name === "string" &&
+              (cmp.targeting_json._adset_name as string).trim()
+                ? (cmp.targeting_json._adset_name as string).trim()
+                : "Conjunto de Anúncios";
             for (const ch of children) {
               if (!ch.meta_ad_id) continue;
               const adSnap = insightsMap[ch.meta_ad_id] || {};
               childSnapshots.push(adSnap);
+              const groupKey =
+                ch.meta_adset_id || cmp.meta_adset_id || "__default__";
+              const group = adsetGroups.get(groupKey) || {
+                name: ch.adset_name?.trim() || fallbackAdsetName,
+                snapshots: [],
+                statuses: [],
+                adCount: 0,
+              };
+              group.snapshots.push(adSnap);
+              group.statuses.push(ch.status);
+              group.adCount += 1;
+              adsetGroups.set(groupKey, group);
               const adDecision = PerformanceAnalyzerService.decide({
                 snapshot: adSnap,
                 account: accConfig,
@@ -1536,6 +1633,32 @@ export class MetricsFetcherWorker {
               });
             }
             snapshot = aggregateAdSnapshots(childSnapshots);
+
+            const adsetSummaries: AdSetVerdictSummary[] = [];
+            for (const [setId, group] of adsetGroups.entries()) {
+              const setSnap = aggregateAdSnapshots(group.snapshots);
+              const setDecision = PerformanceAnalyzerService.decide({
+                snapshot: setSnap,
+                account: accConfig,
+                campaignCreatedAt: cmp.created_at,
+              });
+              adsetSummaries.push({
+                meta_adset_id: setId,
+                name: group.name,
+                status: group.statuses.includes("ACTIVE")
+                  ? "ACTIVE"
+                  : "PAUSED",
+                ad_count: group.adCount,
+                last_verdict: setDecision.verdict,
+                last_verdict_reason: setDecision.reason,
+                windows: setSnap.windows,
+                spend: setSnap.spend,
+                impressions: setSnap.impressions,
+                clicks: setSnap.clicks,
+                conversions: setSnap.conversions,
+              });
+            }
+            snapshot = { ...snapshot, adsets: adsetSummaries };
           } else {
             snapshot = cmp.meta_ad_id ? insightsMap[cmp.meta_ad_id] || {} : {};
           }
@@ -1883,6 +2006,12 @@ export class CampaignOrchestratorService {
           source_story_id: cmp.source_story_id || null,
           meta_creative_id: cmp.meta_creative_id || null,
           meta_ad_id: cmp.meta_ad_id,
+          meta_adset_id: cmp.meta_adset_id || null,
+          adset_name:
+            typeof cmp.targeting_json?._adset_name === "string" &&
+            (cmp.targeting_json._adset_name as string).trim()
+              ? (cmp.targeting_json._adset_name as string).trim()
+              : `${cmp.name} — Conjunto`,
           status: cmp.status,
           last_verdict: cmp.last_verdict || null,
           last_verdict_reason: cmp.last_verdict_reason || null,
@@ -2408,6 +2537,19 @@ export class CampaignOrchestratorService {
       stepsLog.push(...adResult.stepsLog);
       if (adResult.status === "ERROR") failedCount += 1;
 
+      const targetAdsetName =
+        typeof (campaign.targeting_json as Record<string, unknown>)?._adset_name ===
+          "string" &&
+        (
+          (campaign.targeting_json as Record<string, unknown>)
+            ._adset_name as string
+        ).trim()
+          ? (
+              (campaign.targeting_json as Record<string, unknown>)
+                ._adset_name as string
+            ).trim()
+          : `${campaign.name} — AdSet`;
+
       const savedAd = await createAdCampaignAdRecord({
         campaign_id: campaign.id,
         company_id: params.companyId,
@@ -2420,6 +2562,8 @@ export class CampaignOrchestratorService {
         source_story_id: adResult.sourceStoryId || null,
         meta_creative_id: adResult.creativeId,
         meta_ad_id: adResult.adId,
+        meta_adset_id: campaign.meta_adset_id || null,
+        adset_name: targetAdsetName,
         status: adResult.status === "ERROR" ? "ERROR" : "PAUSED",
         error_message: adResult.errorMessage || null,
       });

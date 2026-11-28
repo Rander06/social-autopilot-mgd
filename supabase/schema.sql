@@ -237,6 +237,8 @@ create table if not exists public.ad_campaign_ads (
   primary_text text not null default '',
   image_url text,
   story_image_url text,
+  meta_adset_id text,
+  adset_name text,
   source_story_id text,
   meta_creative_id text,
   meta_ad_id text,

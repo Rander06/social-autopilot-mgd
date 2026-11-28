@@ -321,6 +321,22 @@ export interface AdInsightsSnapshot {
   windows?: Partial<Record<AdInsightsWindow, AdInsightsWindowMetrics>>;
   daily?: AdInsightsDailyPoint[];
   raw_actions?: Array<{ action_type: string; value: string }>;
+  /** Resumo por Conjunto de Anúncios (AdSet) — somente no snapshot da campanha */
+  adsets?: AdSetVerdictSummary[];
+}
+
+export interface AdSetVerdictSummary {
+  meta_adset_id: string;
+  name: string;
+  status: AdCampaignStatus;
+  ad_count: number;
+  last_verdict: AdDecisionVerdict | null;
+  last_verdict_reason: string | null;
+  windows?: Partial<Record<AdInsightsWindow, AdInsightsWindowMetrics>>;
+  spend?: number;
+  impressions?: number;
+  clicks?: number;
+  conversions?: number;
 }
 
 export type AdsAIProviderPreference = "AUTO" | "GEMINI" | "OPENAI" | "CLAUDE";
@@ -372,6 +388,8 @@ export interface AdCampaignAdRecord {
   source_story_id?: string | null;
   meta_creative_id?: string | null;
   meta_ad_id?: string | null;
+  meta_adset_id?: string | null;
+  adset_name?: string | null;
   status: AdCampaignStatus;
   last_verdict?: AdDecisionVerdict | null;
   last_verdict_reason?: string | null;

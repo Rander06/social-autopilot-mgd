@@ -1949,6 +1949,37 @@ export class MetaAdsService {
     return out;
   }
 
+  async listAdSetsInCampaign(campaignId: string): Promise<
+    Array<{
+      id: string;
+      name: string;
+      status?: string;
+      effective_status?: string;
+    }>
+  > {
+    const cleanId = campaignId.trim();
+    if (!cleanId) return [];
+    const res = await this.request<{
+      data?: Array<{
+        id: string;
+        name?: string;
+        status?: string;
+        effective_status?: string;
+      }>;
+    }>(`/${encodeURIComponent(cleanId)}/adsets`, {
+      query: {
+        fields: "id,name,status,effective_status",
+        limit: 50,
+      },
+    });
+    return (res.data || []).map((s) => ({
+      id: String(s.id),
+      name: s.name?.trim() || `Conjunto ${s.id}`,
+      status: s.status,
+      effective_status: s.effective_status,
+    }));
+  }
+
   async listAdsInAdSet(adsetId: string): Promise<
     Array<{
       id: string;
@@ -2371,14 +2402,14 @@ export class MetaAdsService {
   async fetchDailyAdInsights(
     adAccountId: string,
     options: {
-      windowDays?: 4 | 7 | 14 | 30;
+      windowDays?: number;
       adIds?: string[];
     } = {}
   ): Promise<Record<string, AdInsightsDailyPoint[]>> {
     const cleanAccountId = normalizeAdAccountId(adAccountId);
     if (!cleanAccountId) return {};
 
-    const windowDays = options.windowDays || 30;
+    const windowDays = Math.max(1, Math.min(365, Math.round(options.windowDays || 90)));
     const untilDate = new Date();
     const sinceDate = new Date(
       untilDate.getTime() - (windowDays - 1) * 24 * 60 * 60 * 1000
@@ -2474,7 +2505,7 @@ export class MetaAdsService {
         })
       ),
       this.fetchDailyAdInsights(adAccountId, {
-        windowDays: 30,
+        windowDays: 90,
         adIds,
       }).catch(() => ({} as Record<string, AdInsightsDailyPoint[]>)),
     ]);

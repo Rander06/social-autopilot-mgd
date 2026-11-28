@@ -3656,6 +3656,8 @@ function normalizeAdCampaignAdRow(row: AdCampaignAdRecord): AdCampaignAdRecord {
     ...row,
     headline: row.headline || "",
     primary_text: row.primary_text || "",
+    meta_adset_id: row.meta_adset_id || null,
+    adset_name: row.adset_name || null,
     last_insights_json:
       row.last_insights_json && typeof row.last_insights_json === "object"
         ? row.last_insights_json
@@ -3732,6 +3734,8 @@ export async function createAdCampaignAdRecord(input: {
   source_story_id?: string | null;
   meta_creative_id?: string | null;
   meta_ad_id?: string | null;
+  meta_adset_id?: string | null;
+  adset_name?: string | null;
   status?: AdCampaignStatus;
   error_message?: string | null;
 }): Promise<AdCampaignAdRecord> {
@@ -3749,6 +3753,8 @@ export async function createAdCampaignAdRecord(input: {
     source_story_id: input.source_story_id || null,
     meta_creative_id: input.meta_creative_id || null,
     meta_ad_id: input.meta_ad_id || null,
+    meta_adset_id: input.meta_adset_id || null,
+    adset_name: input.adset_name || null,
     status: input.status || "PAUSED",
     last_verdict: null,
     last_verdict_reason: null,
@@ -3769,7 +3775,20 @@ export async function createAdCampaignAdRecord(input: {
       });
       persistedInSupabase = true;
     } catch {
-      // Fallback para memória
+      // Fallback: colunas meta_adset_id / adset_name ainda não migradas no Supabase
+      try {
+        const legacyEntry: Record<string, unknown> = { ...entry };
+        delete legacyEntry.meta_adset_id;
+        delete legacyEntry.adset_name;
+        await sbRequest("ad_campaign_ads", {
+          method: "POST",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify(legacyEntry),
+        });
+        persistedInSupabase = true;
+      } catch {
+        // Fallback para memória
+      }
     }
   }
 
@@ -3789,6 +3808,8 @@ export async function updateAdCampaignAdRecord(
     status: AdCampaignStatus;
     meta_creative_id: string | null;
     meta_ad_id: string | null;
+    meta_adset_id: string | null;
+    adset_name: string | null;
     last_verdict: AdDecisionVerdict | null;
     last_verdict_reason: string | null;
     last_insights_json: AdInsightsSnapshot;
@@ -3813,7 +3834,31 @@ export async function updateAdCampaignAdRecord(
       );
       if (rows?.[0]) return normalizeAdCampaignAdRow(rows[0]);
     } catch {
-      // Fallback para memória
+      // Fallback: colunas meta_adset_id / adset_name ainda não migradas no Supabase
+      if ("meta_adset_id" in payload || "adset_name" in payload) {
+        try {
+          const legacyPayload: Record<string, unknown> = { ...payload };
+          delete legacyPayload.meta_adset_id;
+          delete legacyPayload.adset_name;
+          const rows = await sbRequest<AdCampaignAdRecord[]>(
+            `ad_campaign_ads?id=eq.${encodeURIComponent(adId)}`,
+            {
+              method: "PATCH",
+              headers: { Prefer: "return=representation" },
+              body: JSON.stringify(legacyPayload),
+            }
+          );
+          if (rows?.[0]) {
+            return normalizeAdCampaignAdRow({
+              ...rows[0],
+              meta_adset_id: patch.meta_adset_id ?? rows[0].meta_adset_id ?? null,
+              adset_name: patch.adset_name ?? rows[0].adset_name ?? null,
+            });
+          }
+        } catch {
+          // Fallback para memória
+        }
+      }
     }
   }
 
