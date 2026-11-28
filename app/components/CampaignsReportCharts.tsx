@@ -8,6 +8,7 @@ import {
   AdDecisionVerdict,
   AdInsightsDailyPoint,
   AdInsightsWindow,
+  AdsMetricsAIDiagnosis,
 } from "@/lib/types";
 import {
   buildCampaignAdSetGroups,
@@ -117,6 +118,7 @@ export function CampaignsReportCharts({
   onSelectWindow,
   cpaMaximo = 35,
   roasMinimo = 2,
+  metricsDiagnosis = null,
 }: {
   companyName: string;
   accountName?: string | null;
@@ -127,6 +129,7 @@ export function CampaignsReportCharts({
   onSelectWindow: (win: AdInsightsWindow) => void;
   cpaMaximo?: number;
   roasMinimo?: number;
+  metricsDiagnosis?: AdsMetricsAIDiagnosis | null;
 }) {
   const [selectedAccountId, setSelectedAccountId] = useState<string>("ALL");
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>("ALL");
@@ -839,6 +842,59 @@ export function CampaignsReportCharts({
               .join("")}
           </div>`;
 
+    const renderDiagList = (items: string[], fallback: string) =>
+      (items.length > 0 ? items : [fallback])
+        .map((item) => `<li>${escapeHtml(item)}</li>`)
+        .join("");
+
+    const diagnosisHtml = metricsDiagnosis
+      ? `<div class="section-box" style="border-color:#a5f3fc;background:#ecfeff;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px;">
+            <div>
+              <h2 style="margin:0;color:#164e63;">Diagnóstico IA de Métricas — ${escapeHtml(metricsDiagnosis.scope_label)}</h2>
+              <div style="font-size:10px;color:#0e7490;margin-top:2px;">Gerado em ${escapeHtml(
+                new Date(metricsDiagnosis.generated_at).toLocaleString("pt-BR")
+              )}</div>
+            </div>
+            <span style="display:inline-block;background:#ffffff;border:1px solid #a5f3fc;color:#155e75;font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;">Motor: ${escapeHtml(
+              metricsDiagnosis.provider_used
+            )}</span>
+          </div>
+          <div style="background:#ffffff;border:1px solid #cffafe;border-radius:8px;padding:10px;font-size:11px;line-height:1.5;color:#1e293b;margin-bottom:10px;">
+            ${escapeHtml(metricsDiagnosis.summary)}
+          </div>
+          <div class="funnel" style="margin:0;">
+            <div class="funnel-step" style="background:#ffffff;border-color:#a7f3d0;">
+              <strong style="color:#065f46;">Pontos Fortes</strong>
+              <ul style="margin:6px 0 0;padding-left:16px;font-size:10px;line-height:1.45;color:#334155;">
+                ${renderDiagList(
+                  metricsDiagnosis.highlights,
+                  "Sem destaques positivos relevantes ainda."
+                )}
+              </ul>
+            </div>
+            <div class="funnel-step" style="background:#ffffff;border-color:#fde68a;">
+              <strong style="color:#92400e;">Alertas</strong>
+              <ul style="margin:6px 0 0;padding-left:16px;font-size:10px;line-height:1.45;color:#334155;">
+                ${renderDiagList(
+                  metricsDiagnosis.alerts,
+                  "Nenhum alerta crítico neste período."
+                )}
+              </ul>
+            </div>
+            <div class="funnel-step" style="background:#ffffff;border-color:#c7d2fe;">
+              <strong style="color:#3730a3;">Próximas Ações</strong>
+              <ul style="margin:6px 0 0;padding-left:16px;font-size:10px;line-height:1.45;color:#334155;">
+                ${renderDiagList(
+                  metricsDiagnosis.next_actions,
+                  "Continue monitorando após atingir a amostra mínima."
+                )}
+              </ul>
+            </div>
+          </div>
+        </div>`
+      : "";
+
     const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -941,6 +997,8 @@ export function CampaignsReportCharts({
       <tbody>${rowsHtml}</tbody>
     </table>
   </div>
+
+  ${diagnosisHtml}
 </body>
 </html>`;
 

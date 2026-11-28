@@ -129,6 +129,41 @@ function extractJsonObjectString(text: string): string {
   return cleaned;
 }
 
+const AI_PROVIDER_DISPLAY_NAMES: Record<"GEMINI" | "OPENAI" | "CLAUDE", string> = {
+  GEMINI: "Google Gemini",
+  OPENAI: "OpenAI (GPT)",
+  CLAUDE: "Anthropic Claude",
+};
+
+function formatAIProviderFailureReason(rawError?: string | null): string {
+  const msg = (rawError || "").trim();
+  if (!msg) return "falha na resposta da API";
+  if (/missing_key/i.test(msg)) {
+    return "chave não cadastrada em Integrações";
+  }
+  if (
+    /credit balance is too low|insufficient_quota|exceeded your current quota|billing/i.test(
+      msg
+    )
+  ) {
+    return "falta de saldo/crédito na conta";
+  }
+  if (/not scoped to a workspace|anthropic-workspace-id/i.test(msg)) {
+    return "chave Anthropic sem Workspace vinculado";
+  }
+  if (
+    /invalid x-api-key|invalid_api_key|incorrect api key|api_key_invalid|HTTP 401|HTTP 403/i.test(
+      msg
+    )
+  ) {
+    return "chave de API inválida ou sem permissão";
+  }
+  if (/timeout|aborted|timed out/i.test(msg)) {
+    return "tempo limite excedido";
+  }
+  return msg.length > 110 ? `${msg.slice(0, 110)}…` : msg;
+}
+
 async function runStructuredJsonWithCompanyAI<T>(params: {
   geminiKey?: string | null;
   openaiKey?: string | null;
@@ -138,11 +173,51 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
   userPrompt: string;
   geminiSchema: Record<string, unknown>;
   openaiSchema: { name: string; schema: Record<string, unknown> };
-}): Promise<{ data: T; provider: string } | null> {
+}): Promise<{
+  data: T | null;
+  provider: string | null;
+  fallbackNotice: string | null;
+}> {
   const order = resolvePreferredAIOrder(params.preferredProvider);
+  const preferred =
+    params.preferredProvider && params.preferredProvider !== "AUTO"
+      ? params.preferredProvider
+      : null;
+  const providerErrors: Partial<Record<"GEMINI" | "OPENAI" | "CLAUDE", string>> =
+    {};
+
+  const buildFallbackNotice = (
+    succeededProvider: "GEMINI" | "OPENAI" | "CLAUDE" | null,
+    label: string | null
+  ) => {
+    if (preferred && succeededProvider !== preferred) {
+      const reason = formatAIProviderFailureReason(providerErrors[preferred]);
+      if (label) {
+        return `${AI_PROVIDER_DISPLAY_NAMES[preferred]} falhou por ${reason}.`;
+      }
+      return `${AI_PROVIDER_DISPLAY_NAMES[preferred]} falhou por ${reason}; exibindo resumo automático sem IA.`;
+    }
+    if (!succeededProvider) {
+      const firstErr = order
+        .map((p) =>
+          providerErrors[p] && providerErrors[p] !== "missing_key"
+            ? `${AI_PROVIDER_DISPLAY_NAMES[p]} falhou por ${formatAIProviderFailureReason(providerErrors[p])}`
+            : null
+        )
+        .find(Boolean);
+      return firstErr
+        ? `${firstErr}; exibindo resumo automático sem IA.`
+        : null;
+    }
+    return null;
+  };
 
   for (const provider of order) {
-    if (provider === "GEMINI" && params.geminiKey?.trim()) {
+    if (provider === "GEMINI") {
+      if (!params.geminiKey?.trim()) {
+        providerErrors.GEMINI = "missing_key";
+        continue;
+      }
       const ai = new GoogleGenAI({ apiKey: params.geminiKey.trim() });
       for (const model of [
         "gemini-3.8-flash",
@@ -165,18 +240,26 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
             ),
           ]);
           if (response.text) {
+            const label = `GEMINI (${model})`;
             return {
               data: JSON.parse(response.text) as T,
-              provider: `GEMINI (${model})`,
+              provider: label,
+              fallbackNotice: buildFallbackNotice("GEMINI", label),
             };
           }
-        } catch {
-          // tenta próximo modelo
+          providerErrors.GEMINI = "resposta vazia do Gemini";
+        } catch (err) {
+          providerErrors.GEMINI =
+            err instanceof Error ? err.message : String(err);
         }
       }
     }
 
-    if (provider === "OPENAI" && params.openaiKey?.trim()) {
+    if (provider === "OPENAI") {
+      if (!params.openaiKey?.trim()) {
+        providerErrors.OPENAI = "missing_key";
+        continue;
+      }
       try {
         const res = await fetch("https://api.openai.com/v1/chat/completions", {
           method: "POST",
@@ -204,21 +287,31 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         });
         const data = (await res.json()) as {
           choices?: Array<{ message?: { content?: string } }>;
+          error?: { message?: string };
         };
         const text = data.choices?.[0]?.message?.content;
         if (res.ok && text) {
+          const label = "OPENAI (gpt-4.1-mini)";
           return {
             data: JSON.parse(text) as T,
-            provider: "OPENAI (gpt-4.1-mini)",
+            provider: label,
+            fallbackNotice: buildFallbackNotice("OPENAI", label),
           };
         }
-      } catch {
-        // fallback próximo provedor
+        providerErrors.OPENAI =
+          data.error?.message || `HTTP ${res.status} na OpenAI`;
+      } catch (err) {
+        providerErrors.OPENAI =
+          err instanceof Error ? err.message : String(err);
       }
     }
 
-    if (provider === "CLAUDE" && params.anthropicKey?.trim()) {
-      for (const model of ["claude-sonnet-4-5", "claude-3-5-haiku-latest"]) {
+    if (provider === "CLAUDE") {
+      if (!params.anthropicKey?.trim()) {
+        providerErrors.CLAUDE = "missing_key";
+        continue;
+      }
+      for (const model of ["claude-sonnet-4-5", "claude-haiku-4-5"]) {
         try {
           const res = await fetch("https://api.anthropic.com/v1/messages", {
             method: "POST",
@@ -242,22 +335,42 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
           });
           const data = (await res.json()) as {
             content?: Array<{ type: string; text?: string }>;
+            error?: { message?: string };
           };
           const text = data.content?.find((c) => c.type === "text")?.text;
           if (res.ok && text) {
+            const label = `CLAUDE (${model})`;
             return {
               data: JSON.parse(extractJsonObjectString(text)) as T,
-              provider: `CLAUDE (${model})`,
+              provider: label,
+              fallbackNotice: buildFallbackNotice("CLAUDE", label),
             };
           }
-        } catch {
-          // fallback próximo modelo/provedor
+          const rawErr =
+            data.error?.message || `HTTP ${res.status} na Anthropic`;
+          providerErrors.CLAUDE = `HTTP ${res.status}: ${rawErr}`;
+          if (
+            res.status === 401 ||
+            res.status === 403 ||
+            /credit|balance|billing|authentication|invalid x-api-key|not scoped to a workspace/i.test(
+              rawErr
+            )
+          ) {
+            break;
+          }
+        } catch (err) {
+          providerErrors.CLAUDE =
+            err instanceof Error ? err.message : String(err);
         }
       }
     }
   }
 
-  return null;
+  return {
+    data: null,
+    provider: null,
+    fallbackNotice: buildFallbackNotice(null, null),
+  };
 }
 
 function deterministicFallbackParse(params: {
@@ -520,7 +633,7 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
       },
     });
 
-    if (!aiRes) {
+    if (!aiRes?.data || !aiRes.provider) {
       return {
         ...deterministicFallbackParse({
           userPrompt: params.userPrompt,
@@ -1854,6 +1967,7 @@ export class BudgetAndCreativeAdvisor {
 
     let creativeHooks: AdsAdvisorReport["creative_hooks"] = [];
     let providerUsed = "DETERMINISTIC_FALLBACK";
+    let fallbackNotice: string | null = null;
 
     if (topPosts.length > 0) {
       const aiRes = await runStructuredJsonWithCompanyAI<{
@@ -1926,10 +2040,14 @@ export class BudgetAndCreativeAdvisor {
         },
       });
 
-      if (aiRes?.data?.hooks?.length) {
+      fallbackNotice = aiRes.fallbackNotice;
+      if (aiRes.data?.hooks?.length && aiRes.provider) {
         creativeHooks = aiRes.data.hooks.slice(0, 5);
         providerUsed = aiRes.provider;
       }
+    } else {
+      fallbackNotice =
+        "Nenhuma campanha encontrada para análise por IA; exibindo sugestões padrão.";
     }
 
     if (creativeHooks.length === 0) {
@@ -1964,6 +2082,8 @@ export class BudgetAndCreativeAdvisor {
       budget_recommendations: budgetRecommendations,
       creative_hooks: creativeHooks,
       provider_used: providerUsed,
+      requested_provider: preferredProvider,
+      fallback_notice: fallbackNotice,
     };
   }
 }
@@ -3396,13 +3516,15 @@ export class CampaignOrchestratorService {
       },
     });
 
-    if (aiRes?.data) {
+    if (aiRes.data && aiRes.provider) {
       return {
         generated_at: new Date().toISOString(),
         scope_label: scopeLabel,
         campaign_id: params.campaignId || null,
         ad_account_id: effectiveAccountId,
         provider_used: aiRes.provider,
+        requested_provider: preferredProvider,
+        fallback_notice: aiRes.fallbackNotice,
         summary: aiRes.data.summary,
         highlights: aiRes.data.highlights || [],
         alerts: aiRes.data.alerts || [],
@@ -3423,6 +3545,8 @@ export class CampaignOrchestratorService {
       campaign_id: params.campaignId || null,
       ad_account_id: effectiveAccountId,
       provider_used: "DETERMINISTIC_FALLBACK",
+      requested_provider: preferredProvider,
+      fallback_notice: aiRes.fallbackNotice,
       summary: `Resumo determinístico (${windowKey}): gasto acumulado de ${
         matchingAccount?.currency || "BRL"
       } ${totalSpend.toFixed(

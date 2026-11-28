@@ -493,6 +493,8 @@ export interface AdsMetricsAIDiagnosis {
   campaign_id?: string | null;
   ad_account_id?: string | null;
   provider_used: string;
+  requested_provider?: AdsAIProviderPreference;
+  fallback_notice?: string | null;
   summary: string;
   highlights: string[];
   alerts: string[];
@@ -515,4 +517,6 @@ export interface AdsAdvisorReport {
     based_on_post_id?: string | null;
   }>;
   provider_used: string;
+  requested_provider?: AdsAIProviderPreference;
+  fallback_notice?: string | null;
 }

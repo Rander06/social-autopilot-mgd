@@ -2990,10 +2990,20 @@ export function CampaignsPanel({
   const [editAdTarget, setEditAdTarget] = useState<AdCampaignAdRecord | null>(
     null
   );
-  const [notice, setNotice] = useState<{
-    type: "success" | "error";
+  type NoticeItem = {
+    type: "success" | "warning" | "error";
     text: string;
-  } | null>(null);
+    anchorId?: string;
+    anchorLabel?: string;
+  };
+  const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const setNotice = useCallback((next: NoticeItem | NoticeItem[] | null) => {
+    if (!next) {
+      setNotices([]);
+    } else {
+      setNotices(Array.isArray(next) ? next : [next]);
+    }
+  }, []);
 
   const [remoteBusinesses, setRemoteBusinesses] = useState<
     RemoteMetaBusiness[]
@@ -3447,7 +3457,24 @@ export function CampaignsPanel({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Erro ao gerar recomendações.");
-      setAdvisor(data.advice as AdsAdvisorReport);
+      const adv = data.advice as AdsAdvisorReport;
+      setAdvisor(adv);
+      const recsCount = adv.budget_recommendations?.length || 0;
+      const hooksCount = adv.creative_hooks?.length || 0;
+      const nextNotices: NoticeItem[] = [];
+      if (adv.fallback_notice) {
+        nextNotices.push({
+          type: "error",
+          text: adv.fallback_notice,
+        });
+      }
+      nextNotices.push({
+        type: "success",
+        text: `Consultor IA executado por ${adv.provider_used} (${recsCount} recomendação(ões) e ${hooksCount} gancho(s)).`,
+        anchorId: "consultor-ia-verba",
+        anchorLabel: "Ver",
+      });
+      setNotice(nextNotices);
     } catch (err) {
       setNotice({
         type: "error",
@@ -3478,7 +3505,22 @@ export function CampaignsPanel({
       if (!res.ok) {
         throw new Error(data.error || "Erro ao analisar métricas com IA.");
       }
-      setMetricsDiagnosis(data.diagnosis as AdsMetricsAIDiagnosis);
+      const diag = data.diagnosis as AdsMetricsAIDiagnosis;
+      setMetricsDiagnosis(diag);
+      const nextNotices: NoticeItem[] = [];
+      if (diag.fallback_notice) {
+        nextNotices.push({
+          type: "error",
+          text: diag.fallback_notice,
+        });
+      }
+      nextNotices.push({
+        type: "success",
+        text: `Diagnóstico executado por ${diag.provider_used} — ${diag.scope_label}.`,
+        anchorId: "diagnostico-ia-metricas",
+        anchorLabel: "Ver",
+      });
+      setNotice(nextNotices);
     } catch (err) {
       setNotice({
         type: "error",
@@ -3867,15 +3909,36 @@ export function CampaignsPanel({
         </ul>
       </details>
 
-      {notice && (
-        <div
-          className={`rounded-2xl border px-4 py-3 text-xs font-bold ${
-            notice.type === "success"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-rose-200 bg-rose-50 text-rose-800"
-          }`}
-        >
-          {notice.text}
+      {notices.length > 0 && (
+        <div className="space-y-2">
+          {notices.map((n, idx) => (
+            <div
+              key={idx}
+              className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-bold ${
+                n.type === "error"
+                  ? "border-rose-200 bg-rose-50 text-rose-800"
+                  : n.type === "warning"
+                    ? "border-amber-300 bg-amber-50 text-amber-900"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-800"
+              }`}
+            >
+              <span className="min-w-0 flex-1">{n.text}</span>
+              {n.anchorId && (
+                <a
+                  href={`#${n.anchorId}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    document
+                      .getElementById(n.anchorId!)
+                      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
+                  className="shrink-0 rounded-lg border border-emerald-300 bg-white px-3 py-1 text-[11px] font-extrabold text-emerald-800 shadow-xs hover:bg-emerald-100"
+                >
+                  {n.anchorLabel || "Ver"}
+                </a>
+              )}
+            </div>
+          ))}
         </div>
       )}
 
@@ -3900,7 +3963,85 @@ export function CampaignsPanel({
         roasMinimo={
           state?.default_ad_account?.roas_minimo ?? (Number(roasMin) || 2)
         }
+        metricsDiagnosis={metricsDiagnosis}
       />
+
+      {/* Diagnóstico IA das Métricas (por Conta ou Campanha) */}
+      {metricsDiagnosis && (
+        <div
+          id="diagnostico-ia-metricas"
+          className="scroll-mt-4 space-y-4 rounded-2xl border border-cyan-200 bg-cyan-50/40 p-4 shadow-sm sm:p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-cyan-950">
+                Diagnóstico IA de Métricas — {metricsDiagnosis.scope_label}
+              </h3>
+              <p className="text-[11px] text-cyan-800/80">
+                Gerado em{" "}
+                {new Date(metricsDiagnosis.generated_at).toLocaleString(
+                  "pt-BR"
+                )}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-cyan-800">
+                Motor: {metricsDiagnosis.provider_used}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMetricsDiagnosis(null)}
+                className="rounded-lg border border-cyan-200 bg-white px-2.5 py-1 text-[10px] font-bold text-cyan-800 hover:bg-cyan-100"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+
+          <p className="rounded-xl border border-cyan-200/80 bg-white p-3.5 text-xs leading-relaxed text-slate-800">
+            {metricsDiagnosis.summary}
+          </p>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="rounded-xl border border-emerald-200 bg-white p-3.5 text-xs">
+              <p className="font-extrabold text-emerald-900">Pontos Fortes</p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
+                {metricsDiagnosis.highlights.length > 0 ? (
+                  metricsDiagnosis.highlights.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))
+                ) : (
+                  <li>Sem destaques positivos relevantes ainda.</li>
+                )}
+              </ul>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-white p-3.5 text-xs">
+              <p className="font-extrabold text-amber-900">Alertas</p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
+                {metricsDiagnosis.alerts.length > 0 ? (
+                  metricsDiagnosis.alerts.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))
+                ) : (
+                  <li>Nenhum alerta crítico neste período.</li>
+                )}
+              </ul>
+            </div>
+            <div className="rounded-xl border border-indigo-200 bg-white p-3.5 text-xs">
+              <p className="font-extrabold text-indigo-900">Próximas Ações</p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
+                {metricsDiagnosis.next_actions.length > 0 ? (
+                  metricsDiagnosis.next_actions.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))
+                ) : (
+                  <li>Continue monitorando após atingir a amostra mínima.</li>
+                )}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Conta de Anúncios & Metas decide() */}
       <form
@@ -4627,90 +4768,28 @@ export function CampaignsPanel({
         )}
       </form>
 
-      {/* Diagnóstico IA das Métricas (por Conta ou Campanha) */}
-      {metricsDiagnosis && (
-        <div className="space-y-4 rounded-2xl border border-cyan-200 bg-cyan-50/40 p-4 shadow-sm sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-extrabold text-cyan-950">
-                Diagnóstico IA de Métricas — {metricsDiagnosis.scope_label}
-              </h3>
-              <p className="text-[11px] text-cyan-800/80">
-                Gerado em{" "}
-                {new Date(metricsDiagnosis.generated_at).toLocaleString(
-                  "pt-BR"
-                )}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-cyan-800">
-                Motor: {metricsDiagnosis.provider_used}
-              </span>
-              <button
-                type="button"
-                onClick={() => setMetricsDiagnosis(null)}
-                className="rounded-lg border border-cyan-200 bg-white px-2.5 py-1 text-[10px] font-bold text-cyan-800 hover:bg-cyan-100"
-              >
-                Fechar
-              </button>
-            </div>
-          </div>
-
-          <p className="rounded-xl border border-cyan-200/80 bg-white p-3.5 text-xs leading-relaxed text-slate-800">
-            {metricsDiagnosis.summary}
-          </p>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <div className="rounded-xl border border-emerald-200 bg-white p-3.5 text-xs">
-              <p className="font-extrabold text-emerald-900">Pontos Fortes</p>
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
-                {metricsDiagnosis.highlights.length > 0 ? (
-                  metricsDiagnosis.highlights.map((item, idx) => (
-                    <li key={idx}>{item}</li>
-                  ))
-                ) : (
-                  <li>Sem destaques positivos relevantes ainda.</li>
-                )}
-              </ul>
-            </div>
-            <div className="rounded-xl border border-amber-200 bg-white p-3.5 text-xs">
-              <p className="font-extrabold text-amber-900">Alertas</p>
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
-                {metricsDiagnosis.alerts.length > 0 ? (
-                  metricsDiagnosis.alerts.map((item, idx) => (
-                    <li key={idx}>{item}</li>
-                  ))
-                ) : (
-                  <li>Nenhum alerta crítico neste período.</li>
-                )}
-              </ul>
-            </div>
-            <div className="rounded-xl border border-indigo-200 bg-white p-3.5 text-xs">
-              <p className="font-extrabold text-indigo-900">Próximas Ações</p>
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
-                {metricsDiagnosis.next_actions.length > 0 ? (
-                  metricsDiagnosis.next_actions.map((item, idx) => (
-                    <li key={idx}>{item}</li>
-                  ))
-                ) : (
-                  <li>Continue monitorando após atingir a amostra mínima.</li>
-                )}
-              </ul>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Consultor IA (Verba & Novos Ganchos) */}
       {advisor && (
-        <div className="space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 shadow-sm sm:p-6">
+        <div
+          id="consultor-ia-verba"
+          className="scroll-mt-4 space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 shadow-sm sm:p-6"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-extrabold text-indigo-950">
               Consultor IA de Verba &amp; Novos Ganchos Orgânicos
             </h3>
-            <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
-              Motor: {advisor.provider_used}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                Motor: {advisor.provider_used}
+              </span>
+              <button
+                type="button"
+                onClick={() => setAdvisor(null)}
+                className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
+              >
+                Fechar
+              </button>
+            </div>
           </div>
 
           {advisor.budget_recommendations.length > 0 && (
