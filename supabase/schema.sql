@@ -340,7 +340,7 @@ alter default privileges in schema public grant all on tables to service_role;
 --     perform net.http_get(
 --       url := 'https://social.pilotflow.com.br/api/cron/gerar-e-postar?source=supabase_cron&slot=' || br_slot,
 --       headers := jsonb_build_object('Authorization', 'Bearer SEU_CRON_SECRET'),
---       timeout_milliseconds := 60000
+--       timeout_milliseconds := 120000
 --     );
 --   end if;
 -- end;

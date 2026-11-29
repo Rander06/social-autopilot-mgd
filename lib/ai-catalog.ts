@@ -42,14 +42,23 @@ export interface AIServiceCatalogDefinition {
 export const AI_TEXT_MODELS_CATALOG: AIModelCatalogOption[] = [
   // Google Gemini
   {
+    id: "gemini-3.5-flash",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "text",
+    label: "gemini-3.5-flash (Padrão Custo-Benefício)",
+    costSummary: "~US$ 0,30–0,50/1M in • US$ 2,50–3,00/1M out (~R$ 0,009/exec. ou grátis no Free Tier)",
+    usageSummary: "Padrão recomendado: rápido (~3s no modo econômico), excelente custo-benefício para copy e métricas em PT-BR.",
+    isSystemDefault: true,
+  },
+  {
     id: "gemini-3.8-flash",
     provider: "GEMINI",
     groupLabel: "Google Gemini",
     category: "text",
-    label: "gemini-3.8-flash (Padrão Custo-Benefício)",
-    costSummary: "~US$ 0,75/1M in • US$ 3,75/1M out (~R$ 0,014/exec. ou grátis no Free Tier)",
-    usageSummary: "Melhor equilíbrio entre raciocínio, velocidade e JSON estrito em PT-BR para posts e tráfego.",
-    isSystemDefault: true,
+    label: "gemini-3.8-flash",
+    costSummary: "~US$ 0,75/1M in • US$ 3,75/1M out (~R$ 0,014/exec.)",
+    usageSummary: "Versão mais recente da linha Flash para geração de copywriting e JSON estrito.",
   },
   {
     id: "gemini-3.7-flash",
@@ -68,15 +77,6 @@ export const AI_TEXT_MODELS_CATALOG: AIModelCatalogOption[] = [
     label: "gemini-3.6-flash",
     costSummary: "~US$ 0,50–0,75/1M in • US$ 3,00–3,75/1M out (~R$ 0,012/exec.)",
     usageSummary: "Variante Flash equilibrada para geração contínua de conteúdo.",
-  },
-  {
-    id: "gemini-3.5-flash",
-    provider: "GEMINI",
-    groupLabel: "Google Gemini",
-    category: "text",
-    label: "gemini-3.5-flash (Econômico)",
-    costSummary: "~US$ 0,30–0,50/1M in • US$ 2,50–3,00/1M out (~R$ 0,009/exec.)",
-    usageSummary: "Excelente custo-benefício consolidado para legendas, ganchos e diagnósticos diários.",
   },
   {
     id: "gemini-3.5-flash-lite",
@@ -277,7 +277,7 @@ export const AI_SERVICE_DEFINITIONS: AIServiceCatalogDefinition[] = [
     title: "1. Texto & Copywriting de Posts",
     subtitle: "Título da arte, subtítulo, benefícios, slides de carrossel, legenda e hashtags (Estúdio e Cron).",
     category: "text",
-    defaultPreference: { provider: "GEMINI", model: "gemini-3.8-flash" },
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.5-flash" },
   },
   {
     key: "photo_enhance",
@@ -299,21 +299,21 @@ export const AI_SERVICE_DEFINITIONS: AIServiceCatalogDefinition[] = [
     title: "4. Parser de Prompt de Campanha",
     subtitle: "Interpreta texto livre ao impulsionar um post (verba, cidade, WhatsApp, objetivo) na Meta Ads.",
     category: "text",
-    defaultPreference: { provider: "GEMINI", model: "gemini-3.8-flash" },
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.5-flash" },
   },
   {
     key: "ads_advisor",
     title: "5. Consultor IA de Verba & Novos Ganchos",
     subtitle: "Cria 3 novos ganchos de copy com base nos top 5 posts impulsionados na aba Campanhas.",
     category: "text",
-    defaultPreference: { provider: "GEMINI", model: "gemini-3.8-flash" },
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.5-flash" },
   },
   {
     key: "ads_diagnosis",
     title: "6. Diagnóstico IA de Métricas",
     subtitle: "Analisa métricas reais da conta ou campanha e gera resumo executivo, alertas e próximas ações.",
     category: "text",
-    defaultPreference: { provider: "GEMINI", model: "gemini-3.8-flash" },
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.5-flash" },
   },
 ];
 
@@ -362,7 +362,7 @@ export function decodeAIServiceOptionValue(
 export function defaultModelForTextProvider(provider: AIProvider): string {
   if (provider === "OPENAI") return "gpt-4.1-mini";
   if (provider === "CLAUDE") return "claude-sonnet-5-5";
-  return "gemini-3.8-flash";
+  return "gemini-3.5-flash";
 }
 
 export function defaultPrefForImageProvider(

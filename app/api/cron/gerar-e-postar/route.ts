@@ -24,6 +24,7 @@ import {
   getBrandSettings,
   getCompanySecrets,
   getLastTopicHeadlines,
+  incrementCompanyPostUsage,
   listTopicsByCompany,
   markTopicPhotoUsed,
   normalizePublishTargets,
@@ -44,7 +45,7 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 function getSaoPauloSlotAndDow(now = new Date()): { slot: string; dow: number } {
   // Adiciona 5 minutos para tolerar pequenos adiantamentos do pg_cron (ex.: 11:59:58)
@@ -885,7 +886,7 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
     };
   }
 
-  // 5. Publicar em paralelo na Meta Graph API v21.0 + TikTok (se ativado)
+  // 5. Pré-persistir em posts_history ANTES da publicação externa para nunca perder registros em timeouts/falhas parciais
   const fullCaption = `${content.legenda.trim()}\n\n${content.hashtags.trim()}`;
   const freshTikTokToken = await tikTokTokenPromise;
   const siteBaseUrl = (
@@ -899,54 +900,118 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
     (u) => `${siteBaseUrl}/api/media/proxy?url=${encodeURIComponent(u)}`
   );
 
-  const [{ instagramPostId, facebookPostId }, tiktokPostId] = await Promise.all([
-    publishToMetaChannels({
-      igUserId: secrets.ig_user_id,
-      fbPageId: secrets.fb_page_id,
-      metaAccessToken: secrets.meta_access_token,
-      imageUrls,
-      storyImageUrls,
-      caption: fullCaption,
-      publishTargets,
-      publishToStories:
-        publishTargets.ig_stories || publishTargets.fb_stories,
-      logs,
-    }),
-    publishToTikTok({
-      tiktokAccessToken: freshTikTokToken,
-      enabled: Boolean(secrets.tiktok_enabled && publishTargets.tiktok_feed),
-      imageUrls: tiktokImageUrls,
-      caption: fullCaption,
-      logs,
-    }),
-  ]);
+  let trackedPostId: string | null = params.draftPostId?.trim() || null;
+  let savedPost: Awaited<ReturnType<typeof recordGeneratedPost>> | null = null;
+  if (trackedPostId) {
+    savedPost = await updatePostRecord(trackedPostId, {
+      headline: content.headline_arte,
+      content_json: content,
+      image_urls_json: imageUrls,
+      story_image_urls_json: storyImageUrls,
+      publish_targets: publishTargets,
+      format,
+      aspect_ratio: aspectRatio,
+      slides_count: imageUrls.length,
+      logs_json: logs,
+    });
+    if (!savedPost) trackedPostId = null;
+  }
+  if (!trackedPostId) {
+    savedPost = await recordGeneratedPost({
+      company_id: params.companyId,
+      topic_id: topic?.id || null,
+      topic_title: topicTitle,
+      ai_provider_used: providerUsed,
+      format,
+      aspect_ratio: aspectRatio,
+      slides_count: imageUrls.length,
+      headline: content.headline_arte,
+      content_json: content,
+      image_urls_json: imageUrls,
+      story_image_urls_json: storyImageUrls,
+      publish_targets: publishTargets,
+      ig_post_id: null,
+      fb_post_id: null,
+      tiktok_post_id: null,
+      status: "PENDING_APPROVAL",
+      logs_json: logs,
+    });
+    trackedPostId = savedPost.id;
+  }
+  if (!savedPost || !trackedPostId) {
+    throw new Error("Falha ao registrar post no histórico antes da publicação.");
+  }
 
-  const savedPost = await recordGeneratedPost({
-    company_id: params.companyId,
-    topic_id: topic?.id || null,
-    topic_title: topicTitle,
-    ai_provider_used: providerUsed,
-    format,
-    aspect_ratio: aspectRatio,
-    slides_count: imageUrls.length,
-    headline: content.headline_arte,
-    content_json: content,
-    image_urls_json: imageUrls,
-    story_image_urls_json: storyImageUrls,
-    publish_targets: publishTargets,
-    ig_post_id: instagramPostId,
-    fb_post_id: facebookPostId,
-    tiktok_post_id: tiktokPostId,
-    status: "PUBLISHED",
-    logs_json: logs,
-  });
+  let instagramPostId: string | null = null;
+  let facebookPostId: string | null = null;
+  let tiktokPostId: string | null = null;
+
+  try {
+    const [metaRes, tkRes] = await Promise.all([
+      publishToMetaChannels({
+        igUserId: secrets.ig_user_id,
+        fbPageId: secrets.fb_page_id,
+        metaAccessToken: secrets.meta_access_token,
+        imageUrls,
+        storyImageUrls,
+        caption: fullCaption,
+        publishTargets,
+        publishToStories:
+          publishTargets.ig_stories || publishTargets.fb_stories,
+        logs,
+        onPartialPublish: async (ids) => {
+          if (!trackedPostId) return;
+          const patch: Parameters<typeof updatePostRecord>[1] = {
+            logs_json: [...logs],
+          };
+          if (ids.instagramPostId) patch.ig_post_id = ids.instagramPostId;
+          if (ids.facebookPostId) patch.fb_post_id = ids.facebookPostId;
+          await updatePostRecord(trackedPostId, patch).catch(() => {});
+        },
+      }),
+      publishToTikTok({
+        tiktokAccessToken: freshTikTokToken,
+        enabled: Boolean(secrets.tiktok_enabled && publishTargets.tiktok_feed),
+        imageUrls: tiktokImageUrls,
+        caption: fullCaption,
+        logs,
+      }),
+    ]);
+
+    instagramPostId = metaRes.instagramPostId;
+    facebookPostId = metaRes.facebookPostId;
+    tiktokPostId = tkRes;
+
+    const updated = await updatePostRecord(trackedPostId, {
+      status: "PUBLISHED",
+      ig_post_id: instagramPostId,
+      fb_post_id: facebookPostId,
+      tiktok_post_id: tiktokPostId,
+      logs_json: logs,
+    });
+    if (updated) savedPost = updated;
+    await incrementCompanyPostUsage(params.companyId, topic?.id);
+  } catch (pubErr) {
+    logs.push(
+      `ERRO_PUBLICACAO: ${
+        pubErr instanceof Error ? pubErr.message : String(pubErr)
+      }`
+    );
+    if (trackedPostId) {
+      await updatePostRecord(trackedPostId, {
+        status: "ERROR",
+        logs_json: logs,
+      }).catch(() => {});
+    }
+    throw pubErr;
+  }
 
   await appendAuditLog({
     company_id: params.companyId,
     user_id: params.userId,
     action: "POST_PUBLISHED",
     details_json: {
-      post_id: savedPost.id,
+      post_id: savedPost?.id || trackedPostId,
       providerUsed,
       instagramPostId,
       facebookPostId,

@@ -313,9 +313,9 @@ async function runGeminiText(
     new Set([
       ...(explicit && explicit.startsWith("gemini-") ? [explicit] : []),
       ...(envModel ? [envModel] : []),
-      "gemini-3.8-flash",
       "gemini-3.5-flash",
       "gemini-3.5-flash-lite",
+      "gemini-3.8-flash",
     ])
   );
 
@@ -367,10 +367,11 @@ async function runGeminiText(
                 "hashtags",
               ],
             },
+            thinkingConfig: { thinkingBudget: 0 },
             temperature: 0.9,
           },
         }),
-        22_000,
+        14_000,
         `Gemini (${model})`
       );
       if (!response.text) throw new Error("Resposta vazia do Gemini.");
@@ -1577,6 +1578,10 @@ export async function publishToMetaChannels(params: {
   publishToStories?: boolean;
   publishTargets?: PublishTargets;
   logs: string[];
+  onPartialPublish?: (ids: {
+    instagramPostId?: string | null;
+    facebookPostId?: string | null;
+  }) => Promise<void> | void;
 }): Promise<{ instagramPostId: string | null; facebookPostId: string | null }> {
   const token = params.metaAccessToken?.trim();
   const t = params.publishTargets;
@@ -1700,6 +1705,9 @@ export async function publishToMetaChannels(params: {
             params.logs,
             `Meta IG: Publicado com sucesso (ID ${instagramPostId}).`
           );
+          await Promise.resolve(
+            params.onPartialPublish?.({ instagramPostId })
+          ).catch(() => {});
         } else {
           appendLog(
             params.logs,
@@ -1769,6 +1777,9 @@ export async function publishToMetaChannels(params: {
             params.logs,
             `Meta IG Carrossel: Publicado com sucesso (ID ${instagramPostId}).`
           );
+          await Promise.resolve(
+            params.onPartialPublish?.({ instagramPostId })
+          ).catch(() => {});
         }
       } catch (err) {
         feedErrors.ig = err instanceof Error ? err : new Error(String(err));
@@ -1939,6 +1950,9 @@ export async function publishToMetaChannels(params: {
                 params.logs,
                 `Meta FB: Foto única publicada na Página "${pageName}" (ID ${facebookPostId}).`
               );
+              await Promise.resolve(
+                params.onPartialPublish?.({ facebookPostId })
+              ).catch(() => {});
             } else {
               appendLog(
                 params.logs,
@@ -1992,6 +2006,9 @@ export async function publishToMetaChannels(params: {
                   params.logs,
                   `Meta FB Multi-Fotos: Post com ${attachedMedia.length} imagens publicado na Página "${pageName}" (ID ${facebookPostId}).`
                 );
+                await Promise.resolve(
+                  params.onPartialPublish?.({ facebookPostId })
+                ).catch(() => {});
               } else {
                 appendLog(
                   params.logs,
@@ -2027,6 +2044,9 @@ export async function publishToMetaChannels(params: {
                   params.logs,
                   `Meta FB: Capa publicada via fallback (ID ${facebookPostId}).`
                 );
+                await Promise.resolve(
+                  params.onPartialPublish?.({ facebookPostId })
+                ).catch(() => {});
               }
             }
           } catch (err) {

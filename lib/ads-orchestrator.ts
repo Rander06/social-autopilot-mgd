@@ -231,9 +231,9 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
       const geminiModels = Array.from(
         new Set([
           ...(explicitGemini ? [explicitGemini] : []),
-          "gemini-3.8-flash",
           "gemini-3.5-flash",
           "gemini-3.5-flash-lite",
+          "gemini-3.8-flash",
         ])
       );
       for (const model of geminiModels) {
@@ -245,6 +245,7 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
               config: {
                 responseMimeType: "application/json",
                 responseSchema: params.geminiSchema as never,
+                thinkingConfig: { thinkingBudget: 0 },
                 temperature: 0.2,
               },
             }),
