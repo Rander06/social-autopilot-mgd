@@ -920,7 +920,7 @@ export function CampaignsReportCharts({
             <button
               type="button"
               onClick={handleExportCsv}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-center text-[11px] font-bold text-slate-700 hover:bg-slate-50 sm:py-1.5"
+              className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-center text-[11px] font-extrabold text-indigo-800 hover:bg-indigo-100 sm:py-1.5"
             >
               Exportar CSV
             </button>
