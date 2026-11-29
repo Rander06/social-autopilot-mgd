@@ -1231,6 +1231,53 @@ export async function appendAuditLog(params: {
   if (mem.audits.length > 200) mem.audits.length = 200;
 }
 
+export async function countCompanyAuditActionsSince(
+  companyId: string,
+  action: string,
+  sinceIso: string
+): Promise<number> {
+  if (isSupabaseConfigured()) {
+    try {
+      const rows = (await sbRequest(
+        `audit_logs?company_id=eq.${encodeURIComponent(
+          companyId
+        )}&action=eq.${encodeURIComponent(action)}&created_at=gte.${encodeURIComponent(
+          sinceIso
+        )}&select=id`
+      )) as Array<{ id: string }>;
+      return Array.isArray(rows) ? rows.length : 0;
+    } catch {
+      // Fallback para memória se falhar
+    }
+  }
+
+  const mem = getMemDb();
+  return mem.audits.filter(
+    (a) =>
+      a.company_id === companyId &&
+      a.action === action &&
+      a.created_at >= sinceIso
+  ).length;
+}
+
+/**
+ * Retorna exclusivamente as chaves de IA cadastradas pela própria empresa (sem fallback para variáveis de ambiente).
+ */
+export async function getCompanyClientAiKeys(companyId: string): Promise<{
+  preferred_text_ai: "GEMINI" | "OPENAI" | "CLAUDE";
+  gemini_api_key: string | null;
+  openai_api_key: string | null;
+  anthropic_api_key: string | null;
+}> {
+  const integ = await getCompanyIntegrations(companyId);
+  return {
+    preferred_text_ai: integ.preferred_text_ai,
+    gemini_api_key: decryptSecret(integ.gemini_key_enc),
+    openai_api_key: decryptSecret(integ.openai_key_enc),
+    anthropic_api_key: decryptSecret(integ.anthropic_key_enc),
+  };
+}
+
 export async function authenticateLogin(params: {
   email?: string;
   password?: string;

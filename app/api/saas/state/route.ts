@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenAI } from "@google/genai";
-import { sanitizeAIServicePreferencesInput } from "@/lib/ai-catalog";
+import {
+  getDefaultAIServicePreferences,
+  sanitizeAIServicePreferencesInput,
+} from "@/lib/ai-catalog";
+import { validateProviderApiKey } from "@/lib/ai-key-validator";
 import {
   buildVertical916FromFeedUrl,
   inspectMetaTokenValidity,
@@ -406,8 +409,114 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ brand, logoUrl, variant });
     }
 
+    if (action === "validate_and_save_ai_key") {
+      const providerRaw = String(body.provider || "").toUpperCase();
+      const provider =
+        providerRaw === "OPENAI" || providerRaw === "CLAUDE"
+          ? providerRaw
+          : providerRaw === "GEMINI"
+            ? "GEMINI"
+            : null;
+      const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+      if (!provider || !apiKey) {
+        return NextResponse.json(
+          { error: "Selecione o provedor (Gemini, OpenAI ou Claude) e informe a chave API." },
+          { status: 400 }
+        );
+      }
+
+      const validation = await validateProviderApiKey(provider, apiKey);
+      if (!validation.valid) {
+        return NextResponse.json(
+          { error: validation.message },
+          { status: 400 }
+        );
+      }
+
+      const defaultPrefs = getDefaultAIServicePreferences();
+      const textModel =
+        provider === "GEMINI"
+          ? "gemini-3.5-flash"
+          : provider === "OPENAI"
+            ? "gpt-4.1-mini"
+            : "claude-haiku-4-5-20251001";
+
+      const integrations = await saveCompanyIntegrations(
+        targetCompanyId,
+        {
+          preferred_text_ai: provider,
+          ...(provider === "GEMINI"
+            ? { gemini_api_key: apiKey }
+            : provider === "OPENAI"
+              ? { openai_api_key: apiKey }
+              : { anthropic_api_key: apiKey }),
+          ai_service_preferences: {
+            ...defaultPrefs,
+            post_copy: { provider, model: textModel },
+            ads_parser: { provider, model: textModel },
+            ads_advisor: { provider, model: textModel },
+            ads_diagnosis: { provider, model: textModel },
+            assistant_chat: { provider, model: textModel },
+          },
+        },
+        session.userId
+      );
+
+      await appendAuditLog({
+        company_id: targetCompanyId,
+        user_id: session.userId,
+        action: "AI_KEY_ACTIVATED",
+        details_json: { provider },
+      });
+
+      return NextResponse.json({
+        ok: true,
+        provider,
+        message: validation.message,
+        integrations,
+      });
+    }
+
     if (action === "save_integrations") {
       const integInput = (body.integrations || {}) as Record<string, unknown>;
+      const aiKeysToValidate: Array<{
+        provider: "GEMINI" | "OPENAI" | "CLAUDE";
+        key: string;
+      }> = [];
+      if (
+        typeof integInput.gemini_api_key === "string" &&
+        integInput.gemini_api_key.trim()
+      ) {
+        aiKeysToValidate.push({
+          provider: "GEMINI",
+          key: integInput.gemini_api_key.trim(),
+        });
+      }
+      if (
+        typeof integInput.openai_api_key === "string" &&
+        integInput.openai_api_key.trim()
+      ) {
+        aiKeysToValidate.push({
+          provider: "OPENAI",
+          key: integInput.openai_api_key.trim(),
+        });
+      }
+      if (
+        typeof integInput.anthropic_api_key === "string" &&
+        integInput.anthropic_api_key.trim()
+      ) {
+        aiKeysToValidate.push({
+          provider: "CLAUDE",
+          key: integInput.anthropic_api_key.trim(),
+        });
+      }
+      for (const item of aiKeysToValidate) {
+        const check = await validateProviderApiKey(item.provider, item.key);
+        if (!check.valid) {
+          return NextResponse.json({ error: check.message }, { status: 400 });
+        }
+      }
+
       let metaExpiresAt: string | null | undefined = undefined;
       if (
         typeof integInput.meta_access_token === "string" &&
@@ -518,19 +627,8 @@ export async function POST(request: NextRequest) {
       }
 
       if (secrets.gemini_api_key) {
-        try {
-          const ai = new GoogleGenAI({ apiKey: secrets.gemini_api_key });
-          await ai.models.generateContent({
-            model: "gemini-3.5-flash-lite",
-            contents: "OK",
-          });
-          report.gemini = { valid: true, message: "Chave Gemini ativa." };
-        } catch (err) {
-          report.gemini = {
-            valid: false,
-            message: err instanceof Error ? err.message : "Erro na chave Gemini",
-          };
-        }
+        const res = await validateProviderApiKey("GEMINI", secrets.gemini_api_key);
+        report.gemini = { valid: res.valid, message: res.message };
       } else {
         report.gemini = {
           valid: false,
@@ -540,23 +638,8 @@ export async function POST(request: NextRequest) {
       }
 
       if (secrets.openai_api_key) {
-        try {
-          const res = await fetch("https://api.openai.com/v1/models", {
-            headers: { Authorization: `Bearer ${secrets.openai_api_key}` },
-          });
-          report.openai = {
-            valid: res.ok,
-            message: res.ok
-              ? "Chave OpenAI ativa."
-              : `Chave OpenAI inválida ou sem permissão (HTTP ${res.status}).`,
-          };
-        } catch (err) {
-          report.openai = {
-            valid: false,
-            message:
-              err instanceof Error ? err.message : "Erro ao validar OpenAI.",
-          };
-        }
+        const res = await validateProviderApiKey("OPENAI", secrets.openai_api_key);
+        report.openai = { valid: res.valid, message: res.message };
       } else {
         report.openai = {
           valid: false,
@@ -566,28 +649,11 @@ export async function POST(request: NextRequest) {
       }
 
       if (secrets.anthropic_api_key) {
-        try {
-          const res = await fetch("https://api.anthropic.com/v1/models", {
-            headers: {
-              "x-api-key": secrets.anthropic_api_key,
-              "anthropic-version": "2023-06-01",
-            },
-          });
-          report.claude = {
-            valid: res.ok,
-            message: res.ok
-              ? "Chave Anthropic Claude ativa."
-              : `Chave Anthropic inválida ou sem permissão (HTTP ${res.status}).`,
-          };
-        } catch (err) {
-          report.claude = {
-            valid: false,
-            message:
-              err instanceof Error
-                ? err.message
-                : "Erro ao validar Anthropic Claude.",
-          };
-        }
+        const res = await validateProviderApiKey(
+          "CLAUDE",
+          secrets.anthropic_api_key
+        );
+        report.claude = { valid: res.valid, message: res.message };
       } else {
         report.claude = {
           valid: false,

@@ -6,7 +6,8 @@ export type AIServiceKey =
   | "creative_image"
   | "ads_parser"
   | "ads_advisor"
-  | "ads_diagnosis";
+  | "ads_diagnosis"
+  | "assistant_chat";
 
 export type AIServiceProvider =
   | "GEMINI"
@@ -315,6 +316,13 @@ export const AI_SERVICE_DEFINITIONS: AIServiceCatalogDefinition[] = [
     category: "text",
     defaultPreference: { provider: "GEMINI", model: "gemini-3.5-flash" },
   },
+  {
+    key: "assistant_chat",
+    title: "7. Ajuda IA (Assistente do Painel)",
+    subtitle: "Guia passo a passo de integrações (Meta, R2, TikTok) e criação de Assuntos após o onboarding.",
+    category: "text",
+    defaultPreference: { provider: "GEMINI", model: "gemini-3.5-flash" },
+  },
 ];
 
 export function getServiceDefinition(
@@ -397,6 +405,7 @@ export function getDefaultAIServicePreferences(): Record<
     ads_parser: { ...getServiceDefinition("ads_parser").defaultPreference },
     ads_advisor: { ...getServiceDefinition("ads_advisor").defaultPreference },
     ads_diagnosis: { ...getServiceDefinition("ads_diagnosis").defaultPreference },
+    assistant_chat: { ...getServiceDefinition("assistant_chat").defaultPreference },
   };
 }
 
@@ -449,6 +458,7 @@ export function resolveCompanyAIServicePreferences(source?: {
     ads_parser: normalizeEntry("ads_parser", defaults.ads_parser),
     ads_advisor: normalizeEntry("ads_advisor", defaults.ads_advisor),
     ads_diagnosis: normalizeEntry("ads_diagnosis", defaults.ads_diagnosis),
+    assistant_chat: normalizeEntry("assistant_chat", defaults.assistant_chat),
   };
 }
 

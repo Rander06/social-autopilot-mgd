@@ -1,0 +1,508 @@
+import { GoogleGenAI } from "@google/genai";
+import { NextRequest, NextResponse } from "next/server";
+import { toLegacyTextProvider } from "@/lib/ai-catalog";
+import {
+  AssistantMode,
+  AssistantNavigationTarget,
+  AssistantTopicDraft,
+  buildAssistantSystemPrompt,
+  ONBOARDING_DAILY_LIMIT,
+} from "@/lib/assistant-knowledge";
+import { getSessionFromRequest } from "@/lib/crypto";
+import {
+  appendAuditLog,
+  countCompanyAuditActionsSince,
+  getCompanyClientAiKeys,
+  getCompanyWorkspace,
+  listAdAccountsByCompany,
+} from "@/lib/store";
+import { AIProvider } from "@/lib/types";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const VALID_TABS = new Set<AssistantNavigationTarget>([
+  "dashboard",
+  "topics",
+  "studio",
+  "brand",
+  "integrations",
+  "history",
+  "campaigns",
+  "support",
+]);
+
+function stripMarkdownJsonFences(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/```\s*$/i, "")
+    .trim();
+}
+
+function parseAssistantOutput(rawText: string): {
+  reply: string;
+  suggestedTab: AssistantNavigationTarget | null;
+  topicDraft: AssistantTopicDraft | null;
+} {
+  const cleaned = stripMarkdownJsonFences(rawText);
+  try {
+    const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+    const reply =
+      typeof parsed.reply === "string" && parsed.reply.trim()
+        ? parsed.reply.trim()
+        : rawText.trim();
+    const rawTab =
+      typeof parsed.suggestedTab === "string"
+        ? (parsed.suggestedTab.trim() as AssistantNavigationTarget)
+        : null;
+    const suggestedTab = rawTab && VALID_TABS.has(rawTab) ? rawTab : null;
+
+    let topicDraft: AssistantTopicDraft | null = null;
+    if (parsed.topicDraft && typeof parsed.topicDraft === "object") {
+      const td = parsed.topicDraft as Record<string, unknown>;
+      const title = typeof td.title === "string" ? td.title.trim() : "";
+      const promptInstructions =
+        typeof td.prompt_instructions === "string"
+          ? td.prompt_instructions.trim()
+          : "";
+      const categoryName =
+        typeof td.category_name === "string" && td.category_name.trim()
+          ? td.category_name.trim()
+          : "Geral";
+      const offerPrice =
+        typeof td.offer_price === "string" && td.offer_price.trim()
+          ? td.offer_price.trim()
+          : null;
+
+      if (title && promptInstructions) {
+        topicDraft = {
+          category_name: categoryName,
+          title,
+          prompt_instructions: promptInstructions,
+          offer_price: offerPrice,
+        };
+      }
+    }
+
+    return { reply, suggestedTab, topicDraft };
+  } catch {
+    return {
+      reply: rawText.trim() || "Não consegui formatar a resposta agora. Tente novamente.",
+      suggestedTab: null,
+      topicDraft: null,
+    };
+  }
+}
+
+interface ConversationTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+function buildNormalizedConversationTurns(
+  history: unknown,
+  currentMessage: string
+): ConversationTurn[] {
+  const rawTurns: ConversationTurn[] = [];
+  if (Array.isArray(history)) {
+    for (const item of history.slice(-12)) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as { role?: unknown; content?: unknown };
+      const role =
+        obj.role === "user" || obj.role === "assistant" ? obj.role : null;
+      const content =
+        typeof obj.content === "string" ? obj.content.trim().slice(0, 1600) : "";
+      if (!role || !content) continue;
+      rawTurns.push({ role, content });
+    }
+  }
+  rawTurns.push({ role: "user", content: currentMessage });
+
+  // Remove saudação inicial solta do assistente para iniciar sempre com turno "user"
+  while (rawTurns.length > 1 && rawTurns[0].role === "assistant") {
+    rawTurns.shift();
+  }
+
+  // Garante alternância limpa (user -> assistant -> user...) exigida por Gemini e Anthropic
+  const normalized: ConversationTurn[] = [];
+  for (const turn of rawTurns) {
+    const prev = normalized[normalized.length - 1];
+    if (prev && prev.role === turn.role) {
+      prev.content = `${prev.content}\n\n${turn.content}`;
+    } else {
+      normalized.push({ ...turn });
+    }
+  }
+  return normalized;
+}
+
+async function runGeminiAssistant(params: {
+  apiKey: string;
+  preferredModel?: string | null;
+  systemPrompt: string;
+  turns: ConversationTurn[];
+}): Promise<{ text: string; modelUsed: string }> {
+  const ai = new GoogleGenAI({ apiKey: params.apiKey });
+  const explicit = params.preferredModel?.trim();
+  const models = Array.from(
+    new Set([
+      ...(explicit && explicit.startsWith("gemini-") ? [explicit] : []),
+      "gemini-3.5-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-3.8-flash",
+    ])
+  );
+  const geminiContents = params.turns.map((t) => ({
+    role: t.role === "assistant" ? ("model" as const) : ("user" as const),
+    parts: [{ text: t.content }],
+  }));
+  let lastErr: Error | null = null;
+
+  for (const model of models) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: geminiContents,
+        config: {
+          systemInstruction: params.systemPrompt,
+          responseMimeType: "application/json",
+          temperature: 0.45,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      });
+      const text = response.text?.trim();
+      if (text) {
+        return { text, modelUsed: model };
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+      if (/API_KEY_INVALID|API key not valid|401|403/i.test(lastErr.message)) {
+        throw lastErr;
+      }
+    }
+  }
+
+  throw lastErr || new Error("Falha ao consultar Gemini.");
+}
+
+async function runOpenAIAssistant(params: {
+  apiKey: string;
+  preferredModel?: string | null;
+  systemPrompt: string;
+  turns: ConversationTurn[];
+}): Promise<{ text: string; modelUsed: string }> {
+  const explicit = params.preferredModel?.trim();
+  const model = explicit && explicit.startsWith("gpt-") ? explicit : "gpt-4.1-mini";
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${params.apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.45,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: params.systemPrompt },
+        ...params.turns.map((t) => ({ role: t.role, content: t.content })),
+      ],
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    error?: { message?: string };
+  };
+  if (!res.ok) {
+    throw new Error(data.error?.message || `OpenAI HTTP ${res.status}`);
+  }
+  const text = data.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error("Resposta vazia da OpenAI.");
+  return { text, modelUsed: model };
+}
+
+async function runClaudeAssistant(params: {
+  apiKey: string;
+  preferredModel?: string | null;
+  systemPrompt: string;
+  turns: ConversationTurn[];
+}): Promise<{ text: string; modelUsed: string }> {
+  const explicit = params.preferredModel?.trim();
+  const model =
+    explicit && explicit.startsWith("claude-")
+      ? explicit
+      : "claude-haiku-4-5-20251001";
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "x-api-key": params.apiKey,
+      "anthropic-version": "2023-06-01",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 1200,
+      temperature: 0.45,
+      system: params.systemPrompt,
+      messages: params.turns.map((t) => ({ role: t.role, content: t.content })),
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+
+  const data = (await res.json()) as {
+    content?: Array<{ type?: string; text?: string }>;
+    error?: { message?: string };
+  };
+  if (!res.ok) {
+    throw new Error(data.error?.message || `Anthropic HTTP ${res.status}`);
+  }
+  const text = data.content?.find((b) => b.type === "text")?.text?.trim();
+  if (!text) throw new Error("Resposta vazia da Anthropic Claude.");
+  return { text, modelUsed: model };
+}
+
+export async function POST(request: NextRequest) {
+  const session = getSessionFromRequest(request);
+  if (!session) {
+    return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+  }
+
+  let body: {
+    companyId?: string;
+    message?: string;
+    history?: Array<{ role?: string; content?: string }>;
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return NextResponse.json({ error: "JSON inválido." }, { status: 400 });
+  }
+
+  const targetCompanyId =
+    session.role === "SUPER_ADMIN" && body.companyId?.trim()
+      ? body.companyId.trim()
+      : session.companyId;
+
+  if (!targetCompanyId) {
+    return NextResponse.json(
+      { error: "Empresa ativa não identificada." },
+      { status: 400 }
+    );
+  }
+
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  if (!message) {
+    return NextResponse.json(
+      { error: "Digite sua dúvida ou o que deseja configurar." },
+      { status: 400 }
+    );
+  }
+  if (message.length > 1500) {
+    return NextResponse.json(
+      { error: "Mensagem muito longa. Resuma sua pergunta em até 1.500 caracteres." },
+      { status: 400 }
+    );
+  }
+
+  const [workspace, clientKeys, adAccounts] = await Promise.all([
+    getCompanyWorkspace(targetCompanyId),
+    getCompanyClientAiKeys(targetCompanyId),
+    listAdAccountsByCompany(targetCompanyId),
+  ]);
+
+  if (!workspace) {
+    return NextResponse.json(
+      { error: "Empresa não encontrada." },
+      { status: 404 }
+    );
+  }
+
+  const hasClientGeminiKey = Boolean(clientKeys.gemini_api_key);
+  const hasClientOpenAiKey = Boolean(clientKeys.openai_api_key);
+  const hasClientClaudeKey = Boolean(clientKeys.anthropic_api_key);
+  const hasAnyClientKey =
+    hasClientGeminiKey || hasClientOpenAiKey || hasClientClaudeKey;
+
+  const mode: AssistantMode = hasAnyClientKey
+    ? "CLIENT_OWN_KEY"
+    : "ONBOARDING_PILOTFLOW";
+
+  const snapshot = {
+    companyName: workspace.company.name,
+    userRole: session.role,
+    hasClientGeminiKey,
+    hasClientOpenAiKey,
+    hasClientClaudeKey,
+    hasMetaToken: Boolean(workspace.integrations.has_meta_token),
+    hasIgUserId: Boolean(workspace.integrations.ig_user_id?.trim()),
+    hasFbPageId: Boolean(workspace.integrations.fb_page_id?.trim()),
+    hasR2Config: Boolean(
+      (workspace.integrations.r2_account_id?.trim() &&
+        workspace.integrations.has_r2_access_key &&
+        workspace.integrations.has_r2_secret_key &&
+        workspace.integrations.r2_bucket_name?.trim() &&
+        workspace.integrations.r2_public_url?.trim()) ||
+        workspace.integrations.using_global_r2_fallback
+    ),
+    hasTikTokConnected: Boolean(workspace.integrations.has_tiktok_token),
+    topicsCount: workspace.topics.length,
+    categories: (workspace.topic_categories || []).map((c) => c.name),
+    adAccountsCount: adAccounts.length,
+  };
+
+  const systemPrompt = buildAssistantSystemPrompt({ mode, snapshot });
+  const turns = buildNormalizedConversationTurns(body.history, message);
+
+  // MODO ONBOARDING (usa chave da plataforma com trava de 30 mensagens/dia por empresa)
+  if (mode === "ONBOARDING_PILOTFLOW") {
+    const platformGeminiKey =
+      process.env.PILOTFLOW_ONBOARDING_GEMINI_KEY?.trim() ||
+      process.env.GEMINI_API_KEY?.trim() ||
+      "";
+    if (!platformGeminiKey) {
+      return NextResponse.json(
+        {
+          error:
+            "Chave de onboarding do servidor não configurada. Cadastre sua própria chave Gemini/OpenAI/Claude ao lado para ativar o sistema.",
+        },
+        { status: 503 }
+      );
+    }
+
+    const todayStart = new Date();
+    todayStart.setUTCHours(0, 0, 0, 0);
+    const usedToday = await countCompanyAuditActionsSince(
+      targetCompanyId,
+      "ASSISTANT_ONBOARDING_MSG",
+      todayStart.toISOString()
+    );
+    if (usedToday >= ONBOARDING_DAILY_LIMIT) {
+      return NextResponse.json(
+        {
+          error: `Limite diário do Modo Onboarding (${ONBOARDING_DAILY_LIMIT} perguntas/dia) atingido para esta empresa. Cole sua própria chave gratuita do Google Gemini no painel ao lado para liberar sua Ajuda IA ilimitada.`,
+          mode,
+          remainingOnboardingToday: 0,
+        },
+        { status: 429 }
+      );
+    }
+
+    try {
+      const result = await runGeminiAssistant({
+        apiKey: platformGeminiKey,
+        systemPrompt,
+        turns,
+      });
+
+      await appendAuditLog({
+        company_id: targetCompanyId,
+        user_id: session.userId,
+        action: "ASSISTANT_ONBOARDING_MSG",
+        details_json: { model: result.modelUsed },
+      });
+
+      const parsed = parseAssistantOutput(result.text);
+      return NextResponse.json({
+        mode,
+        providerLabel: `Modo Onboarding PilotFlow (${result.modelUsed})`,
+        remainingOnboardingToday: Math.max(
+          0,
+          ONBOARDING_DAILY_LIMIT - (usedToday + 1)
+        ),
+        ...parsed,
+      });
+    } catch (err) {
+      return NextResponse.json(
+        {
+          error:
+            err instanceof Error
+              ? err.message
+              : "Não foi possível responder no Modo Onboarding agora.",
+        },
+        { status: 502 }
+      );
+    }
+  }
+
+  // MODO CLIENTE (100% na chave da própria empresa, respeitando o Serviço 7 configurado em Integrações)
+  const servicePref = workspace.integrations.ai_service_preferences?.assistant_chat;
+  const candidates: Array<{
+    provider: AIProvider;
+    apiKey: string;
+    model?: string | null;
+  }> = [];
+  const pushIfPresent = (provider: AIProvider, model?: string | null) => {
+    const key =
+      provider === "GEMINI"
+        ? clientKeys.gemini_api_key
+        : provider === "OPENAI"
+          ? clientKeys.openai_api_key
+          : clientKeys.anthropic_api_key;
+    if (key && !candidates.some((c) => c.provider === provider)) {
+      candidates.push({ provider, apiKey: key, model: model || null });
+    }
+  };
+
+  if (servicePref?.provider) {
+    pushIfPresent(
+      toLegacyTextProvider(servicePref.provider),
+      servicePref.model
+    );
+  }
+  pushIfPresent(clientKeys.preferred_text_ai);
+  pushIfPresent("GEMINI");
+  pushIfPresent("OPENAI");
+  pushIfPresent("CLAUDE");
+
+  let lastClientError = "Nenhuma chave própria ativa funcionou.";
+  for (const candidate of candidates) {
+    try {
+      const res =
+        candidate.provider === "GEMINI"
+          ? await runGeminiAssistant({
+              apiKey: candidate.apiKey,
+              preferredModel: candidate.model,
+              systemPrompt,
+              turns,
+            })
+          : candidate.provider === "OPENAI"
+            ? await runOpenAIAssistant({
+                apiKey: candidate.apiKey,
+                preferredModel: candidate.model,
+                systemPrompt,
+                turns,
+              })
+            : await runClaudeAssistant({
+                apiKey: candidate.apiKey,
+                preferredModel: candidate.model,
+                systemPrompt,
+                turns,
+              });
+
+      const parsed = parseAssistantOutput(res.text);
+      return NextResponse.json({
+        mode,
+        providerLabel: `Sua Chave · ${candidate.provider} (${res.modelUsed})`,
+        remainingOnboardingToday: null,
+        ...parsed,
+      });
+    } catch (err) {
+      lastClientError =
+        err instanceof Error ? err.message : "Erro na chave de IA da empresa.";
+    }
+  }
+
+  return NextResponse.json(
+    {
+      error: `A chave de IA desta empresa retornou erro (${lastClientError}). Confira créditos ou atualize sua chave em Configurações -> Integrações.`,
+      mode,
+      keyFailed: true,
+    },
+    { status: 400 }
+  );
+}

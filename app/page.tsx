@@ -37,8 +37,22 @@ import {
   PostOrganicMetricsBar,
 } from "./components/CampaignsModule";
 import { AIServiceSelectorCard } from "./components/AIServiceSelectorCard";
+import {
+  AjudaIAClient,
+  clearStoredAssistantMessages,
+  createInitialAssistantMessages,
+  loadStoredAssistantMessages,
+  loadStoredAssistantOpen,
+  saveStoredAssistantMessages,
+  saveStoredAssistantOpen,
+} from "./components/AjudaIAClient";
 import { ImageLightboxModal } from "./components/ImageLightboxModal";
 import { SearchableSelect } from "./components/SearchableSelect";
+import {
+  AssistantChatMessage,
+  AssistantNavigationTarget,
+  AssistantTopicDraft,
+} from "@/lib/assistant-knowledge";
 import {
   AI_SERVICE_DEFINITIONS,
   AIServiceKey,
@@ -1302,6 +1316,15 @@ export default function SaasAppPage() {
     images: string[];
     title: string;
   } | null>(null);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantMessages, setAssistantMessages] = useState<
+    AssistantChatMessage[]
+  >([]);
+  const assistantCompanyRef = useRef("");
+  const [holdingOnboardingGate, setHoldingOnboardingGate] = useState(false);
+  const [keyValidatedInOnboarding, setKeyValidatedInOnboarding] =
+    useState(false);
+  const [previewOnboardingGate, setPreviewOnboardingGate] = useState(false);
 
   useEffect(() => {
     if (!configMenuOpen) return;
@@ -1325,6 +1348,75 @@ export default function SaasAppPage() {
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [configMenuOpen]);
+
+  useEffect(() => {
+    if (!workspace) {
+      assistantCompanyRef.current = "";
+      return;
+    }
+    const hasKey = Boolean(
+      workspace.integrations.has_gemini_key ||
+        workspace.integrations.has_openai_key ||
+        workspace.integrations.has_anthropic_key
+    );
+    if (assistantCompanyRef.current !== workspace.company.id) {
+      assistantCompanyRef.current = workspace.company.id;
+      const scope = hasKey ? "system" : "onboarding";
+      const restored = loadStoredAssistantMessages(workspace.company.id, scope);
+      setAssistantMessages(
+        restored && restored.length > 0
+          ? restored
+          : createInitialAssistantMessages(workspace.company.name, hasKey)
+      );
+      setHoldingOnboardingGate(!hasKey);
+      setKeyValidatedInOnboarding(false);
+      setAssistantOpen(hasKey ? loadStoredAssistantOpen(workspace.company.id) : false);
+      return;
+    }
+    if (!hasKey) {
+      setHoldingOnboardingGate(true);
+      setKeyValidatedInOnboarding(false);
+    }
+  }, [
+    workspace?.company.id,
+    workspace?.company.name,
+    workspace?.integrations.has_gemini_key,
+    workspace?.integrations.has_openai_key,
+    workspace?.integrations.has_anthropic_key,
+  ]);
+
+  useEffect(() => {
+    if (!workspace || assistantCompanyRef.current !== workspace.company.id) {
+      return;
+    }
+    if (assistantMessages.length === 0) return;
+    const hasKey = Boolean(
+      workspace.integrations.has_gemini_key ||
+        workspace.integrations.has_openai_key ||
+        workspace.integrations.has_anthropic_key
+    );
+    const inOnboarding =
+      (user?.role !== "SUPER_ADMIN" && (!hasKey || holdingOnboardingGate)) ||
+      (user?.role === "SUPER_ADMIN" && previewOnboardingGate);
+    const scope = inOnboarding ? "onboarding" : "system";
+    saveStoredAssistantMessages(workspace.company.id, scope, assistantMessages);
+  }, [
+    assistantMessages,
+    workspace?.company.id,
+    workspace?.integrations.has_gemini_key,
+    workspace?.integrations.has_openai_key,
+    workspace?.integrations.has_anthropic_key,
+    holdingOnboardingGate,
+    previewOnboardingGate,
+    user?.role,
+  ]);
+
+  useEffect(() => {
+    if (!workspace || assistantCompanyRef.current !== workspace.company.id) {
+      return;
+    }
+    saveStoredAssistantOpen(workspace.company.id, assistantOpen);
+  }, [assistantOpen, workspace?.company.id]);
   const [adminTab, setAdminTab] = useState<AdminTab>("overview");
   const [globalNotice, setGlobalNotice] = useState<{
     type: "success" | "error";
@@ -2313,6 +2405,19 @@ export default function SaasAppPage() {
         type: "success",
         text: `Chave ${label} removida com sucesso!`,
       });
+
+      const stillHasClientAi = Boolean(
+        data.integrations?.has_gemini_key ||
+          data.integrations?.has_openai_key ||
+          data.integrations?.has_anthropic_key
+      );
+      if (!stillHasClientAi) {
+        setKeyValidatedInOnboarding(false);
+        setHoldingOnboardingGate(true);
+        setAssistantMessages(
+          createInitialAssistantMessages(workspace.company.name, false)
+        );
+      }
     } catch (err) {
       setGlobalNotice({
         type: "error",
@@ -3816,7 +3921,107 @@ export default function SaasAppPage() {
   const metaDaysLeft = daysUntil(workspace.integrations.meta_token_expires_at);
   const planDaysLeft = daysUntil(workspace.company.expires_at);
 
+  async function handleApplyAssistantTopicDraft(draft: AssistantTopicDraft) {
+    if (!workspace) return;
+    const rawCat = draft.category_name.trim() || "Geral";
+    const existingCat = (workspace.topic_categories || []).find(
+      (c) => normalizeCategoryBasic(c.name) === normalizeCategoryBasic(rawCat)
+    );
+    let resolvedCategoryName = existingCat?.name || rawCat;
+
+    if (!existingCat) {
+      try {
+        const res = await fetch("/api/saas/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "create_topic_category",
+            companyId: workspace.company.id,
+            name: rawCat,
+          }),
+        });
+        const data = (await res.json()) as {
+          category?: TopicCategory;
+          categories?: TopicCategory[];
+        };
+        if (res.ok && data.category?.name) {
+          resolvedCategoryName = data.category.name;
+          if (Array.isArray(data.categories)) {
+            setWorkspace((prev) =>
+              prev ? { ...prev, topic_categories: data.categories } : prev
+            );
+          }
+        }
+      } catch {
+        // Mantém o nome sugerido no campo caso a criação automática falhe
+      }
+    }
+
+    setEditingTopicId(null);
+    setTopicCategoryName(resolvedCategoryName);
+    setTopicTitle(draft.title);
+    setTopicPrompt(draft.prompt_instructions);
+    setTopicPrice(draft.offer_price || "");
+    setViewScope("client");
+    setClientTab("topics");
+    setGlobalNotice({
+      type: "success",
+      text: `Assunto "${draft.title}" preenchido na categoria "${resolvedCategoryName}"! Revise os horários e clique em Salvar Assunto.`,
+    });
+  }
+
   // ==================== INTERFACE LOGADA LUMINOSA ====================
+  const hasClientOwnAiKey = Boolean(
+    workspace.integrations.has_gemini_key ||
+      workspace.integrations.has_openai_key ||
+      workspace.integrations.has_anthropic_key
+  );
+  const shouldShowOnboardingGate =
+    (user.role !== "SUPER_ADMIN" &&
+      (!hasClientOwnAiKey || holdingOnboardingGate)) ||
+    (user.role === "SUPER_ADMIN" && previewOnboardingGate);
+
+  if (shouldShowOnboardingGate) {
+    return (
+      <AjudaIAClient
+        variant="onboarding_gate"
+        companyId={workspace.company.id}
+        companyName={workspace.company.name}
+        integrations={workspace.integrations}
+        messages={assistantMessages}
+        setMessages={setAssistantMessages}
+        keyValidatedThisSession={keyValidatedInOnboarding}
+        isPreviewMode={user.role === "SUPER_ADMIN" && previewOnboardingGate}
+        onExitPreview={() => setPreviewOnboardingGate(false)}
+        onLogout={handleLogout}
+        onKeyActivated={(nextInteg) => {
+          setWorkspace((prev) =>
+            prev ? { ...prev, integrations: nextInteg } : prev
+          );
+          syncWorkspaceForms({ ...workspace, integrations: nextInteg });
+          setKeyValidatedInOnboarding(true);
+        }}
+        onStartSystem={() => {
+          if (user.role === "SUPER_ADMIN" && previewOnboardingGate) {
+            setPreviewOnboardingGate(false);
+            return;
+          }
+          clearStoredAssistantMessages(workspace.company.id, "onboarding");
+          const welcomeMsgs = createInitialAssistantMessages(
+            workspace.company.name,
+            true
+          );
+          saveStoredAssistantMessages(workspace.company.id, "system", welcomeMsgs);
+          saveStoredAssistantOpen(workspace.company.id, true);
+          setAssistantMessages(welcomeMsgs);
+          setHoldingOnboardingGate(false);
+          setClientTab("dashboard");
+          setAssistantOpen(true);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen pb-24 sm:pb-16">
       {/* Barra Superior Glass */}
@@ -4037,6 +4242,13 @@ export default function SaasAppPage() {
                   )}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setPreviewOnboardingGate(true)}
+                className="rounded-xl border border-cyan-200 bg-cyan-50 px-3.5 py-2 text-xs font-bold text-cyan-800 hover:bg-cyan-100"
+              >
+                Prévia Tela Inicial (Ajuda IA)
+              </button>
             </div>
 
             {adminTab === "overview" && (
@@ -9277,6 +9489,24 @@ export default function SaasAppPage() {
             })}
           </div>
         </nav>
+      )}
+
+      {viewScope === "client" && !lightboxState && !boostModalPost && (
+        <AjudaIAClient
+          variant="panel"
+          companyId={workspace.company.id}
+          companyName={workspace.company.name}
+          integrations={workspace.integrations}
+          messages={assistantMessages}
+          setMessages={setAssistantMessages}
+          isOpen={assistantOpen}
+          onOpenChange={setAssistantOpen}
+          onNavigateTab={(tab: AssistantNavigationTarget) => {
+            setViewScope("client");
+            setClientTab(tab);
+          }}
+          onApplyTopicDraft={handleApplyAssistantTopicDraft}
+        />
       )}
 
       {lightboxState && (
