@@ -46,15 +46,6 @@ function formatShortDate(isoDate: string): string {
   return `${parts[2]}/${parts[1]}`;
 }
 
-function escapeHtml(raw: string): string {
-  return String(raw || "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 function escapeCsvCell(raw: string | number | null | undefined): string {
   const text = raw === null || raw === undefined ? "" : String(raw);
   if (/[;"\r\n]/.test(text)) {
@@ -146,6 +137,7 @@ export function CampaignsReportCharts({
     useState<CompareMetricKey>("spend");
   const [hoveredDayIndex, setHoveredDayIndex] = useState<number | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [generatingPdf, setGeneratingPdf] = useState(false);
 
   const {
     effectiveStartDate,
@@ -551,6 +543,22 @@ export function CampaignsReportCharts({
     effectiveCpaMaximo,
   ]);
 
+  function buildExportFilename(ext: "csv" | "pdf"): string {
+    const slug = companyName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gi, "-")
+      .replace(/(^-|-$)/g, "");
+    const cmpSlug = selectedCampaignObj
+      ? `-${selectedCampaignObj.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/gi, "-")
+          .replace(/(^-|-$)/g, "")
+          .slice(0, 32)}`
+      : "";
+    const todayIso = new Date().toISOString().slice(0, 10);
+    return `relatorio-campanhas-${slug || "empresa"}${cmpSlug}-${periodSlug}-${todayIso}.${ext}`;
+  }
+
   function handleExportCsv() {
     setExportNotice(null);
     const header = [
@@ -645,20 +653,8 @@ export function CampaignsReportCharts({
     });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    const slug = companyName
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/gi, "-")
-      .replace(/(^-|-$)/g, "");
-    const cmpSlug = selectedCampaignObj
-      ? `-${selectedCampaignObj.name
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/gi, "-")
-          .replace(/(^-|-$)/g, "")
-          .slice(0, 32)}`
-      : "";
-    const todayIso = new Date().toISOString().slice(0, 10);
     link.href = url;
-    link.download = `relatorio-campanhas-${slug || "empresa"}${cmpSlug}-${periodSlug}-${todayIso}.csv`;
+    link.download = buildExportFilename("csv");
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -666,520 +662,92 @@ export function CampaignsReportCharts({
     setExportNotice("Arquivo CSV baixado com sucesso.");
   }
 
-  function handlePrintReport() {
+  async function handleGeneratePdf() {
+    if (generatingPdf) return;
     setExportNotice(null);
-    const win = window.open("", "_blank", "width=1120,height=820");
-    if (!win) {
-      setExportNotice(
-        "Seu navegador bloqueou a janela de impressão. Libere pop-ups para este site ou use Exportar CSV."
+    setGeneratingPdf(true);
+
+    try {
+      const sortedCompare = [...report.rows]
+        .sort((a, b) => {
+          if (compareMetric === "cpa") {
+            return (
+              (a.cpa ?? Number.POSITIVE_INFINITY) -
+              (b.cpa ?? Number.POSITIVE_INFINITY)
+            );
+          }
+          return b[compareMetric] - a[compareMetric];
+        })
+        .slice(0, 8);
+
+      const maxComp = Math.max(
+        1,
+        compareMetric === "cpa" ? effectiveCpaMaximo : 0,
+        ...sortedCompare.map((r) =>
+          compareMetric === "cpa" ? r.cpa || 0 : r[compareMetric]
+        )
       );
-      return;
+
+      const compareMetricTitle =
+        compareMetric === "spend"
+          ? "Gasto"
+          : compareMetric === "clicks"
+            ? "Cliques"
+            : compareMetric === "conversions"
+              ? "Conversões"
+              : "CPA";
+
+      const compareRows = sortedCompare.map((row) => {
+        const val = compareMetric === "cpa" ? row.cpa ?? 0 : row[compareMetric];
+        const fillRatio =
+          compareMetric === "cpa" && row.cpa === null
+            ? 0
+            : Math.max(0.04, Math.min(1, val / maxComp));
+        const valueFormatted =
+          compareMetric === "spend"
+            ? formatMoney(row.spend, row.campaign.currency || effectiveCurrency)
+            : compareMetric === "cpa"
+              ? formatMoney(row.cpa, row.campaign.currency || effectiveCurrency)
+              : formatInt(row[compareMetric]);
+        return {
+          channel: row.campaign.channel,
+          name: row.campaign.name,
+          verdict: row.campaign.last_verdict || null,
+          valueFormatted,
+          fillRatio,
+        };
+      });
+
+      const { generateAndDownloadCampaignReportPdf } = await import(
+        "@/lib/ads-report-pdf"
+      );
+
+      const outcome = await generateAndDownloadCampaignReportPdf({
+        fileName: buildExportFilename("pdf"),
+        companyName,
+        accountLabel: effectiveAccountLabel || "Todas as Contas",
+        selectedCampaignName: selectedCampaignObj?.name || null,
+        periodLabel,
+        currency: effectiveCurrency,
+        cpaMaximo: effectiveCpaMaximo,
+        roasMinimo: effectiveRoasMinimo,
+        compareMetricTitle,
+        report,
+        compareRows,
+        metricsDiagnosis,
+        advisor,
+      });
+
+      setExportNotice(outcome.message);
+    } catch (err) {
+      setExportNotice(
+        `Falha ao gerar o arquivo PDF: ${
+          err instanceof Error ? err.message : "erro inesperado"
+        }`
+      );
+    } finally {
+      setGeneratingPdf(false);
     }
-
-    const nowFormatted = new Date().toLocaleString("pt-BR");
-    const safeCompany = escapeHtml(companyName);
-    const safeAccount = escapeHtml(effectiveAccountLabel || "Todas as Contas");
-    const safeCampaignScope = selectedCampaignObj
-      ? ` • Campanha: <strong>${escapeHtml(selectedCampaignObj.name)}</strong>`
-      : "";
-    const safeWindow = escapeHtml(periodLabel);
-
-    const verdictPillStyle = (v: AdDecisionVerdict | null) => {
-      if (v === "ESCALAR") return "background:#d1fae5;color:#065f46;border:1px solid #a7f3d0;";
-      if (v === "PAUSAR") return "background:#ffe4e6;color:#9f1239;border:1px solid #fecdd3;";
-      if (v === "MANTER") return "background:#e2e8f0;color:#1e293b;border:1px solid #cbd5e1;";
-      return "background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0;";
-    };
-
-    const rowsHtml =
-      report.hierarchyRows.length === 0
-        ? `<tr><td colspan="10" style="text-align:center;color:#64748b;padding:18px;">Nenhuma campanha encontrada para este filtro.</td></tr>`
-        : report.hierarchyRows
-            .map((h) => {
-              const rowBg =
-                h.level === "CAMPAIGN"
-                  ? "background:#f1f5f9;"
-                  : h.level === "ADSET"
-                    ? "background:#eef2ff;"
-                    : "background:#ffffff;";
-              const indentPx =
-                h.level === "CAMPAIGN" ? 6 : h.level === "ADSET" ? 22 : 40;
-              const levelBadge =
-                h.level === "CAMPAIGN"
-                  ? `<span style="display:inline-block;background:#4f46e5;color:#fff;font-size:9px;font-weight:800;padding:2px 6px;border-radius:4px;margin-right:6px;">CAMPANHA</span>`
-                  : h.level === "ADSET"
-                    ? `<span style="display:inline-block;background:#7c3aed;color:#fff;font-size:9px;font-weight:800;padding:2px 6px;border-radius:4px;margin-right:6px;">↳ CONJUNTO</span>`
-                    : `<span style="display:inline-block;background:#e2e8f0;color:#334155;font-size:9px;font-weight:800;padding:2px 6px;border-radius:4px;margin-right:6px;">• ANÚNCIO</span>`;
-              const subMeta =
-                h.level === "ADSET"
-                  ? `${escapeHtml(h.status)} • ${h.adCount ?? 0} anúncio(s)`
-                  : `${escapeHtml(h.channel)} • ${escapeHtml(h.status)}`;
-              const reasonLine = h.verdictReason
-                ? `<div style="font-size:10px;color:#475569;margin-top:2px;">${escapeHtml(h.verdictReason)}</div>`
-                : "";
-              return `
-          <tr style="${rowBg}">
-            <td style="padding-left:${indentPx}px;">
-              <div>${levelBadge}<strong>${escapeHtml(h.name)}</strong></div>
-              <div style="color:#64748b;font-size:10px;margin-top:2px;">${subMeta}</div>
-            </td>
-            <td>${escapeHtml(formatMoney(h.spend, h.currency || effectiveCurrency))}</td>
-            <td>${escapeHtml(formatInt(h.impressions))}</td>
-            <td>${escapeHtml(formatInt(h.clicks))}</td>
-            <td>${escapeHtml(formatPct(h.ctr))}</td>
-            <td>${escapeHtml(formatMoney(h.cpc, h.currency || effectiveCurrency))}</td>
-            <td>${escapeHtml(formatMoney(h.cpm, h.currency || effectiveCurrency))}</td>
-            <td>${escapeHtml(formatInt(h.conversions))}</td>
-            <td>${escapeHtml(formatMoney(h.cpa, h.currency || effectiveCurrency))}</td>
-            <td>
-              <span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:800;${verdictPillStyle(h.verdict)}">${escapeHtml(h.verdict || "—")}</span>
-              ${reasonLine}
-            </td>
-          </tr>`;
-            })
-            .join("");
-
-    // Seção de Evolução Diária / Janelas (mesmo dado do bloco da tela)
-    const activeDaily = report.dailySeries.filter(
-      (d) => d.spend > 0 || d.impressions > 0 || d.clicks > 0 || d.conversions > 0
-    );
-    const dailySectionHtml = report.hasDailyData
-      ? `<div class="section-box">
-          <h2>Evolução Diária (${safeWindow})</h2>
-          <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Data</th>
-                <th>Gasto</th>
-                <th>Impr.</th>
-                <th>Cliques</th>
-                <th>CTR</th>
-                <th>CPC</th>
-                <th>Conv.</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${(activeDaily.length > 0 ? activeDaily : report.dailySeries)
-                .map(
-                  (d) => `<tr>
-                    <td><strong>${escapeHtml(formatShortDate(d.date))}</strong></td>
-                    <td>${escapeHtml(formatMoney(d.spend, effectiveCurrency))}</td>
-                    <td>${escapeHtml(formatInt(d.impressions))}</td>
-                    <td>${escapeHtml(formatInt(d.clicks))}</td>
-                    <td>${escapeHtml(formatPct(d.ctr))}</td>
-                    <td>${escapeHtml(formatMoney(d.cpc, effectiveCurrency))}</td>
-                    <td>${escapeHtml(formatInt(d.conversions))}</td>
-                  </tr>`
-                )
-                .join("")}
-            </tbody>
-          </table>
-          </div>
-        </div>`
-      : report.hasAnyWindowData
-        ? `<div class="section-box">
-            <h2>Comparativo Acumulado por Janela</h2>
-            <div class="win-grid">
-              ${report.windowTotals
-                .map(
-                  (wt) => `<div class="kpi">
-                    <div class="kpi-label">${escapeHtml(wt.label)}</div>
-                    <div class="kpi-val">${escapeHtml(formatMoney(wt.spend, effectiveCurrency))}</div>
-                    <div class="kpi-sub">${escapeHtml(formatInt(wt.clicks))} cliques • ${escapeHtml(formatInt(wt.conversions))} conv.</div>
-                  </div>`
-                )
-                .join("")}
-            </div>
-          </div>`
-        : "";
-
-    // Comparativo entre Campanhas (ordenado pela métrica ativa)
-    const printSortedCampaigns = [...report.rows]
-      .sort((a, b) => {
-        if (compareMetric === "cpa") {
-          return (a.cpa ?? Number.POSITIVE_INFINITY) - (b.cpa ?? Number.POSITIVE_INFINITY);
-        }
-        return b[compareMetric] - a[compareMetric];
-      })
-      .slice(0, 8);
-    const printMaxComp = Math.max(
-      1,
-      compareMetric === "cpa" ? effectiveCpaMaximo : 0,
-      ...printSortedCampaigns.map((r) => (compareMetric === "cpa" ? r.cpa || 0 : r[compareMetric]))
-    );
-    const compareMetricTitle =
-      compareMetric === "spend"
-        ? "Gasto"
-        : compareMetric === "clicks"
-          ? "Cliques"
-          : compareMetric === "conversions"
-            ? "Conversões"
-            : "CPA";
-    const compareHtml =
-      printSortedCampaigns.length === 0
-        ? ""
-        : `<div class="section-box">
-            <h2>Comparativo entre Campanhas (${compareMetricTitle})</h2>
-            ${printSortedCampaigns
-              .map((row) => {
-                const val = compareMetric === "cpa" ? row.cpa ?? 0 : row[compareMetric];
-                const pct =
-                  compareMetric === "cpa" && row.cpa === null
-                    ? 0
-                    : Math.max(4, Math.min(100, (val / printMaxComp) * 100));
-                const formatted =
-                  compareMetric === "spend"
-                    ? formatMoney(row.spend, row.campaign.currency || effectiveCurrency)
-                    : compareMetric === "cpa"
-                      ? formatMoney(row.cpa, row.campaign.currency || effectiveCurrency)
-                      : formatInt(row[compareMetric]);
-                return `<div style="margin-bottom:8px;">
-                  <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;">
-                    <span>[${escapeHtml(row.campaign.channel)}] ${escapeHtml(row.campaign.name)} (${escapeHtml(row.campaign.last_verdict || "—")})</span>
-                    <span>${escapeHtml(formatted)}</span>
-                  </div>
-                  <div style="height:7px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-top:3px;">
-                    <div style="height:100%;width:${pct.toFixed(1)}%;background:#4f46e5;"></div>
-                  </div>
-                </div>`;
-              })
-              .join("")}
-          </div>`;
-
-    const renderDiagList = (items: string[], fallback: string) =>
-      (items.length > 0 ? items : [fallback])
-        .map((item) => `<li>${escapeHtml(item)}</li>`)
-        .join("");
-
-    const diagnosisHtml = metricsDiagnosis
-      ? `<div class="section-box" style="border-color:#a5f3fc;background:#ecfeff;">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px;">
-            <div>
-              <h2 style="margin:0;color:#164e63;">Diagnóstico IA de Métricas — ${escapeHtml(metricsDiagnosis.scope_label)}</h2>
-              <div style="font-size:10px;color:#0e7490;margin-top:2px;">Gerado em ${escapeHtml(
-                new Date(metricsDiagnosis.generated_at).toLocaleString("pt-BR")
-              )}</div>
-            </div>
-            <span style="display:inline-block;background:#ffffff;border:1px solid #a5f3fc;color:#155e75;font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;">Motor: ${escapeHtml(
-              metricsDiagnosis.provider_used
-            )}</span>
-          </div>
-          <div style="background:#ffffff;border:1px solid #cffafe;border-radius:8px;padding:10px;font-size:11px;line-height:1.5;color:#1e293b;margin-bottom:10px;">
-            ${escapeHtml(metricsDiagnosis.summary)}
-          </div>
-          <div class="funnel" style="margin:0;">
-            <div class="funnel-step" style="background:#ffffff;border-color:#a7f3d0;">
-              <strong style="color:#065f46;">Pontos Fortes</strong>
-              <ul style="margin:6px 0 0;padding-left:16px;font-size:10px;line-height:1.45;color:#334155;">
-                ${renderDiagList(
-                  metricsDiagnosis.highlights,
-                  "Sem destaques positivos relevantes ainda."
-                )}
-              </ul>
-            </div>
-            <div class="funnel-step" style="background:#ffffff;border-color:#fde68a;">
-              <strong style="color:#92400e;">Alertas</strong>
-              <ul style="margin:6px 0 0;padding-left:16px;font-size:10px;line-height:1.45;color:#334155;">
-                ${renderDiagList(
-                  metricsDiagnosis.alerts,
-                  "Nenhum alerta crítico neste período."
-                )}
-              </ul>
-            </div>
-            <div class="funnel-step" style="background:#ffffff;border-color:#c7d2fe;">
-              <strong style="color:#3730a3;">Próximas Ações</strong>
-              <ul style="margin:6px 0 0;padding-left:16px;font-size:10px;line-height:1.45;color:#334155;">
-                ${renderDiagList(
-                  metricsDiagnosis.next_actions,
-                  "Continue monitorando após atingir a amostra mínima."
-                )}
-              </ul>
-            </div>
-          </div>
-        </div>`
-      : "";
-
-    const advisorBudgetHtml =
-      advisor && advisor.budget_recommendations.length > 0
-        ? `<div style="margin-bottom:10px;">
-            <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:6px;">Realocação de Orçamento:</div>
-            <div class="budget-grid">
-              ${advisor.budget_recommendations
-                .map((rec) => {
-                  const pill =
-                    rec.action === "ESCALAR"
-                      ? "background:#d1fae5;color:#065f46;"
-                      : rec.action === "PAUSAR"
-                        ? "background:#ffe4e6;color:#9f1239;"
-                        : "background:#e0e7ff;color:#3730a3;";
-                  return `<div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;">
-                    <span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:9px;font-weight:800;${pill}">${escapeHtml(
-                      rec.action
-                    )}</span>
-                    <div style="font-size:11px;font-weight:800;color:#0f172a;margin-top:4px;">${escapeHtml(
-                      rec.title
-                    )}</div>
-                    <div style="font-size:10px;color:#475569;margin-top:2px;line-height:1.4;">${escapeHtml(
-                      rec.reason
-                    )}</div>
-                  </div>`;
-                })
-                .join("")}
-            </div>
-          </div>`
-        : "";
-
-    const advisorHooksHtml =
-      advisor && advisor.creative_hooks.length > 0
-        ? `<div>
-            <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:6px;">Novos Ganchos de Copy para Testar no Estúdio Manual:</div>
-            <div class="funnel" style="margin:0;">
-              ${advisor.creative_hooks
-                .map(
-                  (hook) => `<div class="funnel-step" style="background:#ffffff;border-color:#cbd5e1;">
-                    <span style="display:inline-block;background:#ede9fe;color:#5b21b6;border-radius:999px;padding:2px 7px;font-size:9px;font-weight:700;">${escapeHtml(
-                      hook.angle
-                    )}</span>
-                    <div style="font-size:11px;font-weight:800;color:#0f172a;margin-top:5px;">${escapeHtml(
-                      hook.headline_suggestion
-                    )}</div>
-                    <div style="font-size:10px;color:#475569;margin-top:3px;line-height:1.4;">${escapeHtml(
-                      hook.hook_text
-                    )}</div>
-                  </div>`
-                )
-                .join("")}
-            </div>
-          </div>`
-        : "";
-
-    const advisorHtml = advisor
-      ? `<div class="section-box" style="border-color:#c7d2fe;background:#eef2ff;">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px;">
-            <div>
-              <h2 style="margin:0;color:#1e1b4b;">Consultor IA de Verba &amp; Novos Ganchos Orgânicos</h2>
-              <div style="font-size:10px;color:#4338ca;margin-top:2px;">Gerado em ${escapeHtml(
-                new Date(advisor.generated_at).toLocaleString("pt-BR")
-              )}</div>
-            </div>
-            <span style="display:inline-block;background:#ffffff;border:1px solid #c7d2fe;color:#3730a3;font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;">Motor: ${escapeHtml(
-              advisor.provider_used
-            )}</span>
-          </div>
-          ${advisorBudgetHtml}
-          ${advisorHooksHtml}
-        </div>`
-      : "";
-
-    const printToolbarHtml = `
-  <div class="no-print print-toolbar">
-    <span class="toolbar-title">Prévia de Impressão / PDF</span>
-    <div class="toolbar-actions">
-      <button type="button" class="btn-print" onclick="window.print()">Imprimir / Salvar PDF</button>
-      <button type="button" class="btn-exit" onclick="exitPrintView()">← Sair da Impressão</button>
-    </div>
-    <div id="exit-fallback-msg" class="exit-hint"></div>
-  </div>`;
-
-    const html = `<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Relatório de Tráfego Pago — ${safeCompany}</title>
-  <style>
-    * { box-sizing: border-box; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 24px; }
-    h1 { margin: 0; font-size: 21px; }
-    h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #334155; }
-    .meta { color: #475569; font-size: 12px; margin-top: 4px; }
-    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 18px 0; }
-    .win-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-    .budget-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
-    .kpi { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; background: #f8fafc; }
-    .kpi-label { font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase; }
-    .kpi-val { font-size: 16px; font-weight: 800; margin-top: 4px; }
-    .kpi-sub { font-size: 10px; color: #475569; margin-top: 4px; line-height: 1.35; }
-    .funnel { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 14px 0 18px; }
-    .funnel-step { border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 12px; font-size: 12px; }
-    .section-box { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; margin-bottom: 16px; background: #fff; break-inside: avoid; }
-    .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11px; }
-    th, td { border-bottom: 1px solid #e2e8f0; padding: 7px 6px; text-align: left; vertical-align: top; }
-    th { background: #e2e8f0; font-size: 10px; text-transform: uppercase; color: #334155; }
-    .print-toolbar {
-      position: sticky;
-      top: 0;
-      z-index: 50;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      background: #0f172a;
-      color: #ffffff;
-      padding: 10px 14px;
-      border-radius: 12px;
-      margin-bottom: 16px;
-      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
-    }
-    .toolbar-title { font-size: 12px; font-weight: 700; color: #e2e8f0; }
-    .toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .btn-print, .btn-exit {
-      appearance: none;
-      border: 0;
-      border-radius: 8px;
-      padding: 9px 14px;
-      font-size: 12px;
-      font-weight: 800;
-      cursor: pointer;
-      min-height: 38px;
-    }
-    .btn-print { background: #4f46e5; color: #ffffff; }
-    .btn-exit { background: #e11d48; color: #ffffff; }
-    .exit-hint { display: none; width: 100%; font-size: 11px; color: #fde68a; font-weight: 600; }
-    @media screen and (max-width: 640px) {
-      body { margin: 10px; }
-      h1 { font-size: 17px; }
-      .kpis, .win-grid { grid-template-columns: repeat(2, 1fr); }
-      .funnel, .budget-grid { grid-template-columns: 1fr; }
-      .print-toolbar { padding: 10px; }
-      .toolbar-actions { width: 100%; }
-      .btn-print, .btn-exit { flex: 1; text-align: center; }
-    }
-    @media print {
-      body { margin: 10px; }
-      .no-print { display: none !important; }
-      .table-wrap { overflow: visible; }
-    }
-  </style>
-  <script>
-    function exitPrintView() {
-      try {
-        if (window.opener && !window.opener.closed) {
-          window.opener.focus();
-        }
-      } catch (e) {}
-      try {
-        window.close();
-      } catch (e) {}
-      setTimeout(function () {
-        if (!window.closed) {
-          if (window.history.length > 1) {
-            window.history.back();
-          }
-          var el = document.getElementById("exit-fallback-msg");
-          if (el) {
-            el.style.display = "block";
-            el.textContent = "Se a janela não fechou automaticamente no celular, toque no botão Voltar ou feche esta aba do navegador.";
-          }
-        }
-      }, 150);
-    }
-  </script>
-</head>
-<body>
-  ${printToolbarHtml}
-  <h1>Relatório de Performance — Tráfego Pago</h1>
-  <div class="meta">Empresa: <strong>${safeCompany}</strong> • Conta: ${safeAccount}${safeCampaignScope} • Janela: <strong>${safeWindow}</strong> • Gerado em ${escapeHtml(
-      nowFormatted
-    )}</div>
-
-  <div class="kpis">
-    <div class="kpi"><div class="kpi-label">Gasto Total</div><div class="kpi-val">${escapeHtml(
-      formatMoney(report.totalSpend, effectiveCurrency)
-    )}</div></div>
-    <div class="kpi"><div class="kpi-label">Impressões</div><div class="kpi-val">${escapeHtml(
-      formatInt(report.totalImpressions)
-    )}</div><div class="kpi-sub">CPM médio: ${escapeHtml(formatMoney(report.avgCpm, effectiveCurrency))}</div></div>
-    <div class="kpi"><div class="kpi-label">Cliques (CTR ${escapeHtml(
-      formatPct(report.avgCtr)
-    )})</div><div class="kpi-val">${escapeHtml(
-      formatInt(report.totalClicks)
-    )}</div></div>
-    <div class="kpi"><div class="kpi-label">CPC Médio</div><div class="kpi-val">${escapeHtml(
-      formatMoney(report.avgCpc, effectiveCurrency)
-    )}</div></div>
-    <div class="kpi"><div class="kpi-label">Conversões</div><div class="kpi-val">${escapeHtml(
-      formatInt(report.totalConversions)
-    )}</div><div class="kpi-sub">Taxa: ${escapeHtml(formatPct(report.convRate))}</div></div>
-    <div class="kpi"><div class="kpi-label">CPA / CPL Médio</div><div class="kpi-val">${escapeHtml(
-      formatMoney(report.avgCpa, effectiveCurrency)
-    )}</div><div class="kpi-sub">Meta teto: ${escapeHtml(formatMoney(effectiveCpaMaximo, effectiveCurrency))}</div></div>
-    <div class="kpi"><div class="kpi-label">ROAS Consolidado</div><div class="kpi-val">${
-      report.consolidatedRoas !== null
-        ? escapeHtml(`${report.consolidatedRoas.toFixed(2).replace(".", ",")}x`)
-        : "—"
-    }</div><div class="kpi-sub">Meta mínima: ${escapeHtml(effectiveRoasMinimo.toFixed(1).replace(".", ","))}x</div></div>
-    <div class="kpi">
-      <div class="kpi-label">Vereditos IA</div>
-      <div class="kpi-sub" style="font-weight:700;color:#0f172a;">
-        Campanhas: ${report.escalarCount} Escalar • ${report.manterCount} Manter • ${report.pausarCount} Pausar<br/>
-        Conjuntos: ${report.adsetVerdictCounts.escalar} Escalar • ${report.adsetVerdictCounts.manter} Manter • ${report.adsetVerdictCounts.pausar} Pausar<br/>
-        Anúncios: ${report.adVerdictCounts.escalar} Escalar • ${report.adVerdictCounts.manter} Manter • ${report.adVerdictCounts.pausar} Pausar
-      </div>
-    </div>
-  </div>
-
-  <div class="funnel">
-    <div class="funnel-step"><strong>1. Impressões:</strong> ${escapeHtml(
-      formatInt(report.totalImpressions)
-    )} (CPM ${escapeHtml(formatMoney(report.avgCpm, effectiveCurrency))})</div>
-    <div class="funnel-step"><strong>2. Cliques:</strong> ${escapeHtml(
-      formatInt(report.totalClicks)
-    )} (CTR ${escapeHtml(formatPct(report.avgCtr))})</div>
-    <div class="funnel-step"><strong>3. Conversões:</strong> ${escapeHtml(
-      formatInt(report.totalConversions)
-    )} (Taxa ${escapeHtml(formatPct(report.convRate))})</div>
-  </div>
-
-  ${dailySectionHtml}
-  ${compareHtml}
-
-  <div class="section-box">
-    <h2>Detalhamento &amp; Vereditos (Campanha → Conjunto → Anúncio)</h2>
-    <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Estrutura (Campanha / Conjunto / Anúncio)</th>
-          <th>Gasto</th>
-          <th>Impr.</th>
-          <th>Cliques</th>
-          <th>CTR</th>
-          <th>CPC</th>
-          <th>CPM</th>
-          <th>Conv.</th>
-          <th>CPA</th>
-          <th>Veredito</th>
-        </tr>
-      </thead>
-      <tbody>${rowsHtml}</tbody>
-    </table>
-    </div>
-  </div>
-
-  ${diagnosisHtml}
-  ${advisorHtml}
-
-  <div class="no-print print-toolbar" style="position:static;margin-top:16px;margin-bottom:0;">
-    <span class="toolbar-title">Fim do relatório</span>
-    <div class="toolbar-actions">
-      <button type="button" class="btn-print" onclick="window.print()">Imprimir / Salvar PDF</button>
-      <button type="button" class="btn-exit" onclick="exitPrintView()">← Sair da Impressão</button>
-    </div>
-  </div>
-</body>
-</html>`;
-
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
-    win.focus();
-    setTimeout(() => {
-      win.print();
-    }, 250);
   }
 
   // Geometria do gráfico SVG de evolução diária
@@ -1348,20 +916,23 @@ export function CampaignsReportCharts({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
-          >
-            Exportar CSV
-          </button>
-          <button
-            type="button"
-            onClick={handlePrintReport}
-            className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
-          >
-            Imprimir / PDF
-          </button>
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-center text-[11px] font-bold text-slate-700 hover:bg-slate-50 sm:py-1.5"
+            >
+              Exportar CSV
+            </button>
+            <button
+              type="button"
+              onClick={handleGeneratePdf}
+              disabled={generatingPdf}
+              className="rounded-xl border border-indigo-200 bg-indigo-600 px-3 py-2 text-center text-[11px] font-bold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 sm:py-1.5"
+            >
+              {generatingPdf ? "Gerando PDF..." : "Gerar PDF"}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1439,7 +1010,7 @@ export function CampaignsReportCharts({
             <strong>De / Até</strong> no calendário, padrão de 7 dias) para gerar números de uma
             campanha específica ou consolidados por conta/empresa. Todos os 8
             KPIs, a Evolução Diária, o Funil Visual, <strong>Exportar CSV</strong>{" "}
-            e <strong>Imprimir / PDF</strong> geram exatamente o recorte
+            e <strong>Gerar PDF</strong> geram exatamente o recorte
             selecionado aqui.
           </p>
         </details>
