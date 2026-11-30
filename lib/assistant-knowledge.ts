@@ -49,8 +49,10 @@ export const ONBOARDING_DAILY_LIMIT = 30;
 export const PILOTFLOW_SYSTEM_GUIDE = `
 MAPA OFICIAL DO SISTEMA SOCIAL PILOTFLOW SAAS (USE APENAS ESTES NOMES E TELAS REAIS):
 
-1. TELA INICIAL DE ATIVAÇÃO (1ª CONFIGURAÇÃO OBRIGATÓRIA):
-   - Antes de usar o sistema completo pela primeira vez (ou caso remova todas as chaves próprias de IA), o cliente configura sua própria chave de IA (Google Gemini, OpenAI ChatGPT ou Anthropic Claude).
+1. TELA INICIAL DE ATIVAÇÃO (2 PASSOS OBRIGATÓRIOS):
+   - Passo 1: o cliente configura e testa sua própria chave de IA (Google Gemini, OpenAI ChatGPT ou Anthropic Claude) e clica em "Próximo: Configurar Cloudflare R2 →".
+   - Passo 2: o cliente configura e testa seu próprio Cloudflare R2 Storage (10 GB grátis/mês — Account ID, Bucket Name, Public URL, Access Key ID e Secret Access Key) para liberar o botão "Iniciar Sistema →".
+   - O sistema nunca usa R2 ou chaves de IA globais para empresas clientes; todas as artes, fotos e vídeos ficam no R2 e na conta IA do próprio cliente.
    - Passo a passo Google Gemini (recomendado — rápido e econômico, com nível gratuito no Google AI Studio):
      1) Acesse https://aistudio.google.com/ e faça login com sua conta Google;
      2) Clique em "Get API key" -> "Create API key";

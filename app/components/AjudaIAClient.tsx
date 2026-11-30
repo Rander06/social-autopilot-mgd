@@ -231,6 +231,37 @@ export function AjudaIAClient({
     type: "success" | "error";
     text: string;
   } | null>(null);
+  const [onboardingStep, setOnboardingStep] = useState<1 | 2>(() => {
+    const hasAi = Boolean(
+      integrations.has_gemini_key ||
+        integrations.has_openai_key ||
+        integrations.has_anthropic_key
+    );
+    const hasR2 = Boolean(
+      integrations.r2_account_id?.trim() &&
+        integrations.r2_bucket_name?.trim() &&
+        integrations.r2_public_url?.trim() &&
+        integrations.has_r2_access_key &&
+        integrations.has_r2_secret_key
+    );
+    return hasAi && !hasR2 ? 2 : 1;
+  });
+  const [r2AccountId, setR2AccountId] = useState(
+    integrations.r2_account_id || ""
+  );
+  const [r2BucketName, setR2BucketName] = useState(
+    integrations.r2_bucket_name || ""
+  );
+  const [r2PublicUrl, setR2PublicUrl] = useState(
+    integrations.r2_public_url || ""
+  );
+  const [r2AccessKeyId, setR2AccessKeyId] = useState("");
+  const [r2SecretAccessKey, setR2SecretAccessKey] = useState("");
+  const [validatingR2, setValidatingR2] = useState(false);
+  const [r2Status, setR2Status] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
   const INITIAL_VISIBLE_MESSAGES = 8;
   const LOAD_MORE_STEP = 8;
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_MESSAGES);
@@ -247,6 +278,24 @@ export function AjudaIAClient({
     integrations.has_openai_key ||
     integrations.has_anthropic_key
   );
+  const hasSavedClientR2 = Boolean(
+    integrations.r2_account_id?.trim() &&
+    integrations.r2_bucket_name?.trim() &&
+    integrations.r2_public_url?.trim() &&
+    integrations.has_r2_access_key &&
+    integrations.has_r2_secret_key
+  );
+
+  useEffect(() => {
+    setR2AccountId(integrations.r2_account_id || "");
+    setR2BucketName(integrations.r2_bucket_name || "");
+    setR2PublicUrl(integrations.r2_public_url || "");
+  }, [
+    integrations.r2_account_id,
+    integrations.r2_bucket_name,
+    integrations.r2_public_url,
+    companyId,
+  ]);
 
   const hiddenMessagesCount = Math.max(0, messages.length - visibleCount);
   const visibleMessages =
@@ -434,7 +483,9 @@ export function AjudaIAClient({
       setApiKeyInput("");
       setKeyStatus({
         type: "success",
-        text: `${data.message || "Chave validada e ativa!"} Agora clique em "Iniciar Sistema →".`,
+        text: hasSavedClientR2
+          ? `${data.message || "Chave validada e ativa!"} Seu R2 já está ativo — confira o Passo 2 ou clique em "Iniciar Sistema →".`
+          : `${data.message || "Chave validada e ativa!"} Agora clique em "Próximo: Configurar R2 (10 GB Grátis) →".`,
       });
       onKeyActivated?.(data.integrations);
 
@@ -445,7 +496,9 @@ export function AjudaIAClient({
           role: "assistant",
           modeUsed: "CLIENT_OWN_KEY",
           providerLabel: `Sua Chave · ${selectedProvider}`,
-          content: `Excelente! Sua chave ${PROVIDER_SETUP_INFO[selectedProvider].name} foi testada, validada e salva com sucesso.\n\nO Modo Onboarding do PilotFlow foi encerrado — clique no botão "Iniciar Sistema →" ao lado para abrir seu painel e continuar comigo usando sua própria IA.`,
+          content: hasSavedClientR2
+            ? `Excelente! Sua chave ${PROVIDER_SETUP_INFO[selectedProvider].name} foi testada, validada e salva com sucesso.\n\nComo seu Cloudflare R2 também já está configurado, clique em "Iniciar Sistema →" para entrar no painel.`
+            : `Excelente! Sua chave ${PROVIDER_SETUP_INFO[selectedProvider].name} foi validada e salva com sucesso (Passo 1/2).\n\nAgora clique em "Próximo: Configurar R2 (10 GB Grátis) →" ao lado para conectar seu próprio bucket Cloudflare R2 e liberar o acesso ao painel.`,
           createdAt: new Date().toISOString(),
         },
       ]);
@@ -457,6 +510,71 @@ export function AjudaIAClient({
       });
     } finally {
       setValidatingKey(false);
+    }
+  }
+
+  async function handleValidateAndSaveR2(e: React.FormEvent) {
+    e.preventDefault();
+    setValidatingR2(true);
+    setR2Status(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "validate_and_save_r2",
+          companyId,
+          r2_account_id: r2AccountId,
+          r2_bucket_name: r2BucketName,
+          r2_public_url: r2PublicUrl,
+          r2_access_key_id: r2AccessKeyId,
+          r2_secret_access_key: r2SecretAccessKey,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        integrations?: CompanyIntegrationsPublic;
+        error?: string;
+      };
+
+      if (!res.ok || !data.integrations) {
+        throw new Error(
+          data.error || "Não foi possível validar suas credenciais Cloudflare R2."
+        );
+      }
+
+      const savedBucket =
+        data.integrations.r2_bucket_name || r2BucketName.trim();
+      setR2AccessKeyId("");
+      setR2SecretAccessKey("");
+      setR2Status({
+        type: "success",
+        text: `${data.message || "Cloudflare R2 conectado!"} Agora clique em "Iniciar Sistema →".`,
+      });
+      onKeyActivated?.(data.integrations);
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `r2-ready-${Date.now()}`,
+          role: "assistant",
+          modeUsed: "CLIENT_OWN_KEY",
+          providerLabel: "Cloudflare R2 Conectado",
+          content: `Perfeito! Seu bucket próprio "${savedBucket}" no Cloudflare R2 foi testado, salvo com criptografia AES-256 e conectado.\n\nAgora você já concluiu os 2 passos obrigatórios — clique em "Iniciar Sistema →" ao lado para abrir o PilotFlow!`,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    } catch (err) {
+      setR2Status({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Falha ao validar Cloudflare R2.",
+      });
+    } finally {
+      setValidatingR2(false);
     }
   }
 
@@ -703,7 +821,8 @@ export function AjudaIAClient({
   // ==================== MODO 1: TELA INICIAL DE ATIVAÇÃO ====================
   if (variant === "onboarding_gate") {
     const provInfo = PROVIDER_SETUP_INFO[selectedProvider];
-    const canStart = hasSavedClientKey && (keyValidatedThisSession || isPreviewMode);
+    const canGoNextToR2 = hasSavedClientKey || isPreviewMode;
+    const canStart = (hasSavedClientKey && hasSavedClientR2) || isPreviewMode;
 
     return (
       <div className="min-h-screen bg-slate-50 pb-10">
@@ -751,144 +870,368 @@ export function AjudaIAClient({
 
         <main className="mx-auto max-w-6xl px-4 pt-6 md:px-8">
           <div className="mb-5 rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50 via-white to-cyan-50 p-4 shadow-xs sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <span className="inline-block rounded-full bg-indigo-100 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-indigo-800">
-                  Passo 1 Obrigatório · Ativação Inicial
+                  Passo {onboardingStep} de 2 Obrigatório · Ativação Inicial
                 </span>
                 <h1 className="mt-1.5 text-lg font-extrabold text-slate-900 sm:text-xl">
-                  Conecte sua própria Chave de IA para liberar o sistema
+                  {onboardingStep === 1
+                    ? "1. Conecte sua própria Chave de IA"
+                    : "2. Conecte seu Cloudflare R2 próprio (10 GB Grátis)"}
                 </h1>
                 <p className="mt-1 text-xs text-slate-600">
-                  Para garantir total autonomia e controle dos seus custos, teste
-                  e valide sua chave de API (Gemini, OpenAI ou Claude). Assim
-                  que ela funcionar, o botão{" "}
-                  <strong>Iniciar Sistema →</strong> será liberado e sua{" "}
-                  <strong>Ajuda IA</strong> continuará com você na sua própria
-                  conta.
+                  {onboardingStep === 1
+                    ? "Teste e valide sua chave de API (Gemini, OpenAI ou Claude) para continuar para o Passo 2 (Armazenamento R2)."
+                    : "Todas as suas artes, fotos e vídeos ficam salvos exclusivamente no seu próprio bucket Cloudflare R2. Preencha os 5 campos abaixo e valide para abrir o sistema."}
                 </p>
+              </div>
+
+              <div className="flex items-center gap-2 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setOnboardingStep(1)}
+                  className={`rounded-xl px-3 py-1.5 transition ${onboardingStep === 1
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : hasSavedClientKey
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-slate-200 text-slate-600"
+                    }`}
+                >
+                  {hasSavedClientKey ? "✓ " : ""}1. Chave de IA
+                </button>
+                <span className="text-slate-400">→</span>
+                <button
+                  type="button"
+                  disabled={!canGoNextToR2}
+                  onClick={() => {
+                    if (canGoNextToR2) setOnboardingStep(2);
+                  }}
+                  className={`rounded-xl px-3 py-1.5 transition ${onboardingStep === 2
+                    ? "bg-cyan-600 text-white shadow-xs"
+                    : hasSavedClientR2
+                      ? "bg-emerald-100 text-emerald-800"
+                      : canGoNextToR2
+                        ? "bg-indigo-100 text-indigo-800 hover:bg-indigo-200"
+                        : "cursor-not-allowed bg-slate-200 text-slate-400"
+                    }`}
+                >
+                  {hasSavedClientR2 ? "✓ " : ""}2. Cloudflare R2
+                </button>
               </div>
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            {/* Coluna Esquerda: Ativação e Teste Real da Chave */}
+            {/* Coluna Esquerda: Passo 1 (IA) ou Passo 2 (R2) */}
             <section className="flex flex-col justify-between space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5">
-              <div className="space-y-4">
-                <div>
-                  <h2 className="text-sm font-extrabold text-slate-900">
-                    1. Escolha seu provedor de IA
-                  </h2>
-                  <div className="mt-2 grid grid-cols-3 gap-1.5">
-                    {(["GEMINI", "OPENAI", "CLAUDE"] as AIProvider[]).map(
-                      (prov) => {
-                        const active = selectedProvider === prov;
-                        return (
-                          <button
-                            key={prov}
-                            type="button"
-                            onClick={() => {
-                              setSelectedProvider(prov);
-                              setKeyStatus(null);
-                            }}
-                            className={`rounded-xl border px-2 py-2 text-center text-[11px] font-extrabold transition ${active
-                                ? "border-indigo-500 bg-indigo-50 text-indigo-800"
-                                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                              }`}
-                          >
-                            <div>
-                              {prov === "GEMINI"
-                                ? "Gemini"
-                                : prov === "OPENAI"
-                                  ? "OpenAI"
-                                  : "Claude"}
-                            </div>
-                            <div className="mt-0.5 text-[9px] font-bold opacity-75">
-                              {PROVIDER_SETUP_INFO[prov].badge}
-                            </div>
-                          </button>
-                        );
-                      }
+              {onboardingStep === 1 ? (
+                <>
+                  <div className="space-y-4">
+                    <div>
+                      <h2 className="text-sm font-extrabold text-slate-900">
+                        1. Escolha seu provedor de IA
+                      </h2>
+                      <div className="mt-2 grid grid-cols-3 gap-1.5">
+                        {(["GEMINI", "OPENAI", "CLAUDE"] as AIProvider[]).map(
+                          (prov) => {
+                            const active = selectedProvider === prov;
+                            return (
+                              <button
+                                key={prov}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedProvider(prov);
+                                  setKeyStatus(null);
+                                }}
+                                className={`rounded-xl border px-2 py-2 text-center text-[11px] font-extrabold transition ${active
+                                    ? "border-indigo-500 bg-indigo-50 text-indigo-800"
+                                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                                  }`}
+                              >
+                                <div>
+                                  {prov === "GEMINI"
+                                    ? "Gemini"
+                                    : prov === "OPENAI"
+                                      ? "OpenAI"
+                                      : "Claude"}
+                                </div>
+                                <div className="mt-0.5 text-[9px] font-bold opacity-75">
+                                  {PROVIDER_SETUP_INFO[prov].badge}
+                                </div>
+                              </button>
+                            );
+                          }
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold text-slate-800">
+                          Como pegar sua chave {provInfo.name}:
+                        </span>
+                        <a
+                          href={provInfo.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11px] font-extrabold text-indigo-600 underline hover:text-indigo-800"
+                        >
+                          {provInfo.urlLabel}
+                        </a>
+                      </div>
+                      <ol className="mt-2 list-decimal space-y-1 pl-4 text-[11px] text-slate-600">
+                        {provInfo.steps.map((s) => (
+                          <li key={s}>{s}</li>
+                        ))}
+                      </ol>
+                    </div>
+
+                    <form
+                      onSubmit={handleValidateAndSaveKey}
+                      className="space-y-3"
+                    >
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700">
+                          2. Cole sua chave API ({provInfo.name})
+                        </label>
+                        <input
+                          type="password"
+                          value={apiKeyInput}
+                          onChange={(e) => setApiKeyInput(e.target.value)}
+                          placeholder={provInfo.placeholder}
+                          className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={validatingKey}
+                        className="w-full rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-extrabold text-indigo-800 transition hover:bg-indigo-100 disabled:opacity-60"
+                      >
+                        {validatingKey
+                          ? "Testando conexão na API..."
+                          : "Testar e Validar Chave"}
+                      </button>
+                    </form>
+
+                    {keyStatus && (
+                      <div
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold ${keyStatus.type === "success"
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                            : "border-rose-200 bg-rose-50 text-rose-800"
+                          }`}
+                      >
+                        {keyStatus.text}
+                      </div>
                     )}
                   </div>
-                </div>
 
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-extrabold text-slate-800">
-                      Como pegar sua chave {provInfo.name}:
-                    </span>
-                    <a
-                      href={provInfo.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[11px] font-extrabold text-indigo-600 underline hover:text-indigo-800"
+                  <div className="border-t border-slate-100 pt-4">
+                    <button
+                      type="button"
+                      disabled={!canGoNextToR2}
+                      onClick={() => setOnboardingStep(2)}
+                      className={`w-full rounded-xl px-4 py-3 text-sm font-extrabold shadow-sm transition ${canGoNextToR2
+                          ? "bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 text-white hover:opacity-95"
+                          : "cursor-not-allowed bg-slate-200 text-slate-500"
+                        }`}
                     >
-                      {provInfo.urlLabel}
-                    </a>
+                      {canGoNextToR2
+                        ? "Próximo: Configurar Cloudflare R2 →"
+                        : "Teste e valide sua chave de IA para continuar"}
+                    </button>
+                    <p className="mt-2 text-center text-[10px] text-slate-500">
+                      Suas chaves ficam criptografadas em AES-256 no servidor.
+                    </p>
                   </div>
-                  <ol className="mt-2 list-decimal space-y-1 pl-4 text-[11px] text-slate-600">
-                    {provInfo.steps.map((s) => (
-                      <li key={s}>{s}</li>
-                    ))}
-                  </ol>
-                </div>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setOnboardingStep(1)}
+                        className="text-[11px] font-bold text-indigo-600 hover:underline"
+                      >
+                        ← Voltar ao Passo 1 (IA)
+                      </button>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${hasSavedClientR2
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-amber-100 text-amber-800"
+                          }`}
+                      >
+                        {hasSavedClientR2 ? "R2 Conectado" : "Obrigatório"}
+                      </span>
+                    </div>
 
-                <form onSubmit={handleValidateAndSaveKey} className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700">
-                      2. Cole sua chave API ({provInfo.name})
-                    </label>
-                    <input
-                      type="password"
-                      value={apiKeyInput}
-                      onChange={(e) => setApiKeyInput(e.target.value)}
-                      placeholder={provInfo.placeholder}
-                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs text-slate-900 outline-none focus:border-indigo-500"
-                    />
+                    <div className="rounded-xl border border-cyan-200 bg-cyan-50/70 p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold text-cyan-950">
+                          Passo a passo Cloudflare R2 (10 GB Grátis/mês):
+                        </span>
+                        <a
+                          href="https://dash.cloudflare.com/"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11px] font-extrabold text-cyan-700 underline hover:text-cyan-900"
+                        >
+                          dash.cloudflare.com ↗
+                        </a>
+                      </div>
+                      <ol className="mt-2 list-decimal space-y-1 pl-4 text-[11px] text-cyan-950/90">
+                        <li>
+                          Acesse <strong>R2 Object Storage</strong> e copie o{" "}
+                          <strong>Account ID</strong> na lateral direita.
+                        </li>
+                        <li>
+                          Clique em <strong>Create bucket</strong> (ex.:{" "}
+                          <code>minha-empresa-media</code>) e cole em{" "}
+                          <strong>Bucket Name</strong>.
+                        </li>
+                        <li>
+                          No bucket, vá em{" "}
+                          <strong>Settings → Public Development URL</strong> →{" "}
+                          <strong>Enable</strong> e copie a URL (
+                          <code>https://pub-xxxx.r2.dev</code>).
+                        </li>
+                        <li>
+                          Em{" "}
+                          <strong>
+                            Manage R2 API Tokens → Create API Token
+                          </strong>{" "}
+                          (permissão <strong>Object Read &amp; Write</strong>),
+                          gere e cole <strong>Access Key ID</strong> e{" "}
+                          <strong>Secret Access Key</strong>.
+                        </li>
+                      </ol>
+                    </div>
+
+                    <form
+                      onSubmit={handleValidateAndSaveR2}
+                      className="space-y-2.5"
+                    >
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700">
+                            R2_ACCOUNT_ID
+                          </label>
+                          <input
+                            value={r2AccountId}
+                            onChange={(e) => setR2AccountId(e.target.value)}
+                            placeholder="Ex.: a1b2c3d4..."
+                            className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700">
+                            R2_BUCKET_NAME
+                          </label>
+                          <input
+                            value={r2BucketName}
+                            onChange={(e) => setR2BucketName(e.target.value)}
+                            placeholder="Ex.: minha-loja-media"
+                            className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700">
+                          R2_PUBLIC_URL
+                        </label>
+                        <input
+                          value={r2PublicUrl}
+                          onChange={(e) => setR2PublicUrl(e.target.value)}
+                          placeholder="https://pub-xxxx.r2.dev"
+                          className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700">
+                            R2_ACCESS_KEY_ID{" "}
+                            {integrations.has_r2_access_key && (
+                              <span className="font-mono text-[10px] text-emerald-700">
+                                ({integrations.r2_access_key_mask})
+                              </span>
+                            )}
+                          </label>
+                          <input
+                            type="password"
+                            value={r2AccessKeyId}
+                            onChange={(e) => setR2AccessKeyId(e.target.value)}
+                            placeholder="Access Key ID..."
+                            className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700">
+                            R2_SECRET_ACCESS_KEY{" "}
+                            {integrations.has_r2_secret_key && (
+                              <span className="font-mono text-[10px] text-emerald-700">
+                                ({integrations.r2_secret_key_mask})
+                              </span>
+                            )}
+                          </label>
+                          <input
+                            type="password"
+                            value={r2SecretAccessKey}
+                            onChange={(e) =>
+                              setR2SecretAccessKey(e.target.value)
+                            }
+                            placeholder="Secret Access Key..."
+                            className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={validatingR2}
+                        className="w-full rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-2.5 text-xs font-extrabold text-cyan-900 transition hover:bg-cyan-100 disabled:opacity-60"
+                      >
+                        {validatingR2
+                          ? "Testando conexão com Cloudflare R2..."
+                          : "Testar e Salvar R2"}
+                      </button>
+                    </form>
+
+                    {r2Status && (
+                      <div
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold ${r2Status.type === "success"
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                            : "border-rose-200 bg-rose-50 text-rose-800"
+                          }`}
+                      >
+                        {r2Status.text}
+                      </div>
+                    )}
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={validatingKey}
-                    className="w-full rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-extrabold text-indigo-800 transition hover:bg-indigo-100 disabled:opacity-60"
-                  >
-                    {validatingKey
-                      ? "Testando conexão na API..."
-                      : "Testar e Validar Chave"}
-                  </button>
-                </form>
-
-                {keyStatus && (
-                  <div
-                    className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold ${keyStatus.type === "success"
-                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                        : "border-rose-200 bg-rose-50 text-rose-800"
-                      }`}
-                  >
-                    {keyStatus.text}
+                  <div className="border-t border-slate-100 pt-4">
+                    <button
+                      type="button"
+                      disabled={!canStart}
+                      onClick={() => onStartSystem?.()}
+                      className={`w-full rounded-xl px-4 py-3 text-sm font-extrabold shadow-sm transition ${canStart
+                          ? "bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 text-white hover:opacity-95"
+                          : "cursor-not-allowed bg-slate-200 text-slate-500"
+                        }`}
+                    >
+                      {canStart
+                        ? "Iniciar Sistema →"
+                        : "Teste e salve seu Cloudflare R2 para Iniciar Sistema"}
+                    </button>
+                    <p className="mt-2 text-center text-[10px] text-slate-500">
+                      Credenciais R2 também ficam criptografadas em AES-256.
+                    </p>
                   </div>
-                )}
-              </div>
-
-              <div className="border-t border-slate-100 pt-4">
-                <button
-                  type="button"
-                  disabled={!canStart}
-                  onClick={() => onStartSystem?.()}
-                  className={`w-full rounded-xl px-4 py-3 text-sm font-extrabold shadow-sm transition ${canStart
-                      ? "bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 text-white hover:opacity-95"
-                      : "cursor-not-allowed bg-slate-200 text-slate-500"
-                    }`}
-                >
-                  {canStart
-                    ? "Iniciar Sistema →"
-                    : "Teste e valide sua chave para Iniciar Sistema"}
-                </button>
-                <p className="mt-2 text-center text-[10px] text-slate-500">
-                  Suas chaves ficam criptografadas em AES-256 no servidor.
-                </p>
-              </div>
+                </>
+              )}
             </section>
 
             {/* Coluna Direita: Chat PilotFlow Modo Onboarding */}

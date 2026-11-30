@@ -342,12 +342,11 @@ export async function POST(request: NextRequest) {
     hasIgUserId: Boolean(workspace.integrations.ig_user_id?.trim()),
     hasFbPageId: Boolean(workspace.integrations.fb_page_id?.trim()),
     hasR2Config: Boolean(
-      (workspace.integrations.r2_account_id?.trim() &&
+      workspace.integrations.r2_account_id?.trim() &&
         workspace.integrations.has_r2_access_key &&
         workspace.integrations.has_r2_secret_key &&
         workspace.integrations.r2_bucket_name?.trim() &&
-        workspace.integrations.r2_public_url?.trim()) ||
-        workspace.integrations.using_global_r2_fallback
+        workspace.integrations.r2_public_url?.trim()
     ),
     hasTikTokConnected: Boolean(workspace.integrations.has_tiktok_token),
     topicsCount: workspace.topics.length,

@@ -35,31 +35,11 @@ export interface R2StorageConfig {
 }
 
 function getR2Client(r2Config?: R2StorageConfig) {
-  const hasCompleteCustomR2 = Boolean(
-    r2Config?.accountId?.trim() &&
-    r2Config?.accessKeyId?.trim() &&
-    r2Config?.secretAccessKey?.trim() &&
-    r2Config?.bucketName?.trim() &&
-    r2Config?.publicUrl?.trim()
-  );
-
-  const accountId = hasCompleteCustomR2
-    ? r2Config!.accountId!.trim()
-    : process.env.R2_ACCOUNT_ID?.trim();
-  const accessKeyId = hasCompleteCustomR2
-    ? r2Config!.accessKeyId!.trim()
-    : process.env.R2_ACCESS_KEY_ID?.trim();
-  const secretAccessKey = hasCompleteCustomR2
-    ? r2Config!.secretAccessKey!.trim()
-    : process.env.R2_SECRET_ACCESS_KEY?.trim();
-  const bucketName = hasCompleteCustomR2
-    ? r2Config!.bucketName!.trim()
-    : process.env.R2_BUCKET_NAME?.trim();
-  const publicUrl = (
-    hasCompleteCustomR2
-      ? r2Config!.publicUrl!.trim()
-      : process.env.R2_PUBLIC_URL?.trim() || ""
-  ).replace(/\/+$/, "");
+  const accountId = r2Config?.accountId?.trim() || "";
+  const accessKeyId = r2Config?.accessKeyId?.trim() || "";
+  const secretAccessKey = r2Config?.secretAccessKey?.trim() || "";
+  const bucketName = r2Config?.bucketName?.trim() || "";
+  const publicUrl = (r2Config?.publicUrl?.trim() || "").replace(/\/+$/, "");
 
   if (
     !accountId ||
@@ -69,8 +49,20 @@ function getR2Client(r2Config?: R2StorageConfig) {
     !publicUrl
   ) {
     throw new Error(
-      "Credenciais do Cloudflare R2 ausentes (configure na aba Integrações ou nas variáveis de ambiente)."
+      "Cloudflare R2 próprio da empresa não configurado ou incompleto. Preencha todos os 5 campos do R2 na aba Integrações."
     );
+  }
+
+  let parsedPublicUrl: URL;
+  try {
+    parsedPublicUrl = new URL(publicUrl);
+  } catch {
+    throw new Error(
+      "R2_PUBLIC_URL inválida. Informe uma URL pública completa iniciando com https://."
+    );
+  }
+  if (parsedPublicUrl.protocol !== "https:" && parsedPublicUrl.protocol !== "http:") {
+    throw new Error("R2_PUBLIC_URL deve iniciar com https://.");
   }
 
   const client = new S3Client({
@@ -102,18 +94,10 @@ export async function uploadBufferToR2(
 
 export async function testR2Connection(r2Config?: R2StorageConfig): Promise<{
   valid: boolean;
-  mode: "custom" | "global_fallback";
+  mode: "custom";
   bucket?: string;
   message: string;
 }> {
-  const hasCompleteCustomR2 = Boolean(
-    r2Config?.accountId?.trim() &&
-    r2Config?.accessKeyId?.trim() &&
-    r2Config?.secretAccessKey?.trim() &&
-    r2Config?.bucketName?.trim() &&
-    r2Config?.publicUrl?.trim()
-  );
-
   try {
     const { client, bucketName } = getR2Client(r2Config);
     await client.send(
@@ -121,16 +105,14 @@ export async function testR2Connection(r2Config?: R2StorageConfig): Promise<{
     );
     return {
       valid: true,
-      mode: hasCompleteCustomR2 ? "custom" : "global_fallback",
+      mode: "custom",
       bucket: bucketName,
-      message: hasCompleteCustomR2
-        ? `Bucket próprio "${bucketName}" conectado com sucesso.`
-        : `Usando bucket padrão do servidor ("${bucketName}").`,
+      message: `Bucket próprio "${bucketName}" conectado com sucesso.`,
     };
   } catch (err) {
     return {
       valid: false,
-      mode: hasCompleteCustomR2 ? "custom" : "global_fallback",
+      mode: "custom",
       message:
         err instanceof Error
           ? `Falha no Cloudflare R2: ${err.message}`

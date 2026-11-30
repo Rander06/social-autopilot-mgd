@@ -477,6 +477,91 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    if (action === "validate_and_save_r2") {
+      const secrets = await getCompanySecrets(targetCompanyId);
+      const accountId =
+        typeof body.r2_account_id === "string"
+          ? body.r2_account_id.trim()
+          : "";
+      const bucketName =
+        typeof body.r2_bucket_name === "string"
+          ? body.r2_bucket_name.trim()
+          : "";
+      const publicUrl =
+        typeof body.r2_public_url === "string"
+          ? body.r2_public_url.trim().replace(/\/+$/, "")
+          : "";
+      const accessKeyIdInput =
+        typeof body.r2_access_key_id === "string"
+          ? body.r2_access_key_id.trim()
+          : "";
+      const secretAccessKeyInput =
+        typeof body.r2_secret_access_key === "string"
+          ? body.r2_secret_access_key.trim()
+          : "";
+
+      const accessKeyId =
+        accessKeyIdInput || secrets.r2_config.accessKeyId || "";
+      const secretAccessKey =
+        secretAccessKeyInput || secrets.r2_config.secretAccessKey || "";
+
+      if (
+        !accountId ||
+        !bucketName ||
+        !publicUrl ||
+        !accessKeyId ||
+        !secretAccessKey
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Preencha todos os 5 campos obrigatórios do seu Cloudflare R2 (Account ID, Bucket Name, Public URL, Access Key ID e Secret Access Key).",
+          },
+          { status: 400 }
+        );
+      }
+
+      const r2Check = await testR2Connection({
+        accountId,
+        bucketName,
+        publicUrl,
+        accessKeyId,
+        secretAccessKey,
+      });
+
+      if (!r2Check.valid) {
+        return NextResponse.json(
+          { error: r2Check.message },
+          { status: 400 }
+        );
+      }
+
+      const integrations = await saveCompanyIntegrations(
+        targetCompanyId,
+        {
+          r2_account_id: accountId,
+          r2_bucket_name: bucketName,
+          r2_public_url: publicUrl,
+          r2_access_key_id: accessKeyId,
+          r2_secret_access_key: secretAccessKey,
+        },
+        session.userId
+      );
+
+      await appendAuditLog({
+        company_id: targetCompanyId,
+        user_id: session.userId,
+        action: "R2_CONFIG_ACTIVATED",
+        details_json: { bucketName },
+      });
+
+      return NextResponse.json({
+        ok: true,
+        message: r2Check.message,
+        integrations,
+      });
+    }
+
     if (action === "save_integrations") {
       const integInput = (body.integrations || {}) as Record<string, unknown>;
       const aiKeysToValidate: Array<{

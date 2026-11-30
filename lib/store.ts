@@ -199,18 +199,18 @@ function createInitialSeedData(): InMemoryDatabase {
       company_id: "comp-mgd",
       preferred_text_ai: "GEMINI",
       preferred_image_ai: "GEMINI",
-      gemini_key_enc: encryptSecret(process.env.GEMINI_API_KEY),
-      openai_key_enc: encryptSecret(process.env.OPENAI_API_KEY),
-      anthropic_key_enc: encryptSecret(process.env.ANTHROPIC_API_KEY),
-      meta_token_enc: encryptSecret(process.env.META_ACCESS_TOKEN),
+      gemini_key_enc: null,
+      openai_key_enc: null,
+      anthropic_key_enc: null,
+      meta_token_enc: null,
       meta_token_expires_at: null,
-      ig_user_id: process.env.IG_USER_ID?.trim() || null,
-      fb_page_id: process.env.FB_PAGE_ID?.trim() || null,
-      r2_account_id: process.env.R2_ACCOUNT_ID?.trim() || null,
-      r2_access_key_id_enc: encryptSecret(process.env.R2_ACCESS_KEY_ID),
-      r2_secret_access_key_enc: encryptSecret(process.env.R2_SECRET_ACCESS_KEY),
-      r2_bucket_name: process.env.R2_BUCKET_NAME?.trim() || null,
-      r2_public_url: process.env.R2_PUBLIC_URL?.trim() || null,
+      ig_user_id: null,
+      fb_page_id: null,
+      r2_account_id: null,
+      r2_access_key_id_enc: null,
+      r2_secret_access_key_enc: null,
+      r2_bucket_name: null,
+      r2_public_url: null,
       tiktok_token_enc: null,
       tiktok_open_id: null,
       tiktok_enabled: false,
@@ -1153,20 +1153,6 @@ export function toPublicIntegrations(
   rawInteg: CompanyIntegrations
 ): CompanyIntegrationsPublic {
   const integ = unpackIntegrationsRow(rawInteg);
-  const hasCustomR2 = Boolean(
-    integ.r2_account_id?.trim() &&
-      decryptSecret(integ.r2_access_key_id_enc) &&
-      decryptSecret(integ.r2_secret_access_key_enc) &&
-      integ.r2_bucket_name?.trim() &&
-      integ.r2_public_url?.trim()
-  );
-  const hasGlobalR2 = Boolean(
-    process.env.R2_ACCOUNT_ID?.trim() &&
-      process.env.R2_ACCESS_KEY_ID?.trim() &&
-      process.env.R2_SECRET_ACCESS_KEY?.trim() &&
-      process.env.R2_BUCKET_NAME?.trim() &&
-      process.env.R2_PUBLIC_URL?.trim()
-  );
 
   return {
     company_id: integ.company_id,
@@ -1190,7 +1176,7 @@ export function toPublicIntegrations(
     r2_secret_key_mask: maskSecret(integ.r2_secret_access_key_enc),
     r2_bucket_name: integ.r2_bucket_name || "",
     r2_public_url: integ.r2_public_url || "",
-    using_global_r2_fallback: !hasCustomR2 && hasGlobalR2,
+    using_global_r2_fallback: false,
     has_tiktok_token: Boolean(decryptSecret(integ.tiktok_token_enc)),
     tiktok_open_id: integ.tiktok_open_id || "",
     tiktok_enabled: Boolean(decryptSecret(integ.tiktok_token_enc)),
@@ -1511,18 +1497,9 @@ export async function getCompanySecrets(companyId: string) {
   return {
     preferred_text_ai: integ.preferred_text_ai,
     preferred_image_ai: integ.preferred_image_ai,
-    gemini_api_key:
-      decryptSecret(integ.gemini_key_enc) ||
-      process.env.GEMINI_API_KEY?.trim() ||
-      null,
-    openai_api_key:
-      decryptSecret(integ.openai_key_enc) ||
-      process.env.OPENAI_API_KEY?.trim() ||
-      null,
-    anthropic_api_key:
-      decryptSecret(integ.anthropic_key_enc) ||
-      process.env.ANTHROPIC_API_KEY?.trim() ||
-      null,
+    gemini_api_key: decryptSecret(integ.gemini_key_enc) || null,
+    openai_api_key: decryptSecret(integ.openai_key_enc) || null,
+    anthropic_api_key: decryptSecret(integ.anthropic_key_enc) || null,
     meta_access_token: decryptSecret(integ.meta_token_enc),
     meta_token_expires_at: integ.meta_token_expires_at || null,
     ig_user_id: integ.ig_user_id?.trim() || null,

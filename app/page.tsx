@@ -1410,21 +1410,31 @@ export default function SaasAppPage() {
         workspace.integrations.has_openai_key ||
         workspace.integrations.has_anthropic_key
     );
+    const hasR2 = Boolean(
+      workspace.integrations.has_r2_access_key &&
+        workspace.integrations.has_r2_secret_key &&
+        workspace.integrations.r2_account_id?.trim() &&
+        workspace.integrations.r2_bucket_name?.trim() &&
+        workspace.integrations.r2_public_url?.trim()
+    );
+    const onboardingDone = hasKey && hasR2;
     if (assistantCompanyRef.current !== workspace.company.id) {
       assistantCompanyRef.current = workspace.company.id;
-      const scope = hasKey ? "system" : "onboarding";
+      const scope = onboardingDone ? "system" : "onboarding";
       const restored = loadStoredAssistantMessages(workspace.company.id, scope);
       setAssistantMessages(
         restored && restored.length > 0
           ? restored
-          : createInitialAssistantMessages(workspace.company.name, hasKey)
+          : createInitialAssistantMessages(workspace.company.name, onboardingDone)
       );
-      setHoldingOnboardingGate(!hasKey);
+      setHoldingOnboardingGate(!onboardingDone);
       setKeyValidatedInOnboarding(false);
-      setAssistantOpen(hasKey ? loadStoredAssistantOpen(workspace.company.id) : false);
+      setAssistantOpen(
+        onboardingDone ? loadStoredAssistantOpen(workspace.company.id) : false
+      );
       return;
     }
-    if (!hasKey) {
+    if (!onboardingDone) {
       setHoldingOnboardingGate(true);
       setKeyValidatedInOnboarding(false);
     }
@@ -1434,6 +1444,11 @@ export default function SaasAppPage() {
     workspace?.integrations.has_gemini_key,
     workspace?.integrations.has_openai_key,
     workspace?.integrations.has_anthropic_key,
+    workspace?.integrations.has_r2_access_key,
+    workspace?.integrations.has_r2_secret_key,
+    workspace?.integrations.r2_account_id,
+    workspace?.integrations.r2_bucket_name,
+    workspace?.integrations.r2_public_url,
   ]);
 
   useEffect(() => {
@@ -1446,8 +1461,15 @@ export default function SaasAppPage() {
         workspace.integrations.has_openai_key ||
         workspace.integrations.has_anthropic_key
     );
+    const hasR2 = Boolean(
+      workspace.integrations.has_r2_access_key &&
+        workspace.integrations.has_r2_secret_key &&
+        workspace.integrations.r2_account_id?.trim() &&
+        workspace.integrations.r2_bucket_name?.trim() &&
+        workspace.integrations.r2_public_url?.trim()
+    );
     const inOnboarding =
-      (user?.role !== "SUPER_ADMIN" && (!hasKey || holdingOnboardingGate)) ||
+      (user?.role !== "SUPER_ADMIN" && (!hasKey || !hasR2 || holdingOnboardingGate)) ||
       (user?.role === "SUPER_ADMIN" && previewOnboardingGate);
     const scope = inOnboarding ? "onboarding" : "system";
     saveStoredAssistantMessages(workspace.company.id, scope, assistantMessages);
@@ -1457,6 +1479,11 @@ export default function SaasAppPage() {
     workspace?.integrations.has_gemini_key,
     workspace?.integrations.has_openai_key,
     workspace?.integrations.has_anthropic_key,
+    workspace?.integrations.has_r2_access_key,
+    workspace?.integrations.has_r2_secret_key,
+    workspace?.integrations.r2_account_id,
+    workspace?.integrations.r2_bucket_name,
+    workspace?.integrations.r2_public_url,
     holdingOnboardingGate,
     previewOnboardingGate,
     user?.role,
@@ -4094,9 +4121,24 @@ export default function SaasAppPage() {
       workspace.integrations.has_openai_key ||
       workspace.integrations.has_anthropic_key
   );
+  const hasClientOwnR2 = Boolean(
+    workspace.integrations.has_r2_access_key &&
+      workspace.integrations.has_r2_secret_key &&
+      workspace.integrations.r2_account_id?.trim() &&
+      workspace.integrations.r2_bucket_name?.trim() &&
+      workspace.integrations.r2_public_url?.trim()
+  );
+  const hasAnySocialNetworkConnected = Boolean(
+    (workspace.integrations.has_meta_token &&
+      (workspace.integrations.ig_user_id?.trim() ||
+        workspace.integrations.fb_page_id?.trim())) ||
+      workspace.integrations.has_tiktok_token
+  );
+  const hasAllMandatoryIntegrations =
+    hasClientOwnAiKey && hasClientOwnR2 && hasAnySocialNetworkConnected;
   const shouldShowOnboardingGate =
     (user.role !== "SUPER_ADMIN" &&
-      (!hasClientOwnAiKey || holdingOnboardingGate)) ||
+      (!hasClientOwnAiKey || !hasClientOwnR2 || holdingOnboardingGate)) ||
     (user.role === "SUPER_ADMIN" && previewOnboardingGate);
 
   if (shouldShowOnboardingGate) {
@@ -5516,11 +5558,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       const tiktokOk = Boolean(
                         workspace.integrations.has_tiktok_token
                       );
-                      const r2Ok = Boolean(
-                        (workspace.integrations.has_r2_access_key &&
-                          workspace.integrations.r2_bucket_name) ||
-                        workspace.integrations.using_global_r2_fallback
-                      );
+                      const r2Ok = hasClientOwnR2;
                       return (
                         <>
                           <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -6766,6 +6804,30 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     )}
                   </div>
 
+                  {!hasAllMandatoryIntegrations && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                      <span>
+                        <strong>Integração pendente:</strong> para salvar
+                        assuntos no agendador automático, conecte{" "}
+                        {!hasClientOwnAiKey
+                          ? "sua Chave de IA, "
+                          : ""}
+                        {!hasClientOwnR2 ? "seu Cloudflare R2 próprio, " : ""}
+                        {!hasAnySocialNetworkConnected
+                          ? "pelo menos 1 rede social (Instagram/Facebook ou TikTok)"
+                          : ""}
+                        .
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setClientTab("integrations")}
+                        className="rounded-lg bg-amber-700 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-800"
+                      >
+                        Ir para Integrações →
+                      </button>
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
                       <input
@@ -6777,8 +6839,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </label>
                     <button
                       type="submit"
-                      disabled={savingTopic}
-                      className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-3 text-center text-xs font-bold text-white shadow-md sm:w-auto"
+                      disabled={savingTopic || !hasAllMandatoryIntegrations}
+                      className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-3 text-center text-xs font-bold text-white shadow-md disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                     >
                       {savingTopic ? "Salvando..." : "Salvar Assunto"}
                     </button>
@@ -7167,12 +7229,38 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </div>
                   )}
 
+                  {!hasAllMandatoryIntegrations && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                      <span>
+                        <strong>Integrações obrigatórias pendentes:</strong>{" "}
+                        conecte{" "}
+                        {!hasClientOwnAiKey ? "sua Chave de IA, " : ""}
+                        {!hasClientOwnR2 ? "seu Cloudflare R2 próprio, " : ""}
+                        {!hasAnySocialNetworkConnected
+                          ? "pelo menos 1 rede social (Instagram/Facebook ou TikTok)"
+                          : ""}{" "}
+                        antes de gerar ou publicar posts.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setClientTab("integrations")}
+                        className="rounded-lg bg-amber-700 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-800"
+                      >
+                        Ir para Integrações →
+                      </button>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <button
                       type="button"
-                      disabled={studioAction !== "idle" || Boolean(approvingPostId)}
+                      disabled={
+                        studioAction !== "idle" ||
+                        Boolean(approvingPostId) ||
+                        !hasAllMandatoryIntegrations
+                      }
                       onClick={() => handleRunStudio({ previewOnly: true })}
-                      className="rounded-xl border border-indigo-200 bg-indigo-50 py-3 text-xs font-extrabold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+                      className="rounded-xl border border-indigo-200 bg-indigo-50 py-3 text-xs font-extrabold text-indigo-700 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {studioAction === "generating_preview"
                         ? "Gerando Prévia..."
@@ -7180,7 +7268,11 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </button>
                     <button
                       type="button"
-                      disabled={studioAction !== "idle" || Boolean(approvingPostId)}
+                      disabled={
+                        studioAction !== "idle" ||
+                        Boolean(approvingPostId) ||
+                        !hasAllMandatoryIntegrations
+                      }
                       onClick={() =>
                         studioPreview?.draftPostId
                           ? handleApproveDraft(
@@ -7192,7 +7284,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             useEditedContent: Boolean(studioPreview),
                           })
                       }
-                      className="rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 py-3 text-xs font-extrabold text-white shadow-md disabled:opacity-60"
+                      className="rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 py-3 text-xs font-extrabold text-white shadow-md disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {studioAction === "publishing" || Boolean(approvingPostId)
                         ? "Publicando..."
@@ -8799,21 +8891,17 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   <div className="space-y-3 rounded-xl border border-cyan-200 bg-cyan-50/40 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs font-extrabold uppercase tracking-wider text-cyan-900">
-                        Cloudflare R2 Storage (Hospedagem de Mídias)
+                        Cloudflare R2 Storage (Obrigatório • Próprio)
                       </p>
                       <span
-                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${workspace.integrations.has_r2_access_key &&
-                          workspace.integrations.r2_bucket_name
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${hasClientOwnR2
                           ? "bg-emerald-100 text-emerald-800"
-                          : "bg-slate-200 text-slate-700"
+                          : "bg-rose-100 text-rose-800"
                           }`}
                       >
-                        {workspace.integrations.has_r2_access_key &&
-                          workspace.integrations.r2_bucket_name
+                        {hasClientOwnR2
                           ? "R2 Próprio Conectado"
-                          : workspace.integrations.using_global_r2_fallback
-                            ? "Usando R2 Padrão do Servidor"
-                            : "Não Configurado"}
+                          : "Obrigatório • Pendente"}
                       </span>
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -8872,9 +8960,10 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         />
                       </div>
                     </div>
-                    <p className="text-[11px] text-slate-500">
-                      Se o cliente deixar em branco, o sistema usa automaticamente
-                      o bucket padrão da agência.
+                    <p className="text-[11px] text-cyan-900/90">
+                      Obrigatório: todas as artes, fotos e vídeos MP4 são
+                      salvos exclusivamente no seu próprio bucket R2 (10 GB/mês
+                      grátis na Cloudflare).
                     </p>
                   </div>
 
@@ -9149,9 +9238,10 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           cole as duas chaves geradas.
                         </li>
                       </ol>
-                      <p className="mt-1.5 text-[11px] text-cyan-900/80">
-                        * Se o cliente deixar o R2 em branco, o sistema usa
-                        automaticamente o bucket padrão da agência.
+                      <p className="mt-1.5 text-[11px] text-cyan-900/90">
+                        * Campo obrigatório: o sistema salva todas as suas
+                        mídias exclusivamente no seu próprio bucket R2 (10
+                        GB/mês grátis).
                       </p>
                     </div>
 

@@ -179,6 +179,41 @@ async function runPostPipeline(params: {
     publishTargets.fb_stories ||
     publishTargets.fb_reels;
 
+  const hasAnyClientAiKey = Boolean(
+    secrets.gemini_api_key?.trim() ||
+      secrets.openai_api_key?.trim() ||
+      secrets.anthropic_api_key?.trim()
+  );
+  if (!hasAnyClientAiKey) {
+    throw new Error(
+      "Nenhuma chave de IA própria configurada nesta empresa. Cadastre sua chave (Gemini, OpenAI ou Claude) na aba Integrações."
+    );
+  }
+
+  const hasCompleteClientR2 = Boolean(
+    secrets.r2_config.accountId?.trim() &&
+      secrets.r2_config.accessKeyId?.trim() &&
+      secrets.r2_config.secretAccessKey?.trim() &&
+      secrets.r2_config.bucketName?.trim() &&
+      secrets.r2_config.publicUrl?.trim()
+  );
+  if (!hasCompleteClientR2) {
+    throw new Error(
+      "Cloudflare R2 próprio da empresa não configurado ou desconectado. Preencha os 5 campos do seu R2 na aba Integrações antes de gerar ou publicar."
+    );
+  }
+
+  const hasMetaConnected = Boolean(
+    secrets.meta_access_token?.trim() &&
+      (secrets.ig_user_id?.trim() || secrets.fb_page_id?.trim())
+  );
+  const hasTikTokConnected = Boolean(secrets.tiktok_enabled);
+  if (!hasMetaConnected && !hasTikTokConnected) {
+    throw new Error(
+      "Nenhuma rede social conectada (Instagram/Facebook ou TikTok). Conecte suas redes na aba Integrações antes de criar ou publicar posts."
+    );
+  }
+
   if (
     !params.previewOnly &&
     !params.saveAsDraft &&
