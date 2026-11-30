@@ -94,19 +94,23 @@ export function DoubleConfirmDeleteModal({
 
           <p className="text-slate-600">{request.description}</p>
 
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50/60 p-3 text-xs font-bold text-rose-950">
+          <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50/60 p-3 text-xs font-bold text-rose-950">
             <input
               type="checkbox"
               checked={checked}
               disabled={submitting}
               onChange={(e) => setChecked(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 rounded border-rose-300 text-rose-600 focus:ring-rose-500"
+              aria-label={
+                request.confirmCheckboxLabel ||
+                "Sim, tenho certeza e desejo confirmar esta exclusão permanente."
+              }
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-rose-300 text-rose-600 focus:ring-rose-500 disabled:cursor-not-allowed"
             />
             <span>
               {request.confirmCheckboxLabel ||
                 "Sim, tenho certeza e desejo confirmar esta exclusão permanente."}
             </span>
-          </label>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/80 px-5 py-3.5">
