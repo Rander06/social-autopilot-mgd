@@ -8,6 +8,10 @@ import {
   ONBOARDING_DAILY_LIMIT,
 } from "@/lib/assistant-knowledge";
 import { AIProvider, CompanyIntegrationsPublic } from "@/lib/types";
+import {
+  DoubleConfirmDeleteModal,
+  DoubleConfirmRequest,
+} from "./DoubleConfirmDeleteModal";
 
 const TAB_LABELS: Record<AssistantNavigationTarget, string> = {
   dashboard: "Dashboard",
@@ -266,6 +270,8 @@ export function AjudaIAClient({
   const LOAD_MORE_STEP = 8;
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_MESSAGES);
   const [applyingDraftId, setApplyingDraftId] = useState<string | null>(null);
+  const [deleteConfirmRequest, setDeleteConfirmRequest] =
+    useState<DoubleConfirmRequest | null>(null);
 
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
@@ -1312,17 +1318,23 @@ export function AjudaIAClient({
                 <button
                   type="button"
                   onClick={() => {
-                    if (
-                      typeof window !== "undefined" &&
-                      !window.confirm(
-                        "Deseja limpar o histórico desta conversa e recomeçar das opções iniciais?"
-                      )
-                    ) {
-                      return;
-                    }
-                    const fresh = createInitialAssistantMessages(companyName, true);
-                    saveStoredAssistantMessages(companyId, "system", fresh);
-                    setMessages(fresh);
+                    setDeleteConfirmRequest({
+                      title: "Limpar histórico do chat",
+                      itemName: "Conversa atual da Ajuda IA",
+                      description:
+                        "Todas as mensagens desta conversa serão removidas e o chat voltará às opções iniciais.",
+                      confirmCheckboxLabel:
+                        "Sim, desejo limpar o histórico desta conversa.",
+                      confirmButtonLabel: "Confirmar Limpeza",
+                      onConfirm: () => {
+                        const fresh = createInitialAssistantMessages(
+                          companyName,
+                          true
+                        );
+                        saveStoredAssistantMessages(companyId, "system", fresh);
+                        setMessages(fresh);
+                      },
+                    });
                   }}
                   className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-bold text-slate-300 hover:bg-slate-700 hover:text-white"
                   title="Limpar conversa"
@@ -1343,6 +1355,11 @@ export function AjudaIAClient({
           {renderChatBody(true)}
         </div>
       )}
+
+      <DoubleConfirmDeleteModal
+        request={deleteConfirmRequest}
+        onClose={() => setDeleteConfirmRequest(null)}
+      />
     </>
   );
 }

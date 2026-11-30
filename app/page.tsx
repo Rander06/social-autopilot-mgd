@@ -49,6 +49,10 @@ import {
 import { ImageLightboxModal } from "./components/ImageLightboxModal";
 import { SearchableSelect } from "./components/SearchableSelect";
 import {
+  DoubleConfirmDeleteModal,
+  DoubleConfirmRequest,
+} from "./components/DoubleConfirmDeleteModal";
+import {
   AssistantChatMessage,
   AssistantNavigationTarget,
   AssistantTopicDraft,
@@ -1322,6 +1326,8 @@ export default function SaasAppPage() {
   );
   const [savingAdminReels, setSavingAdminReels] = useState(false);
   const [showAdminReelsGuide, setShowAdminReelsGuide] = useState(false);
+  const [deleteConfirmRequest, setDeleteConfirmRequest] =
+    useState<DoubleConfirmRequest | null>(null);
 
   // Auth screen states (Entrar / Criar Conta / Recuperar Senha)
   const [authScreen, setAuthScreen] = useState<"login" | "register" | "recovery">(
@@ -2277,44 +2283,58 @@ export default function SaasAppPage() {
     }
   }
 
-  async function handleRemoveBrandLogo(variant: "light" | "dark") {
+  function handleRemoveBrandLogo(variant: "light" | "dark") {
     if (!workspace || !brandForm) return;
-    setSavingBrand(true);
-    setGlobalNotice(null);
-    try {
-      const updatedBrand =
-        variant === "dark"
-          ? { ...brandForm, logo_dark_url: null }
-          : { ...brandForm, logo_url: null };
-      const res = await fetch("/api/saas/state", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "save_brand",
-          companyId: workspace.company.id,
-          brand: updatedBrand,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setBrandForm(data.brand);
-      setWorkspace({ ...workspace, brand: data.brand });
-      setGlobalNotice({
-        type: "success",
-        text:
-          variant === "dark"
-            ? "Logomarca de fundo escuro removida."
-            : "Logomarca de fundo claro removida.",
-      });
-    } catch (err) {
-      setGlobalNotice({
-        type: "error",
-        text:
-          err instanceof Error ? err.message : "Erro ao remover logomarca.",
-      });
-    } finally {
-      setSavingBrand(false);
-    }
+    const label =
+      variant === "dark" ? "Logo para Fundo Escuro" : "Logo para Fundo Claro";
+    setDeleteConfirmRequest({
+      title: "Remover logomarca da empresa",
+      itemName: label,
+      description:
+        "A logomarca deixará de ser aplicada automaticamente nas novas artes e vídeos gerados pela empresa.",
+      confirmCheckboxLabel: `Sim, desejo remover a ${label} desta empresa.`,
+      confirmButtonLabel: "Confirmar Remoção",
+      onConfirm: async () => {
+        setSavingBrand(true);
+        setGlobalNotice(null);
+        try {
+          const updatedBrand =
+            variant === "dark"
+              ? { ...brandForm, logo_dark_url: null }
+              : { ...brandForm, logo_url: null };
+          const res = await fetch("/api/saas/state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "save_brand",
+              companyId: workspace.company.id,
+              brand: updatedBrand,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error);
+          setBrandForm(data.brand);
+          setWorkspace({ ...workspace, brand: data.brand });
+          setGlobalNotice({
+            type: "success",
+            text:
+              variant === "dark"
+                ? "Logomarca de fundo escuro removida."
+                : "Logomarca de fundo claro removida.",
+          });
+        } catch (err) {
+          setGlobalNotice({
+            type: "error",
+            text:
+              err instanceof Error
+                ? err.message
+                : "Erro ao remover logomarca.",
+          });
+        } finally {
+          setSavingBrand(false);
+        }
+      },
+    });
   }
 
   async function handleSaveIntegrations(e: React.FormEvent) {
@@ -2388,132 +2408,136 @@ export default function SaasAppPage() {
     }
   }
 
-  async function handleRemoveAiKey(provider: AIProvider) {
+  function handleRemoveAiKey(provider: AIProvider) {
     if (!workspace || savingInteg) return;
     const label =
       provider === "GEMINI"
-        ? "Gemini"
+        ? "Google Gemini"
         : provider === "OPENAI"
-          ? "OpenAI"
+          ? "OpenAI (ChatGPT)"
           : "Anthropic Claude";
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        `Tem certeza que deseja remover a chave da ${label} desta empresa?`
-      )
-    ) {
-      return;
-    }
-    setSavingInteg(true);
-    setGlobalNotice(null);
-    try {
-      const nextPreferred: AIProvider =
-        integTextAi === provider
-          ? provider !== "OPENAI" && workspace.integrations.has_openai_key
-            ? "OPENAI"
-            : provider !== "GEMINI" && workspace.integrations.has_gemini_key
-              ? "GEMINI"
-              : provider === "GEMINI"
+
+    setDeleteConfirmRequest({
+      title: "Remover chave de API de IA",
+      itemName: label,
+      description:
+        "Os serviços configurados para esse provedor serão movidos para outra IA ativa. Se nenhuma outra chave restar na empresa, o sistema voltará para a Tela Inicial de Ativação.",
+      confirmCheckboxLabel: `Sim, tenho certeza e desejo remover a chave da ${label}.`,
+      confirmButtonLabel: "Remover Chave",
+      onConfirm: async () => {
+        setSavingInteg(true);
+        setGlobalNotice(null);
+        try {
+          const nextPreferred: AIProvider =
+            integTextAi === provider
+              ? provider !== "OPENAI" && workspace.integrations.has_openai_key
                 ? "OPENAI"
-                : "GEMINI"
-          : integTextAi;
+                : provider !== "GEMINI" && workspace.integrations.has_gemini_key
+                  ? "GEMINI"
+                  : provider === "GEMINI"
+                    ? "OPENAI"
+                    : "GEMINI"
+              : integTextAi;
 
-      const fallbackTextPref: AIServicePreference =
-        nextPreferred === "OPENAI"
-          ? { provider: "OPENAI", model: "gpt-4.1-mini" }
-          : { provider: "GEMINI", model: "gemini-3.8-flash" };
+          const fallbackTextPref: AIServicePreference =
+            nextPreferred === "OPENAI"
+              ? { provider: "OPENAI", model: "gpt-4.1-mini" }
+              : { provider: "GEMINI", model: "gemini-3.8-flash" };
 
-      const fallbackImgProvider: "GEMINI" | "OPENAI" =
-        provider === "GEMINI"
-          ? "OPENAI"
-          : provider === "OPENAI"
-            ? "GEMINI"
-            : "GEMINI";
+          const fallbackImgProvider: "GEMINI" | "OPENAI" =
+            provider === "GEMINI"
+              ? "OPENAI"
+              : provider === "OPENAI"
+                ? "GEMINI"
+                : "GEMINI";
 
-      const isMatchingRemoved = (p: string) =>
-        p === provider || (provider === "OPENAI" && p === "OPENAI_MINI");
+          const isMatchingRemoved = (p: string) =>
+            p === provider || (provider === "OPENAI" && p === "OPENAI_MINI");
 
-      const updatedServicePrefs: Record<AIServiceKey, AIServicePreference> = {
-        ...integServicePrefs,
-      };
-      for (const def of AI_SERVICE_DEFINITIONS) {
-        const cur = updatedServicePrefs[def.key];
-        if (!cur || !isMatchingRemoved(cur.provider)) continue;
-        if (def.category === "image") {
-          updatedServicePrefs[def.key] =
-            fallbackImgProvider === "OPENAI"
-              ? { provider: "OPENAI", model: "chatgpt-image-latest" }
-              : {
-                  provider: "GEMINI",
-                  model:
-                    def.key === "photo_enhance"
-                      ? "gemini-3.1-flash-image"
-                      : "gemini-3-pro-image",
-                };
-        } else {
-          updatedServicePrefs[def.key] = { ...fallbackTextPref };
+          const updatedServicePrefs: Record<AIServiceKey, AIServicePreference> = {
+            ...integServicePrefs,
+          };
+          for (const def of AI_SERVICE_DEFINITIONS) {
+            const cur = updatedServicePrefs[def.key];
+            if (!cur || !isMatchingRemoved(cur.provider)) continue;
+            if (def.category === "image") {
+              updatedServicePrefs[def.key] =
+                fallbackImgProvider === "OPENAI"
+                  ? { provider: "OPENAI", model: "chatgpt-image-latest" }
+                  : {
+                      provider: "GEMINI",
+                      model:
+                        def.key === "photo_enhance"
+                          ? "gemini-3.1-flash-image"
+                          : "gemini-3-pro-image",
+                    };
+            } else {
+              updatedServicePrefs[def.key] = { ...fallbackTextPref };
+            }
+          }
+
+          const integrationsPayload: Record<string, unknown> = {
+            preferred_text_ai: toLegacyTextProvider(
+              updatedServicePrefs.post_copy.provider
+            ),
+            preferred_image_ai: toLegacyImageProvider(
+              updatedServicePrefs.creative_image.provider
+            ),
+            ai_service_preferences: updatedServicePrefs,
+          };
+          if (provider === "GEMINI") integrationsPayload.gemini_api_key = "";
+          if (provider === "OPENAI") integrationsPayload.openai_api_key = "";
+          if (provider === "CLAUDE") integrationsPayload.anthropic_api_key = "";
+
+          const res = await fetch("/api/saas/state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "save_integrations",
+              companyId: workspace.company.id,
+              integrations: integrationsPayload,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Erro ao remover chave.");
+
+          setWorkspace({ ...workspace, integrations: data.integrations });
+          setIntegTextAi(nextPreferred);
+          setIntegServicePrefs(
+            resolveCompanyAIServicePreferences(data.integrations)
+          );
+          if (provider === "GEMINI") setIntegGeminiKey("");
+          if (provider === "OPENAI") setIntegOpenAiKey("");
+          if (provider === "CLAUDE") setIntegAnthropicKey("");
+
+          setGlobalNotice({
+            type: "success",
+            text: `Chave ${label} removida com sucesso!`,
+          });
+
+          const stillHasClientAi = Boolean(
+            data.integrations?.has_gemini_key ||
+              data.integrations?.has_openai_key ||
+              data.integrations?.has_anthropic_key
+          );
+          if (!stillHasClientAi) {
+            setKeyValidatedInOnboarding(false);
+            setHoldingOnboardingGate(true);
+            setAssistantMessages(
+              createInitialAssistantMessages(workspace.company.name, false)
+            );
+          }
+        } catch (err) {
+          setGlobalNotice({
+            type: "error",
+            text:
+              err instanceof Error ? err.message : "Erro ao remover chave.",
+          });
+        } finally {
+          setSavingInteg(false);
         }
-      }
-
-      const integrationsPayload: Record<string, unknown> = {
-        preferred_text_ai: toLegacyTextProvider(
-          updatedServicePrefs.post_copy.provider
-        ),
-        preferred_image_ai: toLegacyImageProvider(
-          updatedServicePrefs.creative_image.provider
-        ),
-        ai_service_preferences: updatedServicePrefs,
-      };
-      if (provider === "GEMINI") integrationsPayload.gemini_api_key = "";
-      if (provider === "OPENAI") integrationsPayload.openai_api_key = "";
-      if (provider === "CLAUDE") integrationsPayload.anthropic_api_key = "";
-
-      const res = await fetch("/api/saas/state", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "save_integrations",
-          companyId: workspace.company.id,
-          integrations: integrationsPayload,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Erro ao remover chave.");
-
-      setWorkspace({ ...workspace, integrations: data.integrations });
-      setIntegTextAi(nextPreferred);
-      setIntegServicePrefs(
-        resolveCompanyAIServicePreferences(data.integrations)
-      );
-      if (provider === "GEMINI") setIntegGeminiKey("");
-      if (provider === "OPENAI") setIntegOpenAiKey("");
-      if (provider === "CLAUDE") setIntegAnthropicKey("");
-
-      setGlobalNotice({
-        type: "success",
-        text: `Chave ${label} removida com sucesso!`,
-      });
-
-      const stillHasClientAi = Boolean(
-        data.integrations?.has_gemini_key ||
-          data.integrations?.has_openai_key ||
-          data.integrations?.has_anthropic_key
-      );
-      if (!stillHasClientAi) {
-        setKeyValidatedInOnboarding(false);
-        setHoldingOnboardingGate(true);
-        setAssistantMessages(
-          createInitialAssistantMessages(workspace.company.name, false)
-        );
-      }
-    } catch (err) {
-      setGlobalNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : "Erro ao remover chave.",
-      });
-    } finally {
-      setSavingInteg(false);
-    }
+      },
+    });
   }
 
   async function handleTestIntegrations() {
@@ -2743,41 +2767,55 @@ export default function SaasAppPage() {
     }
   }
 
-  async function handleDeleteTopicCategory(cat: TopicCategory) {
+  function handleDeleteTopicCategory(cat: TopicCategory) {
     if (!workspace) return;
-    setSavingCategory(true);
-    setGlobalNotice(null);
-    try {
-      const res = await fetch("/api/saas/state", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "delete_topic_category",
-          companyId: workspace.company.id,
-          categoryId: cat.id,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Erro ao excluir categoria.");
-      if (
-        normalizeCategoryBasic(topicCategoryName) ===
-        normalizeCategoryBasic(cat.name)
-      ) {
-        setTopicCategoryName("");
-      }
-      await loadState(workspace.company.id);
-      setGlobalNotice({
-        type: "success",
-        text: `Categoria "${cat.name}" excluída.`,
-      });
-    } catch (err) {
-      setGlobalNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : "Erro ao excluir categoria.",
-      });
-    } finally {
-      setSavingCategory(false);
-    }
+    setDeleteConfirmRequest({
+      title: "Excluir categoria de assunto",
+      itemName: cat.name,
+      description:
+        "Esta categoria será removida permanentemente da organização de assuntos da empresa.",
+      confirmCheckboxLabel: `Sim, desejo excluir a categoria "${cat.name}".`,
+      confirmButtonLabel: "Excluir Categoria",
+      onConfirm: async () => {
+        setSavingCategory(true);
+        setGlobalNotice(null);
+        try {
+          const res = await fetch("/api/saas/state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "delete_topic_category",
+              companyId: workspace.company.id,
+              categoryId: cat.id,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok)
+            throw new Error(data.error || "Erro ao excluir categoria.");
+          if (
+            normalizeCategoryBasic(topicCategoryName) ===
+            normalizeCategoryBasic(cat.name)
+          ) {
+            setTopicCategoryName("");
+          }
+          await loadState(workspace.company.id);
+          setGlobalNotice({
+            type: "success",
+            text: `Categoria "${cat.name}" excluída.`,
+          });
+        } catch (err) {
+          setGlobalNotice({
+            type: "error",
+            text:
+              err instanceof Error
+                ? err.message
+                : "Erro ao excluir categoria.",
+          });
+        } finally {
+          setSavingCategory(false);
+        }
+      },
+    });
   }
 
   async function handleSaveTopic(e: React.FormEvent) {
@@ -2843,21 +2881,37 @@ export default function SaasAppPage() {
     }
   }
 
-  async function handleDeleteTopic(topicId: string) {
+  function handleDeleteTopic(topicId: string) {
     if (!workspace) return;
-    const res = await fetch("/api/saas/state", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "delete_topic",
-        companyId: workspace.company.id,
-        topicId,
-      }),
+    const topicTarget = workspace.topics.find((t) => t.id === topicId);
+    const topicName = topicTarget?.title || topicId;
+    setDeleteConfirmRequest({
+      title: "Excluir assunto agendado",
+      itemName: topicName,
+      description:
+        "O assunto, o prompt configurado, a agenda automática e a fila de fotos vinculada a ele serão excluídos permanentemente (os posts já publicados continuam no Histórico).",
+      confirmCheckboxLabel: `Sim, tenho certeza e desejo excluir definitivamente o assunto "${topicName}".`,
+      confirmButtonLabel: "Excluir Assunto",
+      onConfirm: async () => {
+        const res = await fetch("/api/saas/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "delete_topic",
+            companyId: workspace.company.id,
+            topicId,
+          }),
+        });
+        if (res.ok) {
+          await loadState(workspace.company.id);
+          if (editingTopicId === topicId) startNewTopic();
+          setGlobalNotice({
+            type: "success",
+            text: `Assunto "${topicName}" excluído.`,
+          });
+        }
+      },
     });
-    if (res.ok) {
-      await loadState(workspace.company.id);
-      if (editingTopicId === topicId) startNewTopic();
-    }
   }
 
   async function handleUploadTopicPhoto(topicId: string, file: File) {
@@ -2894,18 +2948,29 @@ export default function SaasAppPage() {
     }
   }
 
-  async function handleDeleteTopicPhoto(photoId: string) {
+  function handleDeleteTopicPhoto(photoId: string) {
     if (!workspace) return;
-    await fetch("/api/saas/state", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "delete_topic_photo",
-        companyId: workspace.company.id,
-        photoId,
-      }),
+    setDeleteConfirmRequest({
+      title: "Excluir foto da fila do produto",
+      itemName: "Foto do produto na fila sem repetição",
+      description:
+        "Esta foto será removida da fila automática deste assunto e não será mais usada nas próximas publicações.",
+      confirmCheckboxLabel:
+        "Sim, desejo excluir esta foto da fila do produto.",
+      confirmButtonLabel: "Excluir Foto",
+      onConfirm: async () => {
+        await fetch("/api/saas/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "delete_topic_photo",
+            companyId: workspace.company.id,
+            photoId,
+          }),
+        });
+        await loadState(workspace.company.id);
+      },
     });
-    await loadState(workspace.company.id);
   }
 
   function handleSelectStudioTopic(topicId: string) {
@@ -3321,44 +3386,60 @@ export default function SaasAppPage() {
     }
   }
 
-  async function handleDeleteDraft(postId: string) {
+  function handleDeleteDraft(postId: string) {
     if (!workspace) return;
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm("Deseja realmente excluir este rascunho?")
-    ) {
-      return;
-    }
-    setDeletingPostId(postId);
-    setGlobalNotice(null);
-    try {
-      const res = await fetch("/api/saas/state", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "delete_draft_post",
-          companyId: workspace.company.id,
-          postId,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      if (studioPreview?.draftPostId === postId) {
-        setStudioPreview(null);
-      }
-      await loadState(workspace.company.id);
-      setGlobalNotice({
-        type: "success",
-        text: "Rascunho excluído com sucesso.",
-      });
-    } catch (err) {
-      setGlobalNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : "Erro ao excluir rascunho.",
-      });
-    } finally {
-      setDeletingPostId(null);
-    }
+    const matchedPost = workspace.posts.find((p) => p.id === postId);
+    const draftLabel =
+      matchedPost?.headline ||
+      (studioPreview?.draftPostId === postId
+        ? studioPreview.post.headline_arte
+        : "") ||
+      postId;
+
+    setDeleteConfirmRequest({
+      title: "Excluir rascunho permanentemente",
+      itemName: draftLabel,
+      description:
+        "Este rascunho pendente de aprovação será apagado definitivamente e não poderá ser recuperado.",
+      confirmCheckboxLabel:
+        "Sim, tenho certeza e desejo excluir este rascunho.",
+      confirmButtonLabel: "Excluir Rascunho",
+      onConfirm: async () => {
+        setDeletingPostId(postId);
+        setGlobalNotice(null);
+        try {
+          const res = await fetch("/api/saas/state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "delete_draft_post",
+              companyId: workspace.company.id,
+              postId,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error);
+          if (studioPreview?.draftPostId === postId) {
+            setStudioPreview(null);
+          }
+          await loadState(workspace.company.id);
+          setGlobalNotice({
+            type: "success",
+            text: "Rascunho excluído com sucesso.",
+          });
+        } catch (err) {
+          setGlobalNotice({
+            type: "error",
+            text:
+              err instanceof Error
+                ? err.message
+                : "Erro ao excluir rascunho.",
+          });
+        } finally {
+          setDeletingPostId(null);
+        }
+      },
+    });
   }
 
   async function handleApproveDraft(
@@ -10380,6 +10461,11 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
           onClose={() => setLightboxState(null)}
         />
       )}
+
+      <DoubleConfirmDeleteModal
+        request={deleteConfirmRequest}
+        onClose={() => setDeleteConfirmRequest(null)}
+      />
     </div>
   );
 }

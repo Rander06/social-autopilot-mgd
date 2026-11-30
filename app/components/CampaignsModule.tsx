@@ -24,6 +24,10 @@ import { CampaignsReportCharts } from "./CampaignsReportCharts";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import { SearchableSelect } from "./SearchableSelect";
 import {
+  DoubleConfirmDeleteModal,
+  DoubleConfirmRequest,
+} from "./DoubleConfirmDeleteModal";
+import {
   buildCampaignAdSetGroups,
   buildDateRangeList,
   buildPostCategoryOptions,
@@ -459,6 +463,8 @@ export function BoostCampaignModal({
     },
   ]);
   const [showPostPicker, setShowPostPicker] = useState(false);
+  const [deleteConfirmRequest, setDeleteConfirmRequest] =
+    useState<DoubleConfirmRequest | null>(null);
 
   const hasAnyStoryImage = selectedCreatives.some((c) =>
     Boolean(
@@ -887,9 +893,21 @@ export function BoostCampaignModal({
                         <button
                           type="button"
                           onClick={() =>
-                            setSelectedCreatives((prev) =>
-                              prev.filter((_, cIdx) => cIdx !== idx)
-                            )
+                            setDeleteConfirmRequest({
+                              title: "Remover criativo da campanha",
+                              itemName:
+                                item.headline || item.post.headline || "Criativo",
+                              description:
+                                "Este anúncio será removido da lista de criativos que serão criados nesta campanha.",
+                              confirmCheckboxLabel:
+                                "Sim, desejo remover este criativo da lista.",
+                              confirmButtonLabel: "Remover Criativo",
+                              onConfirm: () => {
+                                setSelectedCreatives((prev) =>
+                                  prev.filter((_, cIdx) => cIdx !== idx)
+                                );
+                              },
+                            })
                           }
                           className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
                         >
@@ -1584,6 +1602,11 @@ export function BoostCampaignModal({
           </div>
         </div>
       </div>
+
+      <DoubleConfirmDeleteModal
+        request={deleteConfirmRequest}
+        onClose={() => setDeleteConfirmRequest(null)}
+      />
     </div>
   );
 }
@@ -3278,6 +3301,8 @@ export function CampaignsPanel({
     images: string[];
     title: string;
   } | null>(null);
+  const [deleteConfirmRequest, setDeleteConfirmRequest] =
+    useState<DoubleConfirmRequest | null>(null);
 
   // Formulário de Conta de Anúncios & Perfil decide() (fechado por padrão)
   const [accountFormMode, setAccountFormMode] = useState<
@@ -3579,48 +3604,50 @@ export function CampaignsPanel({
     }
   }
 
-  async function handleDeleteAdAccount(acc: AdAccountConfig) {
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        `Remover a conta "${acc.account_name}" (${acc.ad_account_id}) desta empresa? Campanhas já criadas permanecem no histórico.`
-      )
-    ) {
-      return;
-    }
-    setBusyAction(`delete-acc-${acc.id}`);
-    setNotice(null);
-    try {
-      const res = await fetch("/api/ads", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "delete_ad_account",
-          companyId,
-          accountRowId: acc.id,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Erro ao remover conta.");
-      if (editingAccountRowId === acc.id || accId === acc.ad_account_id) {
-        resetAndCloseAccountForm();
-      }
-      if (accountFilter === acc.ad_account_id) {
-        setAccountFilter("ALL");
-      }
-      await fetchAdsState();
-      setNotice({
-        type: "success",
-        text: `Conta "${acc.account_name}" removida da lista desta empresa.`,
-      });
-    } catch (err) {
-      setNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : "Erro ao remover conta.",
-      });
-    } finally {
-      setBusyAction(null);
-    }
+  function handleDeleteAdAccount(acc: AdAccountConfig) {
+    setDeleteConfirmRequest({
+      title: "Remover conta de anúncios",
+      itemName: `${acc.account_name} (${acc.ad_account_id})`,
+      description:
+        "A conta de anúncios será removida da lista desta empresa (campanhas já criadas na Meta Ads permanecem no histórico).",
+      confirmCheckboxLabel: `Sim, desejo remover a conta "${acc.account_name}".`,
+      confirmButtonLabel: "Remover Conta",
+      onConfirm: async () => {
+        setBusyAction(`delete-acc-${acc.id}`);
+        setNotice(null);
+        try {
+          const res = await fetch("/api/ads", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "delete_ad_account",
+              companyId,
+              accountRowId: acc.id,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Erro ao remover conta.");
+          if (editingAccountRowId === acc.id || accId === acc.ad_account_id) {
+            resetAndCloseAccountForm();
+          }
+          if (accountFilter === acc.ad_account_id) {
+            setAccountFilter("ALL");
+          }
+          await fetchAdsState();
+          setNotice({
+            type: "success",
+            text: `Conta "${acc.account_name}" removida da lista desta empresa.`,
+          });
+        } catch (err) {
+          setNotice({
+            type: "error",
+            text: err instanceof Error ? err.message : "Erro ao remover conta.",
+          });
+        } finally {
+          setBusyAction(null);
+        }
+      },
+    });
   }
 
   async function handleRefreshMetrics() {
@@ -3759,6 +3786,37 @@ export function CampaignsPanel({
     cmp: AdCampaignRecord,
     nextStatus: "ACTIVE" | "PAUSED" | "ARCHIVED"
   ) {
+    const executeToggle = async () => {
+      setBusyAction(`status-${cmp.id}`);
+      setNotice(null);
+      try {
+        const res = await fetch("/api/ads", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "toggle_status",
+            companyId,
+            campaignId: cmp.id,
+            status: nextStatus,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Erro ao alterar status.");
+        await fetchAdsState();
+        setNotice({
+          type: "success",
+          text: `Campanha "${cmp.name}" alterada para ${nextStatus}.`,
+        });
+      } catch (err) {
+        setNotice({
+          type: "error",
+          text: err instanceof Error ? err.message : "Erro ao alterar status.",
+        });
+      } finally {
+        setBusyAction(null);
+      }
+    };
+
     if (
       nextStatus === "ACTIVE" &&
       typeof window !== "undefined" &&
@@ -3771,42 +3829,21 @@ export function CampaignsPanel({
     ) {
       return;
     }
-    if (
-      nextStatus === "ARCHIVED" &&
-      typeof window !== "undefined" &&
-      !window.confirm(`Tem certeza que deseja arquivar "${cmp.name}"?`)
-    ) {
+
+    if (nextStatus === "ARCHIVED") {
+      setDeleteConfirmRequest({
+        title: "Arquivar campanha na Meta Ads",
+        itemName: cmp.name,
+        description:
+          "A campanha será arquivada permanentemente na Meta Ads e encerrada no monitoramento.",
+        confirmCheckboxLabel: `Sim, tenho certeza e desejo arquivar "${cmp.name}".`,
+        confirmButtonLabel: "Arquivar Campanha",
+        onConfirm: executeToggle,
+      });
       return;
     }
 
-    setBusyAction(`status-${cmp.id}`);
-    setNotice(null);
-    try {
-      const res = await fetch("/api/ads", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "toggle_status",
-          companyId,
-          campaignId: cmp.id,
-          status: nextStatus,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Erro ao alterar status.");
-      await fetchAdsState();
-      setNotice({
-        type: "success",
-        text: `Campanha "${cmp.name}" alterada para ${nextStatus}.`,
-      });
-    } catch (err) {
-      setNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : "Erro ao alterar status.",
-      });
-    } finally {
-      setBusyAction(null);
-    }
+    await executeToggle();
   }
 
   function handleScaleCampaignBudget(params: {
@@ -3845,40 +3882,45 @@ export function CampaignsPanel({
     });
   }
 
-  async function handleDeleteCampaign(cmp: AdCampaignRecord) {
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(`Remover o registro "${cmp.name}" do painel?`)
-    ) {
-      return;
-    }
-    setBusyAction(`delete-${cmp.id}`);
-    setNotice(null);
-    try {
-      const res = await fetch("/api/ads", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "delete_campaign",
-          companyId,
-          campaignId: cmp.id,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Erro ao excluir registro.");
-      await fetchAdsState();
-      setNotice({
-        type: "success",
-        text: `Registro "${cmp.name}" removido do painel.`,
-      });
-    } catch (err) {
-      setNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : "Erro ao excluir.",
-      });
-    } finally {
-      setBusyAction(null);
-    }
+  function handleDeleteCampaign(cmp: AdCampaignRecord) {
+    setDeleteConfirmRequest({
+      title: "Excluir registro de campanha",
+      itemName: cmp.name,
+      description:
+        "O registro desta campanha e seus dados vinculados serão removidos do painel do PilotFlow.",
+      confirmCheckboxLabel: `Sim, desejo excluir permanentemente "${cmp.name}" do painel.`,
+      confirmButtonLabel: "Excluir Campanha",
+      onConfirm: async () => {
+        setBusyAction(`delete-${cmp.id}`);
+        setNotice(null);
+        try {
+          const res = await fetch("/api/ads", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "delete_campaign",
+              companyId,
+              campaignId: cmp.id,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok)
+            throw new Error(data.error || "Erro ao excluir registro.");
+          await fetchAdsState();
+          setNotice({
+            type: "success",
+            text: `Registro "${cmp.name}" removido do painel.`,
+          });
+        } catch (err) {
+          setNotice({
+            type: "error",
+            text: err instanceof Error ? err.message : "Erro ao excluir.",
+          });
+        } finally {
+          setBusyAction(null);
+        }
+      },
+    });
   }
 
   async function handleToggleAdStatus(
@@ -6152,6 +6194,11 @@ export function CampaignsPanel({
           onClose={() => setLightboxState(null)}
         />
       )}
+
+      <DoubleConfirmDeleteModal
+        request={deleteConfirmRequest}
+        onClose={() => setDeleteConfirmRequest(null)}
+      />
     </div>
   );
 }
