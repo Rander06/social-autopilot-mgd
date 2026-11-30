@@ -2759,6 +2759,277 @@ function EditCampaignModal({
   );
 }
 
+interface ScaleBudgetTarget {
+  campaign: AdCampaignRecord;
+  metaAdsetId: string | null;
+  adId: string | null;
+  label: string;
+  actionKey: string;
+  activeSiblingsCount: number;
+}
+
+function ScaleBudgetModal({
+  companyId,
+  target,
+  onClose,
+  onScaled,
+}: {
+  companyId: string;
+  target: ScaleBudgetTarget;
+  onClose: () => void;
+  onScaled: (res: {
+    previousBudgetCents: number;
+    newBudgetCents: number;
+    scope: "ADSET" | "CAMPAIGN";
+    percent: number;
+    pausedSiblingsCount: number;
+  }) => void;
+}) {
+  const baseCents = Math.max(100, target.campaign.daily_budget_cents || 1000);
+  const currency = target.campaign.currency || "BRL";
+  const [percentInput, setPercentInput] = useState("20");
+  const [budgetInput, setBudgetInput] = useState(
+    ((baseCents * 1.2) / 100).toFixed(2)
+  );
+  const [pauseSiblings, setPauseSiblings] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const parsedPercent = Math.max(
+    1,
+    Math.min(500, Math.round(Number(percentInput.replace(",", ".")) || 0))
+  );
+  const parsedBudgetCents = Math.round(
+    (Number(budgetInput.replace(",", ".")) || 0) * 100
+  );
+
+  function applyPercentValue(pct: number) {
+    const clean = Math.max(1, Math.min(500, Math.round(pct)));
+    setPercentInput(String(clean));
+    setBudgetInput(((baseCents * (1 + clean / 100)) / 100).toFixed(2));
+  }
+
+  function handleBudgetFieldChange(val: string) {
+    setBudgetInput(val);
+    const num = Number(val.replace(",", "."));
+    if (Number.isFinite(num) && num > baseCents / 100) {
+      const nextPct = Math.round(((num * 100) / baseCents - 1) * 100);
+      setPercentInput(String(Math.max(1, Math.min(500, nextPct))));
+    }
+  }
+
+  async function handleConfirm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!Number.isFinite(parsedPercent) || parsedPercent < 1) {
+      setErrorMsg("Informe um percentual de aumento válido (mínimo 1%).");
+      return;
+    }
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/ads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "scale_campaign_budget",
+          companyId,
+          campaignId: target.campaign.id,
+          metaAdsetId: target.metaAdsetId,
+          focusAdId: target.adId,
+          pauseSiblingAds: Boolean(target.adId && pauseSiblings),
+          percent: parsedPercent,
+        }),
+      });
+      const data = (await res.json()) as {
+        previousBudgetCents?: number;
+        newBudgetCents?: number;
+        scope?: "ADSET" | "CAMPAIGN";
+        pausedSiblingsCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Erro ao escalar orçamento na Meta Ads.");
+      }
+      onScaled({
+        previousBudgetCents: data.previousBudgetCents ?? baseCents,
+        newBudgetCents:
+          data.newBudgetCents ??
+          (parsedBudgetCents > baseCents
+            ? parsedBudgetCents
+            : Math.round(baseCents * (1 + parsedPercent / 100))),
+        scope: data.scope || "ADSET",
+        percent: parsedPercent,
+        pausedSiblingsCount: data.pausedSiblingsCount ?? 0,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Falha ao aplicar escala na Meta Ads."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs">
+      <form
+        onSubmit={(e) => void handleConfirm(e)}
+        className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="min-w-0">
+            <span className="inline-block rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+              Escalar Orçamento · Meta Ads
+            </span>
+            <h3 className="mt-1 truncate text-sm font-extrabold text-slate-900">
+              {target.label}
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Orçamento atual de referência:{" "}
+              <strong className="text-slate-800">
+                {formatMoney(baseCents / 100, currency)}/dia
+              </strong>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-500 hover:bg-slate-50"
+          >
+            Fechar
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-xs font-bold text-slate-700">
+              Percentual de aumento (%)
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {[20, 30, 50, 100].map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => applyPercentValue(pct)}
+                  className={`rounded-lg border px-2 py-1 text-[11px] font-extrabold transition ${
+                    parsedPercent === pct
+                      ? "border-emerald-500 bg-emerald-50 text-emerald-800"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  +{pct}%
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                step={1}
+                value={percentInput}
+                onChange={(e) => {
+                  setPercentInput(e.target.value);
+                  const num = Number(e.target.value);
+                  if (Number.isFinite(num) && num >= 1) {
+                    setBudgetInput(
+                      ((baseCents * (1 + num / 100)) / 100).toFixed(2)
+                    );
+                  }
+                }}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-extrabold text-slate-900 outline-none focus:border-emerald-500"
+              />
+              <span className="mt-1 block text-[10px] text-slate-500">
+                Padrão seguro sugerido: +20%
+              </span>
+            </div>
+
+            <div>
+              <input
+                type="number"
+                min={1}
+                step="0.01"
+                value={budgetInput}
+                onChange={(e) => handleBudgetFieldChange(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-extrabold text-emerald-700 outline-none focus:border-emerald-500"
+              />
+              <span className="mt-1 block text-[10px] text-slate-500">
+                Novo orçamento estimado ({currency}/dia)
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {parsedPercent > 30 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+            Atenção: aumentos acima de 30% de uma só vez podem reiniciar a fase
+            de aprendizado da Meta Ads e oscilar seu CPA nas primeiras 48h.
+          </div>
+        )}
+
+        <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700">
+          <p>
+            <strong>Importante sobre a Meta Ads:</strong> o orçamento diário
+            sempre pertence ao <strong>Conjunto / Campanha</strong> (a Meta não
+            permite verba exclusiva dentro de um único anúncio).
+          </p>
+          {target.adId && target.activeSiblingsCount > 0 && (
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-emerald-200 bg-white p-2.5 text-slate-800">
+              <input
+                type="checkbox"
+                checked={pauseSiblings}
+                onChange={(e) => setPauseSiblings(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-emerald-600"
+              />
+              <span>
+                <strong>Focar 100% deste aumento só neste anúncio:</strong>{" "}
+                pausar automaticamente os outros{" "}
+                <strong>{target.activeSiblingsCount} anúncio(s)</strong> ativos
+                deste conjunto para toda a nova verba ir para ele.
+              </span>
+            </label>
+          )}
+        </div>
+
+        {errorMsg && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
+            {errorMsg}
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+          >
+            {submitting
+              ? "Aplicando na Meta..."
+              : `Aplicar +${parsedPercent}% (${formatMoney(
+                  parsedBudgetCents > 0
+                    ? parsedBudgetCents / 100
+                    : (baseCents * (1 + parsedPercent / 100)) / 100,
+                  currency
+                )}/dia)`}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function EditAdModal({
   companyId,
   ad,
@@ -2945,6 +3216,8 @@ export function CampaignsPanel({
   const [editAdTarget, setEditAdTarget] = useState<AdCampaignAdRecord | null>(
     null
   );
+  const [scaleBudgetTarget, setScaleBudgetTarget] =
+    useState<ScaleBudgetTarget | null>(null);
   type NoticeItem = {
     type: "success" | "warning" | "error";
     text: string;
@@ -3536,6 +3809,42 @@ export function CampaignsPanel({
     }
   }
 
+  function handleScaleCampaignBudget(params: {
+    campaignId: string;
+    metaAdsetId?: string | null;
+    adId?: string | null;
+    label: string;
+    actionKey: string;
+  }) {
+    const cmp = (state?.campaigns || []).find((c) => c.id === params.campaignId);
+    if (!cmp) return;
+
+    const targetAdsetId =
+      params.metaAdsetId && params.metaAdsetId !== "__default__"
+        ? params.metaAdsetId
+        : cmp.meta_adset_id || null;
+
+    const activeSiblingsCount = params.adId
+      ? (cmp.ads || []).filter((a) => {
+          if (a.id === params.adId) return false;
+          if (a.status !== "ACTIVE" || !a.meta_ad_id) return false;
+          if (targetAdsetId && a.meta_adset_id) {
+            return a.meta_adset_id === targetAdsetId;
+          }
+          return true;
+        }).length
+      : 0;
+
+    setScaleBudgetTarget({
+      campaign: cmp,
+      metaAdsetId: targetAdsetId,
+      adId: params.adId || null,
+      label: params.label,
+      actionKey: params.actionKey,
+      activeSiblingsCount,
+    });
+  }
+
   async function handleDeleteCampaign(cmp: AdCampaignRecord) {
     if (
       typeof window !== "undefined" &&
@@ -3881,6 +4190,10 @@ export function CampaignsPanel({
         }
         metricsDiagnosis={metricsDiagnosis}
         advisor={advisor}
+        onScaleBudget={handleScaleCampaignBudget}
+        scalingActionKey={
+          busyAction && busyAction.startsWith("scale-") ? busyAction : null
+        }
       />
 
       {/* Diagnóstico IA das Métricas (por Conta ou Campanha) */}
@@ -5250,6 +5563,29 @@ export function CampaignsPanel({
                       {cmp.provider === "META" &&
                         cmp.meta_campaign_id &&
                         cmp.status !== "ARCHIVED" &&
+                        cmp.status !== "ERROR" &&
+                        cmp.last_verdict === "ESCALAR" && (
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() =>
+                              void handleScaleCampaignBudget({
+                                campaignId: cmp.id,
+                                metaAdsetId: cmp.meta_adset_id || null,
+                                label: cmp.name,
+                                actionKey: `scale-cmp-${cmp.id}`,
+                              })
+                            }
+                            className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-60"
+                          >
+                            {busyAction === `scale-cmp-${cmp.id}`
+                              ? "Escalando..."
+                              : "Escalar"}
+                          </button>
+                        )}
+                      {cmp.provider === "META" &&
+                        cmp.meta_campaign_id &&
+                        cmp.status !== "ARCHIVED" &&
                         cmp.status !== "ERROR" && (
                           <button
                             type="button"
@@ -5479,14 +5815,41 @@ export function CampaignsPanel({
                                 </p>
                               </div>
 
-                              {grp.verdict && (
-                                <span
-                                  title={grp.verdictReason || undefined}
-                                  className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(grp.verdict)}`}
-                                >
-                                  Veredito: {grp.verdict}
-                                </span>
-                              )}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {grp.verdict && (
+                                  <span
+                                    title={grp.verdictReason || undefined}
+                                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(grp.verdict)}`}
+                                  >
+                                    Veredito: {grp.verdict}
+                                  </span>
+                                )}
+                                {grp.verdict === "ESCALAR" &&
+                                  cmp.provider === "META" &&
+                                  cmp.status !== "ARCHIVED" &&
+                                  cmp.status !== "ERROR" && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction !== null}
+                                      onClick={() =>
+                                        void handleScaleCampaignBudget({
+                                          campaignId: cmp.id,
+                                          metaAdsetId:
+                                            grp.id !== "__default__"
+                                              ? grp.id
+                                              : cmp.meta_adset_id || null,
+                                          label: grp.name,
+                                          actionKey: `scale-grp-${cmp.id}-${grp.id}`,
+                                        })
+                                      }
+                                      className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                    >
+                                      {busyAction === `scale-grp-${cmp.id}-${grp.id}`
+                                        ? "Escalando..."
+                                        : "Escalar"}
+                                    </button>
+                                  )}
+                              </div>
                             </div>
 
                             {grp.verdictReason && (
@@ -5608,6 +5971,33 @@ export function CampaignsPanel({
                                         </div>
 
                                         <div className="flex shrink-0 items-center gap-1">
+                                          {adVerdict === "ESCALAR" &&
+                                            cmp.provider === "META" &&
+                                            ad.status !== "ERROR" &&
+                                            ad.status !== "ARCHIVED" && (
+                                              <button
+                                                type="button"
+                                                disabled={busyAction !== null}
+                                                onClick={() =>
+                                                  void handleScaleCampaignBudget({
+                                                    campaignId: cmp.id,
+                                                    metaAdsetId:
+                                                      ad.meta_adset_id ||
+                                                      (grp.id !== "__default__"
+                                                        ? grp.id
+                                                        : cmp.meta_adset_id || null),
+                                                    adId: ad.id,
+                                                    label: ad.headline || ad.ad_name,
+                                                    actionKey: `scale-ad-${ad.id}`,
+                                                  })
+                                                }
+                                                className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                              >
+                                                {busyAction === `scale-ad-${ad.id}`
+                                                  ? "Escalando..."
+                                                  : "Escalar"}
+                                              </button>
+                                            )}
                                           {ad.meta_ad_id &&
                                             ad.status !== "ERROR" &&
                                             ad.status !== "ARCHIVED" && (
@@ -5690,6 +6080,34 @@ export function CampaignsPanel({
                 failedCount > 0
                   ? `${addedCount} criativo(s) processado(s) na campanha (${failedCount} com erro).`
                   : `${addedCount} novo(s) anúncio(s) adicionado(s) em PAUSED no conjunto.`,
+            });
+          }}
+        />
+      )}
+
+      {scaleBudgetTarget && (
+        <ScaleBudgetModal
+          companyId={companyId}
+          target={scaleBudgetTarget}
+          onClose={() => setScaleBudgetTarget(null)}
+          onScaled={(res) => {
+            const cmpCurrency = scaleBudgetTarget.campaign.currency || "BRL";
+            setScaleBudgetTarget(null);
+            void fetchAdsState();
+            const prevStr = formatMoney(
+              res.previousBudgetCents / 100,
+              cmpCurrency
+            );
+            const nextStr = formatMoney(res.newBudgetCents / 100, cmpCurrency);
+            const pausedTxt =
+              res.pausedSiblingsCount > 0
+                ? ` • ${res.pausedSiblingsCount} anúncio(s) concorrente(s) pausado(s) para focar 100% da verba`
+                : "";
+            setNotice({
+              type: "success",
+              text: `Orçamento escalado em +${res.percent}% na Meta Ads (${
+                res.scope === "CAMPAIGN" ? "Campanha CBO" : "Conjunto"
+              }): ${prevStr}/dia → ${nextStr}/dia${pausedTxt}!`,
             });
           }}
         />

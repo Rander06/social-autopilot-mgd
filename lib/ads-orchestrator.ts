@@ -3268,6 +3268,163 @@ export class CampaignOrchestratorService {
     return updated;
   }
 
+  /**
+   * Escala o orçamento diário em +percent% (padrão +20%) diretamente na Meta Ads API
+   * (suportando tanto orçamento no Conjunto/ABO quanto orçamento na Campanha/CBO).
+   */
+  static async scaleBudgetByPercent(params: {
+    companyId: string;
+    campaignId: string;
+    metaAdsetId?: string | null;
+    focusAdId?: string | null;
+    pauseSiblingAds?: boolean;
+    percent?: number;
+    userId?: string | null;
+  }): Promise<{
+    campaign: AdCampaignRecord;
+    previousBudgetCents: number;
+    newBudgetCents: number;
+    scope: "ADSET" | "CAMPAIGN";
+    pausedSiblingsCount: number;
+  }> {
+    const [secrets, campaign, existingAds] = await Promise.all([
+      getCompanySecrets(params.companyId),
+      getAdCampaignById(params.campaignId, params.companyId),
+      listAdCampaignAdsByCompany(params.companyId, params.campaignId),
+    ]);
+
+    if (!campaign) {
+      throw new Error("Campanha não encontrada para esta empresa.");
+    }
+    if (campaign.provider !== "META" || !campaign.meta_campaign_id) {
+      throw new Error("Escala direta disponível apenas para campanhas Meta Ads ativas/pausadas.");
+    }
+    if (campaign.status === "ARCHIVED" || campaign.status === "ERROR") {
+      throw new Error("Não é possível escalar uma campanha arquivada ou com erro.");
+    }
+    if (!secrets.meta_access_token) {
+      throw new Error("Token Meta não configurado.");
+    }
+
+    const percent =
+      params.percent !== undefined && Number.isFinite(params.percent)
+        ? Math.max(1, Math.min(500, Math.round(params.percent)))
+        : 20;
+
+    const metaAds = new MetaAdsService(secrets.meta_access_token);
+    const targetAdsetId =
+      params.metaAdsetId && params.metaAdsetId !== "__default__"
+        ? params.metaAdsetId.trim()
+        : campaign.meta_adset_id?.trim() || null;
+
+    let scope: "ADSET" | "CAMPAIGN" = "ADSET";
+    let previousBudgetCents = 0;
+
+    if (targetAdsetId) {
+      const adsetLive = await metaAds.fetchAdSetDetails(targetAdsetId).catch(() => null);
+      if (adsetLive?.daily_budget_cents && adsetLive.daily_budget_cents > 0) {
+        previousBudgetCents = adsetLive.daily_budget_cents;
+        scope = "ADSET";
+      }
+    }
+
+    if (previousBudgetCents <= 0) {
+      const campLive = await metaAds
+        .fetchCampaignBudget(campaign.meta_campaign_id)
+        .catch(() => null);
+      if (campLive?.daily_budget_cents && campLive.daily_budget_cents > 0) {
+        previousBudgetCents = campLive.daily_budget_cents;
+        scope = "CAMPAIGN";
+      }
+    }
+
+    if (previousBudgetCents <= 0 && campaign.daily_budget_cents > 0) {
+      previousBudgetCents = campaign.daily_budget_cents;
+      scope = targetAdsetId ? "ADSET" : "CAMPAIGN";
+    }
+
+    if (previousBudgetCents <= 0) {
+      throw new Error(
+        "Esta campanha pode estar usando Orçamento Vitalício (Lifetime Budget). Ajuste manualmente pelo Gerenciador de Anúncios da Meta."
+      );
+    }
+
+    const newBudgetCents = Math.max(
+      previousBudgetCents + 100,
+      Math.round(previousBudgetCents * (1 + percent / 100))
+    );
+
+    if (scope === "ADSET" && targetAdsetId) {
+      await metaAds.updateAdSetFields(targetAdsetId, {
+        dailyBudgetCents: newBudgetCents,
+        currency: campaign.currency,
+      });
+    } else {
+      await metaAds.updateCampaignFields(campaign.meta_campaign_id, {
+        dailyBudgetCents: newBudgetCents,
+        currency: campaign.currency,
+      });
+    }
+
+    const shouldUpdateCampaignBudget =
+      scope === "CAMPAIGN" ||
+      !targetAdsetId ||
+      targetAdsetId === campaign.meta_adset_id;
+
+    const updated = shouldUpdateCampaignBudget
+      ? await updateAdCampaignRecord(campaign.id, {
+          daily_budget_cents: newBudgetCents,
+        })
+      : campaign;
+
+    let pausedSiblingsCount = 0;
+    if (params.pauseSiblingAds && params.focusAdId) {
+      const siblingAds = existingAds.filter((a) => {
+        if (a.id === params.focusAdId) return false;
+        if (a.status !== "ACTIVE" || !a.meta_ad_id) return false;
+        if (targetAdsetId && a.meta_adset_id) {
+          return a.meta_adset_id === targetAdsetId;
+        }
+        return true;
+      });
+      for (const sib of siblingAds) {
+        if (!sib.meta_ad_id) continue;
+        try {
+          await metaAds.toggleEntityStatus(sib.meta_ad_id, "PAUSED");
+          await updateAdCampaignAdRecord(sib.id, { status: "PAUSED" });
+          pausedSiblingsCount += 1;
+        } catch {
+          // Segue tentando pausar os demais anúncios irmãos sem abortar a escala já aplicada
+        }
+      }
+    }
+
+    await appendAuditLog({
+      company_id: params.companyId,
+      user_id: params.userId || null,
+      action: "ADS_BUDGET_SCALED",
+      details_json: {
+        ad_campaign_id: campaign.id,
+        meta_campaign_id: campaign.meta_campaign_id,
+        meta_adset_id: targetAdsetId,
+        focus_ad_id: params.focusAdId || null,
+        paused_siblings_count: pausedSiblingsCount,
+        scope,
+        percent,
+        previous_budget_cents: previousBudgetCents,
+        new_budget_cents: newBudgetCents,
+      },
+    });
+
+    return {
+      campaign: updated || campaign,
+      previousBudgetCents,
+      newBudgetCents,
+      scope,
+      pausedSiblingsCount,
+    };
+  }
+
   static async updateAdDetails(params: {
     companyId: string;
     adId: string;

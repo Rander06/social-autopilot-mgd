@@ -62,6 +62,9 @@ interface HierarchyReportRow {
   campaignId: string;
   campaignName: string;
   adsetName: string | null;
+  metaAdsetId?: string | null;
+  adId?: string | null;
+  provider?: string;
   name: string;
   channel: string;
   status: AdCampaignStatus;
@@ -112,6 +115,8 @@ export function CampaignsReportCharts({
   roasMinimo = 2,
   metricsDiagnosis = null,
   advisor = null,
+  onScaleBudget,
+  scalingActionKey = null,
 }: {
   companyName: string;
   accountName?: string | null;
@@ -124,6 +129,14 @@ export function CampaignsReportCharts({
   roasMinimo?: number;
   metricsDiagnosis?: AdsMetricsAIDiagnosis | null;
   advisor?: AdsAdvisorReport | null;
+  onScaleBudget?: (params: {
+    campaignId: string;
+    metaAdsetId?: string | null;
+    adId?: string | null;
+    label: string;
+    actionKey: string;
+  }) => Promise<void> | void;
+  scalingActionKey?: string | null;
 }) {
   const [selectedAccountId, setSelectedAccountId] = useState<string>("ALL");
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>("ALL");
@@ -416,6 +429,8 @@ export function CampaignsReportCharts({
         campaignId: cmp.id,
         campaignName: cmp.name,
         adsetName: null,
+        metaAdsetId: cmp.meta_adset_id || null,
+        provider: cmp.provider,
         name: cmp.name,
         channel: cmp.channel,
         status: cmp.status,
@@ -459,6 +474,11 @@ export function CampaignsReportCharts({
           campaignId: cmp.id,
           campaignName: cmp.name,
           adsetName: grp.name,
+          metaAdsetId:
+            grp.id && grp.id !== "__default__"
+              ? grp.id
+              : cmp.meta_adset_id || null,
+          provider: cmp.provider,
           name: grp.name,
           channel: cmp.channel,
           status: grp.status,
@@ -489,6 +509,11 @@ export function CampaignsReportCharts({
             campaignId: cmp.id,
             campaignName: cmp.name,
             adsetName: grp.name,
+            metaAdsetId:
+              item.ad.meta_adset_id ||
+              (grp.id && grp.id !== "__default__" ? grp.id : cmp.meta_adset_id || null),
+            adId: item.ad.id,
+            provider: cmp.provider,
             name: adDisplayName,
             channel: cmp.channel,
             status: item.ad.status,
@@ -1747,12 +1772,38 @@ export function CampaignsReportCharts({
                           {formatMoney(h.cpa, h.currency || effectiveCurrency)}
                         </td>
                         <td className="px-3 py-2.5">
-                          <span
-                            title={h.verdictReason || undefined}
-                            className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(h.verdict)}`}
-                          >
-                            {h.verdict || "—"}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              title={h.verdictReason || undefined}
+                              className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(h.verdict)}`}
+                            >
+                              {h.verdict || "—"}
+                            </span>
+                            {h.verdict === "ESCALAR" &&
+                              h.provider === "META" &&
+                              h.status !== "ARCHIVED" &&
+                              h.status !== "ERROR" &&
+                              onScaleBudget && (
+                                <button
+                                  type="button"
+                                  disabled={scalingActionKey !== null}
+                                  onClick={() =>
+                                    void onScaleBudget({
+                                      campaignId: h.campaignId,
+                                      metaAdsetId: h.metaAdsetId || null,
+                                      adId: h.level === "AD" ? h.adId || null : null,
+                                      label: h.name,
+                                      actionKey: `scale-report-${h.key}`,
+                                    })
+                                  }
+                                  className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-50"
+                                >
+                                  {scalingActionKey === `scale-report-${h.key}`
+                                    ? "Escalando..."
+                                    : "Escalar"}
+                                </button>
+                              )}
+                          </div>
                           {h.verdictReason && (
                             <details className="mt-1 text-[10px] text-slate-500">
                               <summary className="cursor-pointer font-semibold text-slate-600 hover:text-indigo-700">
@@ -1820,11 +1871,37 @@ export function CampaignsReportCharts({
                         </p>
                       </div>
                     </div>
-                    <span
-                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(h.verdict)}`}
-                    >
-                      {h.verdict || "—"}
-                    </span>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(h.verdict)}`}
+                      >
+                        {h.verdict || "—"}
+                      </span>
+                      {h.verdict === "ESCALAR" &&
+                        h.provider === "META" &&
+                        h.status !== "ARCHIVED" &&
+                        h.status !== "ERROR" &&
+                        onScaleBudget && (
+                          <button
+                            type="button"
+                            disabled={scalingActionKey !== null}
+                            onClick={() =>
+                              void onScaleBudget({
+                                campaignId: h.campaignId,
+                                metaAdsetId: h.metaAdsetId || null,
+                                adId: h.level === "AD" ? h.adId || null : null,
+                                label: h.name,
+                                actionKey: `scale-report-${h.key}`,
+                              })
+                            }
+                            className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-extrabold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            {scalingActionKey === `scale-report-${h.key}`
+                              ? "Escalando..."
+                              : "Escalar"}
+                          </button>
+                        )}
+                    </div>
                   </div>
 
                   <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-lg bg-slate-50 p-2 text-[10px]">

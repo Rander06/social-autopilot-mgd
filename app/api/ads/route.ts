@@ -594,6 +594,36 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ campaign });
     }
 
+    if (action === "scale_campaign_budget") {
+      const campaignId = String(body.campaignId || "").trim();
+      if (!campaignId) {
+        return NextResponse.json(
+          { error: "Informe campaignId para escalar o orçamento." },
+          { status: 400 }
+        );
+      }
+      const metaAdsetId =
+        typeof body.metaAdsetId === "string" ? body.metaAdsetId.trim() : null;
+      const focusAdId =
+        typeof body.focusAdId === "string" ? body.focusAdId.trim() : null;
+      const pauseSiblingAds = Boolean(body.pauseSiblingAds);
+      const percent =
+        body.percent !== undefined && body.percent !== null
+          ? Number(body.percent)
+          : 20;
+
+      const result = await CampaignOrchestratorService.scaleBudgetByPercent({
+        companyId,
+        campaignId,
+        metaAdsetId,
+        focusAdId,
+        pauseSiblingAds,
+        percent,
+        userId: session.userId,
+      });
+      return NextResponse.json(result);
+    }
+
     if (action === "update_ad") {
       const adId = String(body.adId || "").trim();
       if (!adId) {

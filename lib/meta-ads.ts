@@ -2027,15 +2027,51 @@ export class MetaAdsService {
     }));
   }
 
+  async fetchCampaignBudget(campaignId: string): Promise<{
+    id: string;
+    name: string;
+    daily_budget_cents: number | null;
+  } | null> {
+    const cleanId = campaignId.trim();
+    if (!cleanId) return null;
+    const data = await this.request<{
+      id?: string;
+      name?: string;
+      daily_budget?: string | number;
+    }>(`/${encodeURIComponent(cleanId)}`, {
+      query: { fields: "id,name,daily_budget" },
+    });
+    const parsedBudget = Number(data.daily_budget);
+    return {
+      id: String(data.id || cleanId),
+      name: data.name?.trim() || "",
+      daily_budget_cents:
+        Number.isFinite(parsedBudget) && parsedBudget > 0
+          ? Math.round(parsedBudget)
+          : null,
+    };
+  }
+
   async updateCampaignFields(
     campaignId: string,
-    fields: { name?: string }
+    fields: { name?: string; dailyBudgetCents?: number; currency?: string }
   ): Promise<{ success: boolean }> {
     const cleanId = campaignId.trim();
     if (!cleanId) throw new Error("meta_campaign_id não informado.");
     const body: Record<string, unknown> = {};
     if (fields.name?.trim()) {
       body.name = fields.name.trim();
+    }
+    if (fields.dailyBudgetCents !== undefined) {
+      const currency = (fields.currency || "BRL").toUpperCase();
+      const minCents = getMinimumDailyBudgetCents(currency);
+      const rounded = Math.round(fields.dailyBudgetCents);
+      if (!Number.isFinite(rounded) || rounded < minCents) {
+        throw new Error(
+          `Orçamento diário abaixo do mínimo exigido pela Meta (${minCents} centavos em ${currency}).`
+        );
+      }
+      body.daily_budget = String(rounded);
     }
     if (Object.keys(body).length === 0) return { success: true };
     const res = await this.request<{ success?: boolean }>(`/${cleanId}`, {
