@@ -12,8 +12,10 @@ export type ApprovalMode = "AUTO" | "DRAFT";
 export interface PublishTargets {
   ig_feed: boolean;
   ig_stories: boolean;
+  ig_reels?: boolean;
   fb_feed: boolean;
   fb_stories: boolean;
+  fb_reels?: boolean;
   tiktok_feed: boolean;
 }
 export type AIPhotoMode =
@@ -128,6 +130,7 @@ export interface CompanyIntegrationsPublic {
   tiktok_open_id: string;
   tiktok_enabled: boolean;
   allow_image_ai_fallback: boolean;
+  reels_renderer_ready?: boolean;
   ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
 }
 
@@ -223,6 +226,8 @@ export interface GeneratedContentPayload {
   story_image_urls?: string[];
   publish_targets?: PublishTargets;
   image_provider_used?: string | null;
+  video_url?: string | null;
+  reels_audio_mood?: "none" | "energetic" | "calm" | "corporate" | null;
   organic_metrics?: PostOrganicMetrics | null;
 }
 

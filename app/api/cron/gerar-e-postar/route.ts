@@ -18,6 +18,11 @@ import {
 import { renderArtSlidesBuffers } from "@/lib/art-renderer";
 import { getSessionFromRequest } from "@/lib/crypto";
 import {
+  generateVeoBackgroundClip,
+  ReelsAudioMood,
+  renderReelsMp4WithCloudRun,
+} from "@/lib/reels-engine";
+import {
   appendAuditLog,
   checkCompanyQuotaAndStatus,
   findDueScheduledTopics,
@@ -101,6 +106,8 @@ async function runPostPipeline(params: {
   editedContent?: GeneratedContentPayload | null;
   existingImageUrls?: string[] | null;
   existingStoryImageUrls?: string[] | null;
+  existingVideoUrl?: string | null;
+  reelsAudioMood?: ReelsAudioMood | null;
   previewOnly?: boolean;
   saveAsDraft?: boolean;
   forcePublish?: boolean;
@@ -144,10 +151,12 @@ async function runPostPipeline(params: {
     params.publishToStories ?? topic?.publish_to_stories
   );
   const needsFeed = publishTargets.ig_feed || publishTargets.fb_feed;
+  const needsReels = Boolean(publishTargets.ig_reels || publishTargets.fb_reels);
   const needsVertical =
     publishTargets.ig_stories ||
     publishTargets.fb_stories ||
-    publishTargets.tiktok_feed;
+    publishTargets.tiktok_feed ||
+    needsReels;
   const aspectRatio: AspectRatio =
     !needsFeed && needsVertical ? "9:16" : "1:1";
 
@@ -165,8 +174,10 @@ async function runPostPipeline(params: {
   const needsMetaTarget =
     publishTargets.ig_feed ||
     publishTargets.ig_stories ||
+    publishTargets.ig_reels ||
     publishTargets.fb_feed ||
-    publishTargets.fb_stories;
+    publishTargets.fb_stories ||
+    publishTargets.fb_reels;
 
   if (
     !params.previewOnly &&
@@ -747,10 +758,82 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
         )
       );
       log(
-        `Versão vertical 1080×1920 (9:16) preparada para Stories/TikTok (${storyImageUrls.length} imagem(ns)).`
+        `Versão vertical 1080×1920 (9:16) preparada para Stories/Reels/TikTok (${storyImageUrls.length} imagem(ns)).`
       );
     }
   }
+
+  const effectiveAudioMood: ReelsAudioMood =
+    params.reelsAudioMood || content.reels_audio_mood || "energetic";
+
+  let videoUrl: string | null = null;
+  if (needsReels) {
+    if (!params.previewOnly && params.existingVideoUrl?.trim()) {
+      videoUrl = params.existingVideoUrl.trim();
+      log(`Reaproveitando vídeo Reels já renderizado na prévia: ${videoUrl}`);
+    } else {
+      const reelsPref = aiPrefs.reels_video;
+      const isVeoModel = /^veo-/i.test(reelsPref.model);
+      if (isVeoModel && secrets.gemini_api_key?.trim()) {
+        try {
+          log(`Gerando clipe base vertical com Google Veo (${reelsPref.model})...`);
+          const veoRawUrl = await generateVeoBackgroundClip({
+            companyId: params.companyId,
+            apiKey: secrets.gemini_api_key.trim(),
+            model: reelsPref.model,
+            visualPrompt: `${content.tema_visual || topicTitle}. ${
+              cleanedVisualPrompt || promptInstructions
+            }`,
+            r2Config: secrets.r2_config,
+            uploadToR2: async (buffer, key, contentType, r2Cfg) =>
+              uploadBufferToR2(buffer, key, contentType, r2Cfg),
+            logs,
+          });
+          videoUrl = await renderReelsMp4WithCloudRun({
+            companyId: params.companyId,
+            mode: "veo_overlay",
+            backgroundVideoUrl: veoRawUrl,
+            headline: content.headline_arte,
+            cta: brand.cta_default,
+            logoUrl: brand.logo_url,
+            audioMood: effectiveAudioMood,
+            overlayText: true,
+            overlayLogo: Boolean(brand.logo_url),
+            r2Config: secrets.r2_config,
+            uploadToR2: async (buffer, key, contentType, r2Cfg) =>
+              uploadBufferToR2(buffer, key, contentType, r2Cfg),
+            logs,
+          });
+        } catch (veoErr) {
+          log(
+            `Google Veo aviso (${
+              veoErr instanceof Error ? veoErr.message : String(veoErr)
+            }), usando fallback Motion Reels FFmpeg...`
+          );
+        }
+      }
+
+      if (!videoUrl) {
+        const sourceFrames =
+          storyImageUrls.length > 0 ? storyImageUrls : imageUrls;
+        videoUrl = await renderReelsMp4WithCloudRun({
+          companyId: params.companyId,
+          mode: "motion",
+          imageUrls: sourceFrames,
+          audioMood: effectiveAudioMood,
+          overlayText: false,
+          overlayLogo: false,
+          r2Config: secrets.r2_config,
+          uploadToR2: async (buffer, key, contentType, r2Cfg) =>
+            uploadBufferToR2(buffer, key, contentType, r2Cfg),
+          logs,
+        });
+      }
+    }
+  }
+
+  content.video_url = videoUrl;
+  content.reels_audio_mood = needsReels ? effectiveAudioMood : null;
 
   const formatDetectedModel = (raw: string): string => {
     const trimmed = raw.trim();
@@ -834,6 +917,7 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
       imageUrl: imageUrls[0],
       imageUrls,
       storyImageUrls,
+      videoUrl,
       publishTargets,
       post: content,
       logs,
@@ -880,6 +964,7 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
       imageUrl: imageUrls[0],
       imageUrls,
       storyImageUrls,
+      videoUrl,
       publishTargets,
       post: content,
       logs,
@@ -954,6 +1039,7 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
         metaAccessToken: secrets.meta_access_token,
         imageUrls,
         storyImageUrls,
+        videoUrl,
         caption: fullCaption,
         publishTargets,
         publishToStories:
@@ -1028,6 +1114,7 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
     imageUrl: imageUrls[0],
     imageUrls,
     storyImageUrls,
+    videoUrl,
     publishTargets,
     instagramPostId,
     facebookPostId,
@@ -1280,6 +1367,17 @@ export async function POST(request: NextRequest) {
           (u): u is string => typeof u === "string" && u.trim().length > 0
         )
         : null,
+      existingVideoUrl:
+        typeof body.existingVideoUrl === "string" && body.existingVideoUrl.trim()
+          ? body.existingVideoUrl.trim()
+          : null,
+      reelsAudioMood:
+        body.reelsAudioMood === "none" ||
+          body.reelsAudioMood === "energetic" ||
+          body.reelsAudioMood === "calm" ||
+          body.reelsAudioMood === "corporate"
+          ? body.reelsAudioMood
+          : null,
       previewOnly: Boolean(body.previewOnly),
       saveAsDraft: Boolean(body.saveAsDraft),
       forcePublish: true,

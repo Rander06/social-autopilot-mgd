@@ -40,7 +40,7 @@ export function AIServiceSelectorCard({
     value.model === definition.defaultPreference.model;
 
   const groups: Array<"Google Gemini" | "OpenAI (GPT)" | "Anthropic Claude"> =
-    definition.category === "image"
+    definition.category === "image" || definition.category === "video"
       ? ["Google Gemini", "OpenAI (GPT)"]
       : ["Google Gemini", "OpenAI (GPT)", "Anthropic Claude"];
 

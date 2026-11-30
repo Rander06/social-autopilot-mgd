@@ -602,9 +602,15 @@ export async function POST(request: NextRequest) {
             typeof integInput.allow_image_ai_fallback === "boolean"
               ? integInput.allow_image_ai_fallback
               : undefined,
-          ai_service_preferences: sanitizeAIServicePreferencesInput(
-            integInput.ai_service_preferences
-          ),
+          ai_service_preferences: (() => {
+            const sanitized = sanitizeAIServicePreferencesInput(
+              integInput.ai_service_preferences
+            );
+            if (sanitized && session.role !== "SUPER_ADMIN") {
+              delete sanitized.reels_video;
+            }
+            return sanitized;
+          })(),
         },
         session.userId
       );
@@ -988,6 +994,7 @@ export async function POST(request: NextRequest) {
             metaAccessToken: secrets.meta_access_token,
             imageUrls: finalImageUrls,
             storyImageUrls: finalStoryUrls,
+            videoUrl: draft.content_json?.video_url || null,
             caption: fullCaption,
             publishTargets,
             publishToStories:
@@ -1214,6 +1221,58 @@ export async function POST(request: NextRequest) {
       });
       const adminSnapshot = await getSuperAdminSnapshot();
       return NextResponse.json({ plan, adminSnapshot });
+    }
+
+    if (action === "admin_set_reels_engine") {
+      if (session.role !== "SUPER_ADMIN") {
+        return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
+      }
+      const scope =
+        typeof body.targetCompanyId === "string" && body.targetCompanyId.trim()
+          ? body.targetCompanyId.trim()
+          : "ALL";
+      const sanitized = sanitizeAIServicePreferencesInput({
+        reels_video: body.preference,
+      });
+      const reelsPref = sanitized?.reels_video;
+      if (!reelsPref) {
+        return NextResponse.json(
+          { error: "Modelo de Reels inválido." },
+          { status: 400 }
+        );
+      }
+
+      const snapshotBefore = await getSuperAdminSnapshot();
+      const targetIds =
+        scope === "ALL"
+          ? snapshotBefore.companies.map((c) => c.id)
+          : snapshotBefore.companies
+              .filter((c) => c.id === scope)
+              .map((c) => c.id);
+
+      if (targetIds.length === 0) {
+        return NextResponse.json(
+          { error: "Nenhuma empresa encontrada para atualizar." },
+          { status: 404 }
+        );
+      }
+
+      await Promise.all(
+        targetIds.map((cid) =>
+          saveCompanyIntegrations(
+            cid,
+            { ai_service_preferences: { reels_video: reelsPref } },
+            session.userId
+          )
+        )
+      );
+
+      const adminSnapshot = await getSuperAdminSnapshot();
+      return NextResponse.json({
+        updatedCount: targetIds.length,
+        reels_video: reelsPref,
+        adminSnapshot,
+      });
     }
 
     if (action === "submit_improvement_tip") {

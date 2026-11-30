@@ -5,6 +5,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { GoogleGenAI, Type } from "@google/genai";
 import sharp from "sharp";
+import { publishFacebookReel, publishInstagramReel } from "./reels-engine";
 import {
   AIProvider,
   AIPhotoMode,
@@ -1574,6 +1575,7 @@ export async function publishToMetaChannels(params: {
   metaAccessToken?: string | null;
   imageUrls: string[];
   storyImageUrls?: string[];
+  videoUrl?: string | null;
   caption: string;
   publishToStories?: boolean;
   publishTargets?: PublishTargets;
@@ -1589,8 +1591,18 @@ export async function publishToMetaChannels(params: {
   const doFbFeed = t ? t.fb_feed : true;
   const doIgStories = t ? t.ig_stories : Boolean(params.publishToStories);
   const doFbStories = t ? t.fb_stories : Boolean(params.publishToStories);
+  const hasVideoUrl = Boolean(params.videoUrl?.trim());
+  const doIgReels = Boolean(t?.ig_reels && hasVideoUrl);
+  const doFbReels = Boolean(t?.fb_reels && hasVideoUrl);
 
-  if (!doIgFeed && !doFbFeed && !doIgStories && !doFbStories) {
+  if (
+    !doIgFeed &&
+    !doFbFeed &&
+    !doIgStories &&
+    !doFbStories &&
+    !doIgReels &&
+    !doFbReels
+  ) {
     return { instagramPostId: null, facebookPostId: null };
   }
 
@@ -1599,13 +1611,17 @@ export async function publishToMetaChannels(params: {
       "META_ACCESS_TOKEN não configurado nas Integrações desta empresa."
     );
   }
-  if (params.imageUrls.length === 0) {
-    throw new Error("Nenhuma imagem disponível para publicar.");
+  if (params.imageUrls.length === 0 && !hasVideoUrl) {
+    throw new Error("Nenhuma imagem ou vídeo disponível para publicar.");
   }
 
   let instagramPostId: string | null = null;
   let facebookPostId: string | null = null;
   const feedErrors: { ig: Error | null; fb: Error | null } = {
+    ig: null,
+    fb: null,
+  };
+  const reelsErrors: { ig: Error | null; fb: Error | null } = {
     ig: null,
     fb: null,
   };
@@ -1787,6 +1803,32 @@ export async function publishToMetaChannels(params: {
       }
     })(),
 
+    // 1B. INSTAGRAM REELS (vídeo MP4 vertical)
+    (async () => {
+      if (!doIgReels || !params.igUserId?.trim() || !params.videoUrl?.trim()) {
+        return;
+      }
+      try {
+        const reelId = await publishInstagramReel({
+          igUserId: params.igUserId.trim(),
+          metaAccessToken: token,
+          videoUrl: params.videoUrl.trim(),
+          caption: params.caption,
+          coverUrl: storyImgUrls[0] || params.imageUrls[0] || null,
+          logs: params.logs,
+        });
+        if (!instagramPostId) {
+          instagramPostId = reelId;
+        }
+        await Promise.resolve(
+          params.onPartialPublish?.({ instagramPostId: instagramPostId || reelId })
+        ).catch(() => {});
+      } catch (err) {
+        reelsErrors.ig = err instanceof Error ? err : new Error(String(err));
+        appendLog(params.logs, `Meta IG Reels erro: ${reelsErrors.ig.message}`);
+      }
+    })(),
+
     // 2. INSTAGRAM STORIES (cria todos em paralelo e publica na sequência 1 -> N)
     (async () => {
       if (!doIgStories || storyImgUrls.length === 0 || !params.igUserId?.trim()) {
@@ -1877,11 +1919,11 @@ export async function publishToMetaChannels(params: {
       }
     })(),
 
-    // 3. PÁGINA DO FACEBOOK (Page Token -> Feed e Stories em paralelo)
+    // 3. PÁGINA DO FACEBOOK (Page Token -> Feed, Stories e Reels em paralelo)
     (async () => {
-      if (!doFbFeed && !doFbStories) return;
+      if (!doFbFeed && !doFbStories && !doFbReels) return;
       if (!params.fbPageId?.trim()) {
-        if (doFbFeed) {
+        if (doFbFeed || doFbReels) {
           appendLog(params.logs, "Meta FB: FB_PAGE_ID não informado, pulando.");
         }
         return;
@@ -1913,8 +1955,10 @@ export async function publishToMetaChannels(params: {
         fbPageToken = pageTokenData.access_token;
         pageName = pageTokenData.name || fbId;
       } catch (err) {
-        feedErrors.fb = err instanceof Error ? err : new Error(String(err));
-        appendLog(params.logs, `Meta FB erro: ${feedErrors.fb.message}`);
+        const pageErr = err instanceof Error ? err : new Error(String(err));
+        if (doFbFeed) feedErrors.fb = pageErr;
+        if (doFbReels) reelsErrors.fb = pageErr;
+        appendLog(params.logs, `Meta FB erro: ${pageErr.message}`);
         return;
       }
 
@@ -2161,6 +2205,32 @@ export async function publishToMetaChannels(params: {
             );
           }
         })(),
+
+        // 3C. Facebook Reels
+        (async () => {
+          if (!doFbReels || !fbPageToken || !params.videoUrl?.trim()) return;
+          try {
+            const fbReelId = await publishFacebookReel({
+              fbPageId: fbId,
+              fbPageToken,
+              videoUrl: params.videoUrl.trim(),
+              description: params.caption,
+              logs: params.logs,
+            });
+            if (!facebookPostId) {
+              facebookPostId = fbReelId;
+            }
+            await Promise.resolve(
+              params.onPartialPublish?.({ facebookPostId: facebookPostId || fbReelId })
+            ).catch(() => {});
+          } catch (err) {
+            reelsErrors.fb = err instanceof Error ? err : new Error(String(err));
+            appendLog(
+              params.logs,
+              `Meta FB Reels erro: ${reelsErrors.fb.message}`
+            );
+          }
+        })(),
       ]);
     })(),
   ]);
@@ -2175,6 +2245,19 @@ export async function publishToMetaChannels(params: {
   }
   if (doFbFeed && !doIgFeed && feedErrors.fb) {
     throw feedErrors.fb;
+  }
+  if (!doIgFeed && !doFbFeed) {
+    if (doIgReels && doFbReels && reelsErrors.ig && reelsErrors.fb) {
+      throw new Error(
+        `IG Reels: ${reelsErrors.ig.message} | FB Reels: ${reelsErrors.fb.message}`
+      );
+    }
+    if (doIgReels && !doFbReels && reelsErrors.ig) {
+      throw reelsErrors.ig;
+    }
+    if (doFbReels && !doIgReels && reelsErrors.fb) {
+      throw reelsErrors.fb;
+    }
   }
 
   return { instagramPostId, facebookPostId };

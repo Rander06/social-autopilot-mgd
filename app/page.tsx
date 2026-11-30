@@ -120,6 +120,7 @@ interface AdminCompanyRow extends Company {
 
 interface AdminSnapshot {
   database_mode: "supabase" | "memory";
+  reels_renderer_ready?: boolean;
   metrics: {
     total_companies: number;
     active_companies: number;
@@ -155,6 +156,7 @@ interface StudioPreviewState {
   imageUrl: string;
   imageUrls: string[];
   storyImageUrls?: string[];
+  videoUrl?: string | null;
   publishTargets?: PublishTargets;
   post: GeneratedContentPayload;
   logs: string[];
@@ -277,14 +279,18 @@ function defaultPublishTargets(
     const anySelected =
       pt.ig_feed ||
       pt.ig_stories ||
+      pt.ig_reels ||
       pt.fb_feed ||
       pt.fb_stories ||
+      pt.fb_reels ||
       pt.tiktok_feed;
     return {
       ig_feed: anySelected ? Boolean(pt.ig_feed) : true,
       ig_stories: Boolean(pt.ig_stories),
+      ig_reels: Boolean(pt.ig_reels),
       fb_feed: Boolean(pt.fb_feed),
       fb_stories: Boolean(pt.fb_stories),
+      fb_reels: Boolean(pt.fb_reels),
       tiktok_feed: Boolean(pt.tiktok_feed),
     };
   }
@@ -293,8 +299,10 @@ function defaultPublishTargets(
   return {
     ig_feed: !onlyVertical,
     ig_stories: stories || onlyVertical,
+    ig_reels: false,
     fb_feed: !onlyVertical,
     fb_stories: stories,
+    fb_reels: false,
     tiktok_feed: Boolean(tiktokEnabled && (stories || onlyVertical)),
   };
 }
@@ -810,7 +818,11 @@ function PromptGuidePanel({
 function deriveRatioFromTargets(targets: PublishTargets): AspectRatio {
   const hasFeed = targets.ig_feed || targets.fb_feed;
   const hasVertical =
-    targets.ig_stories || targets.fb_stories || targets.tiktok_feed;
+    targets.ig_stories ||
+    targets.ig_reels ||
+    targets.fb_stories ||
+    targets.fb_reels ||
+    targets.tiktok_feed;
   return !hasFeed && hasVertical ? "9:16" : "1:1";
 }
 
@@ -819,8 +831,10 @@ function formatTargetsSummary(targets?: PublishTargets): string {
   const items: string[] = [];
   if (targets.ig_feed) items.push("IG Feed");
   if (targets.ig_stories) items.push("IG Story");
+  if (targets.ig_reels) items.push("IG Reels");
   if (targets.fb_feed) items.push("FB Feed");
   if (targets.fb_stories) items.push("FB Story");
+  if (targets.fb_reels) items.push("FB Reels");
   if (targets.tiktok_feed) items.push("TikTok");
   return items.length > 0 ? items.join(" • ") : "IG Feed";
 }
@@ -847,10 +861,12 @@ function PublishTargetsSelector({
     ig_stories: availableNetworks.instagram
       ? Boolean(candidate.ig_stories)
       : false,
+    ig_reels: availableNetworks.instagram ? Boolean(candidate.ig_reels) : false,
     fb_feed: availableNetworks.facebook ? Boolean(candidate.fb_feed) : false,
     fb_stories: availableNetworks.facebook
       ? Boolean(candidate.fb_stories)
       : false,
+    fb_reels: availableNetworks.facebook ? Boolean(candidate.fb_reels) : false,
     tiktok_feed: availableNetworks.tiktok
       ? Boolean(candidate.tiktok_feed)
       : false,
@@ -861,17 +877,19 @@ function PublishTargetsSelector({
   };
 
   const igActive =
-    availableNetworks.instagram && (value.ig_feed || value.ig_stories);
+    availableNetworks.instagram &&
+    (value.ig_feed || value.ig_stories || value.ig_reels);
   const fbActive =
-    availableNetworks.facebook && (value.fb_feed || value.fb_stories);
+    availableNetworks.facebook &&
+    (value.fb_feed || value.fb_stories || value.fb_reels);
   const ttActive = availableNetworks.tiktok && value.tiktok_feed;
 
   const hasFeed =
     (availableNetworks.instagram && value.ig_feed) ||
     (availableNetworks.facebook && value.fb_feed);
   const hasVertical =
-    (availableNetworks.instagram && value.ig_stories) ||
-    (availableNetworks.facebook && value.fb_stories) ||
+    (availableNetworks.instagram && (value.ig_stories || value.ig_reels)) ||
+    (availableNetworks.facebook && (value.fb_stories || value.fb_reels)) ||
     (availableNetworks.tiktok && value.tiktok_feed);
 
   const visibleCount =
@@ -888,7 +906,7 @@ function PublishTargetsSelector({
         {visibleCount > 0 && (
           <span className="max-w-full break-words rounded-full bg-white px-2.5 py-0.5 text-[10px] font-extrabold leading-snug text-indigo-700 ring-1 ring-indigo-200">
             {hasFeed && hasVertical
-              ? "1080×1080 (Feed) + 1080×1920 (Stories/TikTok)"
+              ? "1080×1080 (Feed) + 1080×1920 (Stories/Reels/TikTok)"
               : hasVertical
                 ? "1080×1920 (9:16 Vertical Nativo)"
                 : "1080×1080 (1:1 Feed Padrão)"}
@@ -938,6 +956,7 @@ function PublishTargetsSelector({
                             ...value,
                             ig_feed: false,
                             ig_stories: false,
+                            ig_reels: false,
                           })
                         );
                       } else {
@@ -1003,23 +1022,26 @@ function PublishTargetsSelector({
                   </span>
                 </label>
 
-                <div
-                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/50 px-2.5 py-1.5 text-xs text-slate-400 sm:w-auto sm:justify-start sm:gap-1.5"
-                  title="Reels exige arquivo de vídeo MP4; disponível em breve"
+                <label
+                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition sm:w-auto sm:justify-start sm:gap-1.5 ${value.ig_reels
+                    ? "border-purple-300 bg-purple-50/80 text-purple-950"
+                    : "border-slate-200 bg-slate-50/60 text-slate-600"
+                    }`}
+                  title="Gera vídeo MP4 vertical (1080×1920) via Cloud Run FFmpeg + IA e publica no Instagram Reels"
                 >
                   <span className="flex items-center gap-1.5">
                     <input
                       type="checkbox"
-                      disabled
-                      checked={false}
-                      className="h-3.5 w-3.5 shrink-0 rounded border-slate-200"
+                      checked={Boolean(value.ig_reels)}
+                      onChange={() => togglePlacement("ig_reels")}
+                      className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-purple-600"
                     />
                     <span>Reel (Vídeo)</span>
                   </span>
-                  <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
-                    Em breve
+                  <span className="font-mono text-[10px] font-bold text-purple-600">
+                    (MP4 9:16)
                   </span>
-                </div>
+                </label>
               </div>
             </div>
           )}
@@ -1044,6 +1066,7 @@ function PublishTargetsSelector({
                             ...value,
                             fb_feed: false,
                             fb_stories: false,
+                            fb_reels: false,
                           })
                         );
                       } else {
@@ -1106,6 +1129,27 @@ function PublishTargetsSelector({
                   </span>
                   <span className="font-mono text-[10px] font-bold text-indigo-600">
                     (1080×1920)
+                  </span>
+                </label>
+
+                <label
+                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition sm:w-auto sm:justify-start sm:gap-1.5 ${value.fb_reels
+                    ? "border-purple-300 bg-purple-50/80 text-purple-950"
+                    : "border-slate-200 bg-slate-50/60 text-slate-600"
+                    }`}
+                  title="Gera vídeo MP4 vertical (1080×1920) via Cloud Run FFmpeg + IA e publica no Facebook Reels"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(value.fb_reels)}
+                      onChange={() => togglePlacement("fb_reels")}
+                      className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-purple-600"
+                    />
+                    <span>Reel (Vídeo)</span>
+                  </span>
+                  <span className="font-mono text-[10px] font-bold text-purple-600">
+                    (MP4 9:16)
                   </span>
                 </label>
               </div>
@@ -1271,6 +1315,13 @@ export default function SaasAppPage() {
   const [adminSnapshot, setAdminSnapshot] = useState<AdminSnapshot | null>(
     null
   );
+  const [adminReelsTargetCompanyId, setAdminReelsTargetCompanyId] =
+    useState<string>("ALL");
+  const [adminReelsPref, setAdminReelsPref] = useState<AIServicePreference>(
+    () => getServiceDefinition("reels_video").defaultPreference
+  );
+  const [savingAdminReels, setSavingAdminReels] = useState(false);
+  const [showAdminReelsGuide, setShowAdminReelsGuide] = useState(false);
 
   // Auth screen states (Entrar / Criar Conta / Recuperar Senha)
   const [authScreen, setAuthScreen] = useState<"login" | "register" | "recovery">(
@@ -1489,8 +1540,10 @@ export default function SaasAppPage() {
     useState<PublishTargets>({
       ig_feed: true,
       ig_stories: false,
+      ig_reels: false,
       fb_feed: true,
       fb_stories: false,
+      fb_reels: false,
       tiktok_feed: false,
     });
   const [topicActive, setTopicActive] = useState(true);
@@ -1623,10 +1676,16 @@ export default function SaasAppPage() {
     useState<PublishTargets>({
       ig_feed: true,
       ig_stories: false,
+      ig_reels: false,
       fb_feed: true,
       fb_stories: false,
+      fb_reels: false,
       tiktok_feed: false,
     });
+  const [studioReelsAudioMood, setStudioReelsAudioMood] = useState<
+    "none" | "energetic" | "calm" | "corporate"
+  >("energetic");
+  const [showReelsAudioTips, setShowReelsAudioTips] = useState(false);
   const [studioPhotoPrompt, setStudioPhotoPrompt] = useState("");
   const [studioPhotoBase64, setStudioPhotoBase64] = useState<string | null>(
     null
@@ -1773,8 +1832,10 @@ export default function SaasAppPage() {
         const targets: PublishTargets = {
           ig_feed: true,
           ig_stories: false,
+          ig_reels: false,
           fb_feed: true,
           fb_stories: false,
+          fb_reels: false,
           tiktok_feed: false,
         };
         setStudioTopicId("__free__");
@@ -2472,8 +2533,10 @@ export default function SaasAppPage() {
     const defaultTargets: PublishTargets = {
       ig_feed: true,
       ig_stories: false,
+      ig_reels: false,
       fb_feed: true,
       fb_stories: false,
+      fb_reels: false,
       tiktok_feed: false,
     };
     setEditingTopicId(null);
@@ -2912,6 +2975,10 @@ export default function SaasAppPage() {
           studioPublishTargets.ig_stories || studioPublishTargets.fb_stories
         ),
         publishTargets: studioPublishTargets,
+        reelsAudioMood:
+          studioPublishTargets.ig_reels || studioPublishTargets.fb_reels
+            ? studioReelsAudioMood
+            : undefined,
         manualPhotoBase64: studioPhotoBase64,
         manualPhotoContentType: studioPhotoType,
         previewOnly: options.previewOnly,
@@ -2937,14 +3004,23 @@ export default function SaasAppPage() {
           ) {
             payload.existingStoryImageUrls = studioPreview.storyImageUrls;
           }
+          const existingReelsVideo =
+            studioPreview.videoUrl || studioPreview.post.video_url;
+          if (existingReelsVideo) {
+            payload.existingVideoUrl = existingReelsVideo;
+          }
         }
         if (studioPreview.draftPostId) {
           payload.draftPostId = studioPreview.draftPostId;
         }
       }
 
+      const includesReels = Boolean(
+        studioPublishTargets.ig_reels || studioPublishTargets.fb_reels
+      );
+      const requestTimeoutMs = includesReels ? 180_000 : 85_000;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 65_000);
+      const timeoutId = setTimeout(() => controller.abort(), requestTimeoutMs);
       let res: Response;
       try {
         res = await fetch("/api/cron/gerar-e-postar", {
@@ -3026,7 +3102,11 @@ export default function SaasAppPage() {
       setGlobalNotice({
         type: "error",
         text: isAbort
-          ? "A geração excedeu o limite de 65s no servidor. Tente novamente (se houver foto pesada, ela já foi comprimida)."
+          ? `A geração excedeu o limite de ${
+              studioPublishTargets.ig_reels || studioPublishTargets.fb_reels
+                ? "180s"
+                : "85s"
+            } no navegador. Tente novamente.`
           : err instanceof Error
             ? err.message
             : "Erro no Estúdio.",
@@ -3096,6 +3176,7 @@ export default function SaasAppPage() {
     setStudioFormat(post.format);
     setStudioSlides(post.slides_count || post.image_urls_json.length || 3);
     setStudioPublishTargets(targets);
+    setStudioReelsAudioMood(post.content_json?.reels_audio_mood || "energetic");
     setStudioRatio(post.aspect_ratio || deriveRatioFromTargets(targets));
     setStudioPublishToStories(
       Boolean(targets.ig_stories || targets.fb_stories)
@@ -3121,6 +3202,7 @@ export default function SaasAppPage() {
       imageUrl: post.image_urls_json[0] || "",
       imageUrls: post.image_urls_json || [],
       storyImageUrls: savedStoryUrls,
+      videoUrl: post.content_json?.video_url || null,
       publishTargets: targets,
       post: {
         ...post.content_json,
@@ -3393,6 +3475,42 @@ export default function SaasAppPage() {
         type: "success",
         text: `Plano "${p.name}" atualizado!`,
       });
+    }
+  }
+
+  async function handleAdminSetReelsEngine() {
+    setSavingAdminReels(true);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "admin_set_reels_engine",
+          targetCompanyId: adminReelsTargetCompanyId,
+          preference: adminReelsPref,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao salvar motor de Reels.");
+      if (data.adminSnapshot) setAdminSnapshot(data.adminSnapshot);
+      setGlobalNotice({
+        type: "success",
+        text:
+          adminReelsTargetCompanyId === "ALL"
+            ? `Motor de Reels "${adminReelsPref.model}" aplicado em ${data.updatedCount || "todas"} empresa(s)!`
+            : `Motor de Reels "${adminReelsPref.model}" salvo para a empresa selecionada!`,
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao atualizar motor de Reels.",
+      });
+    } finally {
+      setSavingAdminReels(false);
     }
   }
 
@@ -4290,17 +4408,448 @@ export default function SaasAppPage() {
                   </div>
                   <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
                     <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Infraestrutura Free
+                      Infraestrutura &amp; Reels
                     </p>
                     <p className="mt-2 text-xl font-extrabold text-slate-900">
                       {databaseMode === "supabase"
                         ? "Supabase + R2 OK"
                         : "Aguardando Supabase"}
                     </p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      Auditoria com retenção de 90 dias
+                    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                      <span>Worker Cloud Run (Reels):</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${adminSnapshot.reels_renderer_ready
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-amber-100 text-amber-800"
+                          }`}
+                      >
+                        {adminSnapshot.reels_renderer_ready
+                          ? "Conectado"
+                          : "Aguardando REELS_RENDER_WORKER_URL"}
+                      </span>
                     </p>
                   </div>
+                </div>
+
+                <div className="space-y-4 rounded-2xl border border-purple-200/80 bg-white p-4 shadow-sm sm:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex rounded-full bg-purple-100 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-purple-800">
+                          Exclusivo Super Admin
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowAdminReelsGuide((prev) => !prev)
+                          }
+                          className="inline-flex items-center gap-1 rounded-full border border-purple-200 bg-purple-50 px-2.5 py-0.5 text-[10px] font-bold text-purple-800 transition hover:bg-purple-100"
+                        >
+                          {showAdminReelsGuide
+                            ? "✕ Fechar Guia Completo"
+                            : "📖 Abrir Guia Completo (docs/guia-reels-cloud-run.md)"}
+                        </button>
+                      </div>
+                      <h2 className="mt-1.5 text-base font-extrabold text-slate-900">
+                        Motor de Vídeo &amp; Reels (Cloud Run FFmpeg + IA)
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-600">
+                        Defina qual motor de vídeo é usado para gerar Reels nas
+                        empresas. Os clientes apenas marcam &ldquo;Reel (Vídeo)&rdquo; no
+                        painel, sem acesso a essa configuração técnica.
+                      </p>
+                    </div>
+                    <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                      <select
+                        value={adminReelsTargetCompanyId}
+                        onChange={(e) => {
+                          const nextTarget = e.target.value;
+                          setAdminReelsTargetCompanyId(nextTarget);
+                          if (nextTarget !== "ALL") {
+                            const matched = adminSnapshot.companies.find(
+                              (c) => c.id === nextTarget
+                            );
+                            const existingPref =
+                              matched?.integrations?.ai_service_preferences
+                                ?.reels_video;
+                            if (existingPref) {
+                              setAdminReelsPref(existingPref);
+                            }
+                          }
+                        }}
+                        aria-label="Selecionar escopo de empresas para Motor de Reels"
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800"
+                      >
+                        <option value="ALL">
+                          Todas as Empresas ({adminSnapshot.companies.length})
+                        </option>
+                        {adminSnapshot.companies.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} (
+                            {c.integrations?.ai_service_preferences?.reels_video
+                              ?.model || "motion-gemini-flash"}
+                            )
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={savingAdminReels}
+                        onClick={() => void handleAdminSetReelsEngine()}
+                        className="rounded-xl bg-purple-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-purple-700 disabled:opacity-60"
+                      >
+                        {savingAdminReels
+                          ? "Aplicando..."
+                          : "Aplicar Motor de Reels"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <AIServiceSelectorCard
+                    definition={getServiceDefinition("reels_video")}
+                    value={adminReelsPref}
+                    keyAvailability={{
+                      gemini: true,
+                      openai: true,
+                      claude: false,
+                    }}
+                    onChange={(nextPref) => setAdminReelsPref(nextPref)}
+                    onRestoreDefault={() =>
+                      setAdminReelsPref(
+                        getServiceDefinition("reels_video").defaultPreference
+                      )
+                    }
+                  />
+
+                  {showAdminReelsGuide && (
+                    <div
+                      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label="Guia de Ativação e Uso — Vídeo & Reels"
+                      onClick={() => setShowAdminReelsGuide(false)}
+                    >
+                      <div
+                        className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-purple-200 bg-white p-5 shadow-2xl sm:p-7"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="sticky top-0 z-10 -mx-5 -mt-5 mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-5 py-3.5 backdrop-blur-xs sm:-mx-7 sm:-mt-7 sm:px-7">
+                          <div>
+                            <span className="inline-flex rounded bg-purple-100 px-2 py-0.5 font-mono text-[10px] font-bold text-purple-800">
+                              docs/guia-reels-cloud-run.md
+                            </span>
+                            <h3 className="mt-1 text-base font-extrabold text-slate-900 sm:text-lg">
+                              Guia de Ativação e Uso — Vídeo &amp; Reels (Cloud
+                              Run FFmpeg + R2)
+                            </h3>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowAdminReelsGuide(false)}
+                            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                          >
+                            ✕ Fechar
+                          </button>
+                        </div>
+
+                        <div className="space-y-6 text-xs leading-relaxed text-slate-700">
+                          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                            <p className="font-semibold text-slate-800">
+                              Este guia cobre as duas etapas para habilitar{" "}
+                              <strong>Instagram Reels</strong> e{" "}
+                              <strong>Facebook Reels</strong> no{" "}
+                              <strong>Social PilotFlow</strong>:
+                            </p>
+                            <ol className="mt-2 list-decimal space-y-1 pl-5 font-semibold text-slate-900">
+                              <li>
+                                Ativação da infraestrutura (feita uma única vez
+                                pelo administrador do SaaS)
+                              </li>
+                              <li>
+                                Uso no dia a dia pelo cliente dentro do painel
+                              </li>
+                            </ol>
+                          </div>
+
+                          <div className="space-y-4">
+                            <h4 className="border-b border-purple-200 pb-1.5 text-sm font-extrabold text-purple-950">
+                              Parte 1 — Ativação em Produção (Administrador /
+                              Dono do SaaS)
+                            </h4>
+
+                            <div className="space-y-1.5">
+                              <h5 className="text-xs font-extrabold text-slate-900">
+                                1.1. Precisa instalar Docker no computador?
+                              </h5>
+                              <p>
+                                <strong>Não.</strong> O aviso do VS Code
+                                sugerindo instalar a extensão <em>Docker</em>{" "}
+                                aparece apenas porque o repositório contém{" "}
+                                <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                  workers/reels-renderer/Dockerfile
+                                </code>
+                                . Como o build da imagem é executado na nuvem
+                                pelo <strong>Google Cloud Build</strong> (
+                                <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                  gcloud run deploy --source .
+                                </code>
+                                ), você não precisa instalar Docker Desktop nem
+                                a extensão do VS Code.
+                              </p>
+                            </div>
+
+                            <div className="space-y-2">
+                              <h5 className="text-xs font-extrabold text-slate-900">
+                                1.2. Deploy do Worker no Google Cloud Run
+                              </h5>
+                              <p>
+                                Pré-requisitos: conta Google Cloud com projeto
+                                criado, faturamento (Billing) ativo e{" "}
+                                <a
+                                  href="https://cloud.google.com/sdk/docs/install"
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="font-bold text-indigo-600 underline"
+                                >
+                                  Google Cloud CLI (gcloud)
+                                </a>{" "}
+                                instalada.
+                              </p>
+                              <p className="text-[11px] italic text-slate-500">
+                                Os comandos abaixo usam 1 linha por comando para
+                                funcionar direto tanto no Prompt de Comando /
+                                Google Cloud SDK Shell (CMD) quanto no
+                                PowerShell:
+                              </p>
+                              <pre className="overflow-x-auto rounded-xl bg-slate-900 p-3.5 text-[11px] leading-relaxed text-emerald-300">
+{`# 1. Login e seleção do projeto GCP
+gcloud auth login
+gcloud config set project SEU_PROJETO_GCP
+
+# 2. Habilitar APIs necessárias (uma única vez)
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
+
+# 3. Gerar chave secreta forte via Node.js (copie o código gerado como SUA_CHAVE_SECRETA)
+node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"
+
+# 4. Entrar na pasta do worker e fazer deploy
+cd /d workers\\reels-renderer
+gcloud run deploy pilotflow-reels-worker --source . --project SEU_PROJETO_GCP --region southamerica-east1 --allow-unauthenticated --memory 2Gi --cpu 2 --timeout 180 --set-env-vars REELS_RENDER_WORKER_SECRET="SUA_CHAVE_SECRETA"`}
+                              </pre>
+                              <p>
+                                Teste acessando no navegador{" "}
+                                <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                  https://SUA-URL-DO-CLOUD-RUN/health
+                                </code>{" "}
+                                — o retorno esperado é:
+                              </p>
+                              <pre className="overflow-x-auto rounded-lg bg-slate-900 p-2.5 text-[11px] text-amber-300">
+{`{"ok":true,"service":"pilotflow-reels-renderer"}`}
+                              </pre>
+                            </div>
+
+                            <div className="space-y-2">
+                              <h5 className="text-xs font-extrabold text-slate-900">
+                                1.3. (Opcional) Trilhas Sonoras MP3 no
+                                Cloudflare R2
+                              </h5>
+                              <p>
+                                Para que as opções <strong>Energético</strong>,{" "}
+                                <strong>Calmo</strong> e{" "}
+                                <strong>Corporativo</strong> tenham música de
+                                fundo automática (o FFmpeg faz loop e{" "}
+                                <em>fade-out</em> automático):
+                              </p>
+                              <ol className="list-decimal space-y-1 pl-5">
+                                <li>
+                                  Baixe 3 músicas instrumentais{" "}
+                                  <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                    .mp3
+                                  </code>{" "}
+                                  livres de direitos autorais (
+                                  <em>royalty-free</em>, 15s–60s).
+                                </li>
+                                <li>
+                                  Envie para o seu bucket público no{" "}
+                                  <strong>Cloudflare R2</strong> em uma pasta{" "}
+                                  <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                    audio/
+                                  </code>
+                                  :
+                                  <ul className="mt-1 list-disc pl-5 font-mono text-[11px] text-slate-800">
+                                    <li>audio/energetic.mp3</li>
+                                    <li>audio/calm.mp3</li>
+                                    <li>audio/corporate.mp3</li>
+                                  </ul>
+                                </li>
+                                <li>
+                                  Confirme que as URLs públicas (
+                                  <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                    https://pub-xxxx.r2.dev/audio/...
+                                  </code>
+                                  ) abrem diretamente no navegador sem exigir
+                                  login.
+                                </li>
+                              </ol>
+                            </div>
+
+                            <div className="space-y-2">
+                              <h5 className="text-xs font-extrabold text-slate-900">
+                                1.4. Variáveis de Ambiente na Vercel
+                              </h5>
+                              <p>
+                                Em{" "}
+                                <strong>
+                                  Vercel -&gt; Projeto -&gt; Settings -&gt;
+                                  Environment Variables
+                                </strong>
+                                , cadastre:
+                              </p>
+                              <pre className="overflow-x-auto rounded-xl bg-slate-900 p-3.5 text-[11px] leading-relaxed text-cyan-300">
+{`# Obrigatórias
+REELS_RENDER_WORKER_URL=https://pilotflow-reels-worker-xxxx.a.run.app
+REELS_RENDER_WORKER_SECRET=SUA_CHAVE_SECRETA
+
+# Opcionais (trilhas automáticas por estilo no R2)
+REELS_AUDIO_ENERGETIC_URL=https://pub-SEU_BUCKET.r2.dev/audio/energetic.mp3
+REELS_AUDIO_CALM_URL=https://pub-SEU_BUCKET.r2.dev/audio/calm.mp3
+REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
+                              </pre>
+                              <p>
+                                Depois faça{" "}
+                                <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                  git push
+                                </code>{" "}
+                                para a{" "}
+                                <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                  main
+                                </code>{" "}
+                                (ou <strong>Redeploy</strong> na Vercel) e
+                                valide na aba <strong>Visão Geral</strong> do{" "}
+                                <strong>Super Admin</strong> se aparece:{" "}
+                                <strong className="text-emerald-700">
+                                  Worker Cloud Run (Reels): Conectado
+                                </strong>
+                                .
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="space-y-3 border-t border-slate-200 pt-4">
+                            <h4 className="border-b border-purple-200 pb-1.5 text-sm font-extrabold text-purple-950">
+                              Parte 2 — Controle Exclusivo do Super Admin + Uso
+                              pelo Cliente
+                            </h4>
+
+                            <div className="space-y-1">
+                              <h5 className="text-xs font-extrabold text-slate-900">
+                                Para o Super Admin:
+                              </h5>
+                              <p>
+                                Em{" "}
+                                <strong>
+                                  Painel Super Admin → Visão Geral → Motor de
+                                  Vídeo &amp; Reels (Exclusivo Super Admin)
+                                </strong>
+                                , você escolhe para todas as empresas (ou por
+                                empresa) entre{" "}
+                                <strong>Motion Reels Econômico</strong> ou{" "}
+                                <strong>Google Veo</strong>. Os clientes não
+                                enxergam nem alteram esse motor técnico.
+                              </p>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <h5 className="text-xs font-extrabold text-slate-900">
+                                Para o Cliente no Painel:
+                              </h5>
+                              <ol className="list-decimal space-y-1.5 pl-5">
+                                <li>
+                                  <strong>
+                                    Confirmar conexões (Aba Integrações):
+                                  </strong>{" "}
+                                  basta ter <strong>Meta Graph API</strong> (
+                                  <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                    META_ACCESS_TOKEN
+                                  </code>
+                                  ,{" "}
+                                  <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                    IG_USER_ID
+                                  </code>
+                                  ,{" "}
+                                  <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                    FB_PAGE_ID
+                                  </code>
+                                  ) e <strong>Cloudflare R2</strong> salvos.
+                                </li>
+                                <li>
+                                  <strong>
+                                    Criar um Reel avulso (Estúdio Manual) ou
+                                    recorrente (Assuntos &amp; Agenda):
+                                  </strong>
+                                  <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                                    <li>
+                                      Em{" "}
+                                      <strong>
+                                        Redes Sociais &amp; Locais de Publicação
+                                      </strong>
+                                      , marque{" "}
+                                      <strong>
+                                        Reel (Vídeo) (MP4 9:16)
+                                      </strong>{" "}
+                                      no Instagram e/ou Facebook.
+                                    </li>
+                                    <li>
+                                      Escolha a{" "}
+                                      <strong>Trilha Sonora Automática</strong>{" "}
+                                      (<em>Energético</em>,{" "}
+                                      <em>Corporativo</em>, <em>Calmo</em> ou{" "}
+                                      <em>Sem áudio</em>).
+                                    </li>
+                                  </ul>
+                                </li>
+                                <li>
+                                  <strong>Visualizar e Publicar:</strong>
+                                  <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                                    <li>
+                                      No Estúdio Manual, clique em{" "}
+                                      <strong>Gerar Prévia</strong> para
+                                      assistir ao vídeo MP4{" "}
+                                      <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                        1080×1920
+                                      </code>{" "}
+                                      diretamente no player (com botão para
+                                      download) e depois clique em{" "}
+                                      <strong>Publicar Agora</strong>.
+                                    </li>
+                                    <li>
+                                      Posts já publicados ficam com link de
+                                      playback/download no{" "}
+                                      <strong>Histórico</strong> (
+                                      <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">
+                                        ▶ Assistir / Baixar Reels MP4
+                                      </code>
+                                      ).
+                                    </li>
+                                  </ul>
+                                </li>
+                              </ol>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="mt-6 flex justify-end border-t border-slate-200 pt-4">
+                          <button
+                            type="button"
+                            onClick={() => setShowAdminReelsGuide(false)}
+                            className="rounded-xl bg-purple-600 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-purple-700"
+                          >
+                            Fechar Guia
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6">
@@ -5073,6 +5622,11 @@ export default function SaasAppPage() {
                                   alt={d.headline}
                                   className="h-full w-full object-cover transition group-hover:scale-105"
                                 />
+                                {d.content_json?.video_url && (
+                                  <span className="absolute bottom-1 left-1 rounded bg-purple-700/90 px-1.5 py-0.5 text-[9px] font-bold text-white shadow-xs">
+                                    MP4 Reels
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   disabled={Boolean(downloadingKey)}
@@ -6359,6 +6913,143 @@ export default function SaasAppPage() {
                     onOpenIntegrations={() => setClientTab("integrations")}
                   />
 
+                  {(studioPublishTargets.ig_reels ||
+                    studioPublishTargets.fb_reels) && (
+                    <div className="space-y-2 rounded-xl border border-purple-200 bg-purple-50/60 p-3">
+                      <span className="block text-xs font-extrabold text-purple-950">
+                        Configuração do Vídeo Reels (1080×1920 MP4)
+                      </span>
+                      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
+                        <label className="text-[11px] font-semibold text-purple-900">
+                          Trilha Sonora Automática:
+                        </label>
+                        <select
+                          value={studioReelsAudioMood}
+                          onChange={(e) =>
+                            setStudioReelsAudioMood(
+                              e.target.value as
+                                | "none"
+                                | "energetic"
+                                | "calm"
+                                | "corporate"
+                            )
+                          }
+                          aria-label="Trilha Sonora Automática do Reels"
+                          className="rounded-lg border border-purple-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                        >
+                          <option value="energetic">
+                            Energético (Pulso Dinâmico)
+                          </option>
+                          <option value="corporate">
+                            Corporativo (Moderno &amp; Limpo)
+                          </option>
+                          <option value="calm">
+                            Calmo (Ambiente Suave)
+                          </option>
+                          <option value="none">Sem áudio (Mudo)</option>
+                        </select>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShowReelsAudioTips((prev) => !prev)
+                        }
+                        className="text-left text-[11px] font-bold text-purple-700 transition hover:text-purple-900"
+                      >
+                        {showReelsAudioTips
+                          ? "Ocultar qual trilha atrai mais o público ▲"
+                          : "Ver qual trilha atrai mais o público (Dicas de alcance) ▼"}
+                      </button>
+                      {showReelsAudioTips && (
+                        <div className="space-y-2 rounded-lg border border-purple-200/80 bg-white p-3 text-[11px] leading-relaxed text-slate-700">
+                          <div
+                            className={`rounded-md p-2 ${studioReelsAudioMood === "energetic"
+                              ? "bg-purple-50/90 ring-1 ring-purple-200"
+                              : ""
+                              }`}
+                          >
+                            <p className="font-extrabold text-slate-900">
+                              1. Energético (Pulso Dinâmico) — Melhor escolha
+                              geral para atenção rápida
+                            </p>
+                            <p className="mt-0.5 text-slate-600">
+                              Segura melhor os{" "}
+                              <strong>3 primeiros segundos</strong> (métrica
+                              principal do algoritmo).{" "}
+                              <strong>Ideal para:</strong> promoções, ofertas
+                              com preço, delivery/gastronomia, moda, lojas,
+                              academias, eventos e anúncios diretos.
+                            </p>
+                          </div>
+                          <div
+                            className={`rounded-md p-2 ${studioReelsAudioMood === "corporate"
+                              ? "bg-purple-50/90 ring-1 ring-purple-200"
+                              : ""
+                              }`}
+                          >
+                            <p className="font-extrabold text-slate-900">
+                              2. Corporativo (Moderno &amp; Limpo) — Melhor para
+                              autoridade e B2B/serviços
+                            </p>
+                            <p className="mt-0.5 text-slate-600">
+                              Passa credibilidade sem cansar nem parecer
+                              &ldquo;barulhento&rdquo;.{" "}
+                              <strong>Ideal para:</strong> softwares/sites,
+                              SaaS, imóveis/locação, clínicas, escritórios,
+                              consultorias e serviços de ticket médio/alto.
+                            </p>
+                          </div>
+                          <div
+                            className={`rounded-md p-2 ${studioReelsAudioMood === "calm"
+                              ? "bg-purple-50/90 ring-1 ring-purple-200"
+                              : ""
+                              }`}
+                          >
+                            <p className="font-extrabold text-slate-900">
+                              3. Calmo (Ambiente Suave) — Melhor para estética e
+                              conexão
+                            </p>
+                            <p className="mt-0.5 text-slate-600">
+                              Cria clima agradável para vídeos visuais mais
+                              contemplativos. <strong>Ideal para:</strong>{" "}
+                              pousadas/chácaras/lazer, arquitetura, decoração,
+                              estética/bem-estar e conteúdo educativo.
+                            </p>
+                          </div>
+                          <div
+                            className={`rounded-md p-2 ${studioReelsAudioMood === "none"
+                              ? "bg-purple-50/90 ring-1 ring-purple-200"
+                              : ""
+                              }`}
+                          >
+                            <p className="font-extrabold text-slate-900">
+                              4. Sem áudio (Mudo) — Use apenas se for editar no
+                              celular
+                            </p>
+                            <p className="mt-0.5 text-slate-600">
+                              Vídeos mudos perdem retenção no Reels orgânico. Só
+                              vale usar se você for <strong>baixar o MP4</strong>{" "}
+                              para colocar uma música em alta direto pelo app do
+                              Instagram antes de postar.
+                            </p>
+                          </div>
+                          <div className="rounded-md border border-indigo-100 bg-indigo-50/60 p-2 text-indigo-950">
+                            <strong>💡 Dica de alcance:</strong> usar formato{" "}
+                            <strong>Carrossel (3 a 5 slides)</strong> junto com{" "}
+                            <strong>Reel (Vídeo)</strong> cria várias cenas com
+                            transições suaves e aumenta o tempo assistido!
+                          </div>
+                        </div>
+                      )}
+                      {!workspace.integrations.reels_renderer_ready && (
+                        <p className="text-[11px] text-amber-900">
+                          Geração de vídeo Reels temporariamente indisponível no
+                          servidor — contate o suporte caso precise ativar.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   {/* Modo de Geração + Imagem Opcional (R2) */}
                   <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -6562,8 +7253,14 @@ export default function SaasAppPage() {
                           activeTargets.ig_feed || activeTargets.fb_feed;
                         const hasVerticalTarget =
                           activeTargets.ig_stories ||
+                          activeTargets.ig_reels ||
                           activeTargets.fb_stories ||
+                          activeTargets.fb_reels ||
                           activeTargets.tiktok_feed;
+                        const activeVideoUrl =
+                          studioPreview.videoUrl ||
+                          studioPreview.post.video_url ||
+                          null;
                         const isNativeVerticalOnly =
                           !hasFeedTarget &&
                           studioPreview.aspectRatio === "9:16";
@@ -6584,7 +7281,9 @@ export default function SaasAppPage() {
                         ].filter(Boolean);
                         const verticalNetworks = [
                           activeTargets.ig_stories ? "Instagram Story" : null,
+                          activeTargets.ig_reels ? "Instagram Reels" : null,
                           activeTargets.fb_stories ? "Facebook Story" : null,
+                          activeTargets.fb_reels ? "Facebook Reels" : null,
                           activeTargets.tiktok_feed
                             ? "TikTok Photo Mode"
                             : null,
@@ -6780,6 +7479,33 @@ export default function SaasAppPage() {
                                   do Feed acima.
                                 </div>
                               )}
+
+                            {activeVideoUrl && (
+                              <div className="space-y-2.5 rounded-2xl border border-purple-200 bg-purple-50/50 p-3.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-xs font-extrabold text-purple-950">
+                                    Prévia Reels MP4 • 1080×1920 (9:16)
+                                  </span>
+                                  <a
+                                    href={activeVideoUrl}
+                                    download
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs transition hover:bg-purple-700"
+                                  >
+                                    <DownloadIcon className="h-3.5 w-3.5" />
+                                    Baixar Vídeo MP4
+                                  </a>
+                                </div>
+                                <video
+                                  src={activeVideoUrl}
+                                  controls
+                                  playsInline
+                                  preload="metadata"
+                                  className="mx-auto aspect-[9/16] max-h-96 rounded-xl border border-purple-200 bg-black shadow-md"
+                                />
+                              </div>
+                            )}
                           </div>
                         );
                       })()}
@@ -7749,7 +8475,10 @@ export default function SaasAppPage() {
                         type="button"
                         onClick={() => {
                           const defaults = getDefaultAIServicePreferences();
-                          setIntegServicePrefs(defaults);
+                          setIntegServicePrefs((prev) => ({
+                            ...defaults,
+                            reels_video: prev.reels_video,
+                          }));
                           setIntegTextAi(
                             toLegacyTextProvider(defaults.post_copy.provider)
                           );
@@ -7766,7 +8495,9 @@ export default function SaasAppPage() {
                     </div>
 
                     <div className="grid grid-cols-1 gap-3">
-                      {AI_SERVICE_DEFINITIONS.map((def) => (
+                      {AI_SERVICE_DEFINITIONS.filter(
+                        (def) => def.key !== "reels_video"
+                      ).map((def) => (
                         <AIServiceSelectorCard
                           key={def.key}
                           definition={def}
@@ -8458,6 +9189,34 @@ export default function SaasAppPage() {
                         </li>
                       </ol>
                     </div>
+
+                    <div className="rounded-xl border border-purple-200/80 bg-purple-50/70 p-3.5">
+                      <p className="font-extrabold text-purple-950">
+                        7. Vídeo &amp; Reels (Instagram Reels e Facebook Reels)
+                      </p>
+                      <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-purple-950/90">
+                        <li>
+                          <strong>Conexões necessárias:</strong> basta ter sua
+                          conta <strong>Meta (Instagram / Facebook)</strong> e o{" "}
+                          <strong>Cloudflare R2</strong> salvos ao lado.
+                        </li>
+                        <li>
+                          <strong>Como criar e publicar um Reel:</strong> vá na
+                          aba <strong>Estúdio Manual</strong> (ou{" "}
+                          <strong>Assuntos &amp; Agenda</strong> para piloto
+                          automático), marque{" "}
+                          <strong>Reel (Vídeo) (MP4 9:16)</strong> em Instagram
+                          e/ou Facebook e escolha a{" "}
+                          <strong>Trilha Sonora Automática</strong> desejada.
+                        </li>
+                        <li>
+                          <strong>Prévia e publicação:</strong> clique em{" "}
+                          <strong>Gerar Prévia</strong> para assistir ao vídeo
+                          MP4 pronto no player (ou baixar o arquivo) antes de
+                          clicar em <strong>Publicar Agora</strong>.
+                        </li>
+                      </ol>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -8819,6 +9578,11 @@ export default function SaasAppPage() {
                                           {p.image_urls_json.length} slides
                                         </span>
                                       )}
+                                      {p.content_json?.video_url && (
+                                        <span className="absolute bottom-1 left-1 rounded bg-purple-700/90 px-1.5 py-0.5 text-[9px] font-bold text-white shadow-xs">
+                                          Reels MP4
+                                        </span>
+                                      )}
                                     </button>
                                     <button
                                       type="button"
@@ -8888,6 +9652,16 @@ export default function SaasAppPage() {
                                     {p.fb_post_id || "—"} | TikTok:{" "}
                                     {p.tiktok_post_id || "—"}
                                   </p>
+                                  {p.content_json?.video_url && (
+                                    <a
+                                      href={p.content_json.video_url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 text-[10px] font-bold text-purple-800 ring-1 ring-purple-200 hover:bg-purple-100"
+                                    >
+                                      ▶ Assistir / Baixar Reels MP4
+                                    </a>
+                                  )}
                                   {p.status === "PUBLISHED" &&
                                     (p.ig_post_id || p.fb_post_id) && (
                                       <div className="pt-1">

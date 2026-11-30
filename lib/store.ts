@@ -1195,6 +1195,7 @@ export function toPublicIntegrations(
     tiktok_open_id: integ.tiktok_open_id || "",
     tiktok_enabled: Boolean(decryptSecret(integ.tiktok_token_enc)),
     allow_image_ai_fallback: Boolean(integ.allow_image_ai_fallback),
+    reels_renderer_ready: Boolean(process.env.REELS_RENDER_WORKER_URL?.trim()),
     ai_service_preferences: resolveCompanyAIServicePreferences(integ),
   };
 }
@@ -1539,6 +1540,7 @@ export async function getCompanySecrets(companyId: string) {
     tiktok_open_id: integ.tiktok_open_id?.trim() || null,
     tiktok_enabled: Boolean(decryptSecret(integ.tiktok_token_enc)),
     allow_image_ai_fallback: Boolean(integ.allow_image_ai_fallback),
+    reels_renderer_ready: Boolean(process.env.REELS_RENDER_WORKER_URL?.trim()),
     ai_service_preferences: resolveCompanyAIServicePreferences(integ),
   };
 }
@@ -1634,15 +1636,19 @@ export function normalizePublishTargets(
     const next: PublishTargets = {
       ig_feed: raw.ig_feed ?? true,
       ig_stories: raw.ig_stories ?? Boolean(legacyStories),
+      ig_reels: Boolean(raw.ig_reels),
       fb_feed: raw.fb_feed ?? true,
       fb_stories: raw.fb_stories ?? Boolean(legacyStories),
+      fb_reels: Boolean(raw.fb_reels),
       tiktok_feed: raw.tiktok_feed ?? true,
     };
     if (
       !next.ig_feed &&
       !next.ig_stories &&
+      !next.ig_reels &&
       !next.fb_feed &&
       !next.fb_stories &&
+      !next.fb_reels &&
       !next.tiktok_feed
     ) {
       next.ig_feed = true;
@@ -1652,8 +1658,10 @@ export function normalizePublishTargets(
   return {
     ig_feed: true,
     ig_stories: Boolean(legacyStories),
+    ig_reels: false,
     fb_feed: true,
     fb_stories: Boolean(legacyStories),
+    fb_reels: false,
     tiktok_feed: true,
   };
 }
@@ -1662,11 +1670,13 @@ function serializePublishTargets(t: PublishTargets): string {
   const keys: Array<keyof PublishTargets> = [
     "ig_feed",
     "ig_stories",
+    "ig_reels",
     "fb_feed",
     "fb_stories",
+    "fb_reels",
     "tiktok_feed",
   ];
-  return keys.filter((k) => t[k]).join(",");
+  return keys.filter((k) => Boolean(t[k])).join(",");
 }
 
 function parseSerializedTargets(raw: string): PublishTargets {
@@ -1679,8 +1689,10 @@ function parseSerializedTargets(raw: string): PublishTargets {
   return normalizePublishTargets({
     ig_feed: set.has("ig_feed"),
     ig_stories: set.has("ig_stories"),
+    ig_reels: set.has("ig_reels"),
     fb_feed: set.has("fb_feed"),
     fb_stories: set.has("fb_stories"),
+    fb_reels: set.has("fb_reels"),
     tiktok_feed: set.has("tiktok_feed"),
   });
 }
@@ -2219,6 +2231,7 @@ export async function getSuperAdminSnapshot() {
 
   return {
     database_mode: getDatabaseMode(),
+    reels_renderer_ready: Boolean(process.env.REELS_RENDER_WORKER_URL?.trim()),
     metrics: {
       total_companies: companies.length,
       active_companies: companies.filter((c) => c.status === "ACTIVE").length,

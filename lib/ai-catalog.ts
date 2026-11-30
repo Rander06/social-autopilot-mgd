@@ -7,7 +7,8 @@ export type AIServiceKey =
   | "ads_parser"
   | "ads_advisor"
   | "ads_diagnosis"
-  | "assistant_chat";
+  | "assistant_chat"
+  | "reels_video";
 
 export type AIServiceProvider =
   | "GEMINI"
@@ -24,7 +25,7 @@ export interface AIModelCatalogOption {
   id: string;
   provider: AIServiceProvider;
   groupLabel: "Google Gemini" | "OpenAI (GPT)" | "Anthropic Claude";
-  category: "text" | "image";
+  category: "text" | "image" | "video";
   label: string;
   costSummary: string;
   usageSummary: string;
@@ -35,7 +36,7 @@ export interface AIServiceCatalogDefinition {
   key: AIServiceKey;
   title: string;
   subtitle: string;
-  category: "text" | "image";
+  category: "text" | "image" | "video";
   defaultPreference: AIServicePreference;
   preservesApprovedRule?: boolean;
 }
@@ -272,6 +273,46 @@ export const AI_IMAGE_MODELS_CATALOG: AIModelCatalogOption[] = [
   },
 ];
 
+export const AI_VIDEO_MODELS_CATALOG: AIModelCatalogOption[] = [
+  {
+    id: "motion-gemini-flash",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "video",
+    label: "Motion Reels Econômico (Gemini + Cloud Run FFmpeg) — Padrão",
+    costSummary: "~US$ 0,03–0,07/Reels (~R$ 0,18–0,40 via cenas 9:16 + FFmpeg)",
+    usageSummary: "Anima imagens/fotos 9:16 com zoom suave, transições, áudio e português 100% nítido no Cloud Run.",
+    isSystemDefault: true,
+  },
+  {
+    id: "veo-3.1-generate-001",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "video",
+    label: "Google Veo 3.1 (Vídeo IA Generativo + Overlay Cloud Run)",
+    costSummary: "~US$ 0,40–1,20/clipe (alto custo — recomendado uso pontual)",
+    usageSummary: "Gera clipe em movimento real 9:16 por IA e aplica logo, headline e CTA perfeitos no Cloud Run FFmpeg.",
+  },
+  {
+    id: "veo-2.0-generate-001",
+    provider: "GEMINI",
+    groupLabel: "Google Gemini",
+    category: "video",
+    label: "Google Veo 2 (Vídeo IA Generativo + Overlay Cloud Run)",
+    costSummary: "~US$ 0,30–0,80/clipe (custo elevado)",
+    usageSummary: "Modelo Veo anterior para fundo em movimento realista com sobreposição limpa no Cloud Run.",
+  },
+  {
+    id: "motion-openai-gpt",
+    provider: "OPENAI",
+    groupLabel: "OpenAI (GPT)",
+    category: "video",
+    label: "Motion Reels (OpenAI Image + Cloud Run FFmpeg)",
+    costSummary: "~US$ 0,04–0,09/Reels",
+    usageSummary: "Gera arte vertical com OpenAI (chatgpt-image-latest) e anima o vídeo final no worker Cloud Run.",
+  },
+];
+
 export const AI_SERVICE_DEFINITIONS: AIServiceCatalogDefinition[] = [
   {
     key: "post_copy",
@@ -323,6 +364,13 @@ export const AI_SERVICE_DEFINITIONS: AIServiceCatalogDefinition[] = [
     category: "text",
     defaultPreference: { provider: "GEMINI", model: "gemini-3.5-flash" },
   },
+  {
+    key: "reels_video",
+    title: "8. Vídeo & Reels (Renderização Cloud Run + IA)",
+    subtitle: "Define se o Reels usa cenas animadas econômicas (Motion) ou clipe generativo Google Veo antes do FFmpeg no Cloud Run.",
+    category: "video",
+    defaultPreference: { provider: "GEMINI", model: "motion-gemini-flash" },
+  },
 ];
 
 export function getServiceDefinition(
@@ -338,6 +386,7 @@ export function getCatalogForService(
   key: AIServiceKey
 ): AIModelCatalogOption[] {
   const def = getServiceDefinition(key);
+  if (def.category === "video") return AI_VIDEO_MODELS_CATALOG;
   return def.category === "image"
     ? AI_IMAGE_MODELS_CATALOG
     : AI_TEXT_MODELS_CATALOG;
@@ -406,6 +455,7 @@ export function getDefaultAIServicePreferences(): Record<
     ads_advisor: { ...getServiceDefinition("ads_advisor").defaultPreference },
     ads_diagnosis: { ...getServiceDefinition("ads_diagnosis").defaultPreference },
     assistant_chat: { ...getServiceDefinition("assistant_chat").defaultPreference },
+    reels_video: { ...getServiceDefinition("reels_video").defaultPreference },
   };
 }
 
@@ -459,6 +509,7 @@ export function resolveCompanyAIServicePreferences(source?: {
     ads_advisor: normalizeEntry("ads_advisor", defaults.ads_advisor),
     ads_diagnosis: normalizeEntry("ads_diagnosis", defaults.ads_diagnosis),
     assistant_chat: normalizeEntry("assistant_chat", defaults.assistant_chat),
+    reels_video: normalizeEntry("reels_video", defaults.reels_video),
   };
 }
 
