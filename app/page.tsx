@@ -61,9 +61,16 @@ import {
   AI_SERVICE_DEFINITIONS,
   AIServiceKey,
   AIServicePreference,
+  encodeAIServiceOptionValue,
+  encodeImageSelectionOverride,
+  encodeTextSelectionOverride,
+  findCatalogModelOption,
+  getCatalogForService,
   getDefaultAIServicePreferences,
   getServiceDefinition,
   resolveCompanyAIServicePreferences,
+  resolveImageOverrideForSave,
+  resolveTextOverrideForSave,
   toLegacyImageProvider,
   toLegacyTextProvider,
 } from "@/lib/ai-catalog";
@@ -1245,69 +1252,228 @@ function PublishTargetsSelector({
   );
 }
 
-function ImageModelGuide({
+function ServiceOverrideModelGuide({
+  serviceKey,
   value,
   onChange,
+  defaultPreference,
+  keyAvailability,
   allowDefault = true,
-  label = "Modelo da IA de Imagem",
+  label,
+  subtitle,
 }: {
-  value: ImageAIProvider | "";
-  onChange: (val: ImageAIProvider | "") => void;
+  serviceKey: "post_copy" | "creative_image";
+  value: string;
+  onChange: (val: string) => void;
+  defaultPreference: AIServicePreference;
+  keyAvailability?: {
+    gemini: boolean;
+    openai: boolean;
+    claude?: boolean;
+  };
   allowDefault?: boolean;
   label?: string;
+  subtitle?: string;
 }) {
+  const [expanded, setExpanded] = useState(false);
+
+  const catalog = getCatalogForService(serviceKey);
+  const definition = getServiceDefinition(serviceKey);
+  const resolvedLabel =
+    label ||
+    (serviceKey === "post_copy"
+      ? definition.title
+      : "Modelo da IA de Imagem");
+  const resolvedSubtitle =
+    subtitle !== undefined
+      ? subtitle
+      : serviceKey === "post_copy"
+        ? "Título da arte, subtítulo, benefícios, slides de carrossel, legenda e hashtags."
+        : "";
+
+  const defaultOption =
+    findCatalogModelOption(serviceKey, defaultPreference) ||
+    catalog.find((item) => item.isSystemDefault) ||
+    catalog[0];
+  const defaultEncoded = encodeAIServiceOptionValue({
+    provider: defaultOption.provider,
+    model: defaultOption.id,
+  });
+  const normalizedValue =
+    allowDefault && (!value || value === defaultEncoded) ? "" : value;
+
+  const alternativeOptions = catalog.filter(
+    (opt) =>
+      !(
+        allowDefault &&
+        opt.provider === defaultOption.provider &&
+        opt.id === defaultOption.id
+      )
+  );
+
+  const selectedAlternative = normalizedValue
+    ? alternativeOptions.find(
+        (opt) =>
+          encodeAIServiceOptionValue({
+            provider: opt.provider,
+            model: opt.id,
+          }) === normalizedValue
+      ) || null
+    : null;
+
+  const activeOption = selectedAlternative || defaultOption;
+  const isUsingIntegrationsDefault = !selectedAlternative;
+  const defaultShortLabel = defaultOption.label
+    .replace(/\s*•\s*~\d+x\s+mais\s+barata/gi, "")
+    .replace(/\s*—\s*Padrão.*$/i, "")
+    .trim();
+
+  const groups: Array<"Google Gemini" | "OpenAI (GPT)" | "Anthropic Claude"> =
+    serviceKey === "creative_image"
+      ? ["Google Gemini", "OpenAI (GPT)"]
+      : ["Google Gemini", "OpenAI (GPT)", "Anthropic Claude"];
+
+  const hasProviderKey = (provider: string) => {
+    if (!keyAvailability) return true;
+    if (provider === "GEMINI") return keyAvailability.gemini;
+    if (provider === "OPENAI" || provider === "OPENAI_MINI") {
+      return keyAvailability.openai;
+    }
+    if (provider === "CLAUDE") return Boolean(keyAvailability.claude);
+    return true;
+  };
+
   return (
-    <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
-      <div>
-        <label className="block text-[11px] font-bold text-slate-700">
-          {label}
-        </label>
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value as ImageAIProvider | "")}
-          className="mt-1 w-full max-w-full truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
-        >
-          {allowDefault && (
-            <option value="">
-              Usar padrão das Integrações (gpt-image-1-mini • ~R$ 0,06–0,07)
-            </option>
-          )}
-          <option value="OPENAI_MINI">
-            OpenAI — Econômica (gpt-image-1-mini • ~3x mais barata) — Padrão
-          </option>
-          <option value="OPENAI">
-            OpenAI — Máxima Qualidade (chatgpt-image-latest)
-          </option>
-          <option value="GEMINI">
-            Google Gemini — Pro (gemini-3-pro-image)
-          </option>
-        </select>
-      </div>
-      <div className="space-y-1 rounded-md bg-slate-50 p-2.5 text-[11px] leading-relaxed text-slate-600">
-        {allowDefault && (
-          <p>
-            <strong>• Usar padrão das Integrações:</strong> segue exatamente o
-            modelo escolhido na aba <em>Integrações</em> (padrão do sistema:{" "}
-            <code>gpt-image-1-mini</code>).
+    <div className="w-full min-w-0 max-w-full space-y-2.5 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 shadow-2xs sm:p-3.5">
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="min-w-0 break-words text-xs font-extrabold leading-snug text-slate-900">
+            {resolvedLabel}
+          </label>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              isUsingIntegrationsDefault
+                ? "bg-emerald-100 text-emerald-800"
+                : "bg-indigo-100 text-indigo-800"
+            }`}
+          >
+            {isUsingIntegrationsDefault ? "Padrão" : "Personalizado"}
+          </span>
+        </div>
+        {resolvedSubtitle && (
+          <p className="break-words text-[11px] leading-snug text-slate-500">
+            {resolvedSubtitle}
           </p>
         )}
-        <p>
-          <strong>• OpenAI Econômica gpt-image-1-mini (~US$ 0,011/img • ~R$ 0,06–0,07) — Padrão do sistema:</strong>{" "}
-          cerca de 3x mais barata na qualidade média; ótima para fotos de
-          ambientes, paisagens ou artes simples com pouco texto.
-        </p>
-        <p>
-          <strong>• OpenAI Máxima Qualidade (~US$ 0,034–0,04/img • ~R$ 0,20–0,25):</strong>{" "}
-          melhor nitidez para artes com muito texto em português, mockups de
-          sistema/celular e carrosséis elaborados.
-        </p>
-        <p>
-          <strong>• Google Gemini Pro — gemini-3-pro-image (~US$ 0,134/img • ~R$ 0,80):</strong>{" "}
-          máxima fidelidade e fotorrealismo em português (1K full-bleed); requer
-          faturamento ativo no Google AI Studio. Para usar o{" "}
-          <strong>gemini-3.1-flash-image (~US$ 0,067 • ~R$ 0,40)</strong>,
-          selecione-o na aba <em>Integrações</em>.
-        </p>
+      </div>
+
+      <select
+        value={normalizedValue}
+        onChange={(e) => onChange(e.target.value)}
+        aria-label={resolvedLabel}
+        className="w-full min-w-0 max-w-full truncate rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800 sm:px-3"
+      >
+        {allowDefault && (
+          <option value="">{defaultShortLabel}</option>
+        )}
+        {groups.map((groupLabel) => {
+          const opts = alternativeOptions.filter(
+            (o) => o.groupLabel === groupLabel
+          );
+          if (opts.length === 0) return null;
+          return (
+            <optgroup key={groupLabel} label={groupLabel}>
+              {opts.map((opt) => (
+                <option
+                  key={`${opt.provider}::${opt.id}`}
+                  value={encodeAIServiceOptionValue({
+                    provider: opt.provider,
+                    model: opt.id,
+                  })}
+                >
+                  {opt.label}
+                  {!hasProviderKey(opt.provider) ? " (chave ausente)" : ""}
+                </option>
+              ))}
+            </optgroup>
+          );
+        })}
+      </select>
+
+      <div className="min-w-0 max-w-full space-y-2 break-words rounded-lg bg-slate-50 p-2.5 text-[11px] leading-relaxed text-slate-700">
+        <div>
+          {isUsingIntegrationsDefault ? (
+            <p className="font-bold text-slate-900">
+              • Padrão das Integrações — {defaultOption.groupLabel} —{" "}
+              {defaultShortLabel} ({defaultOption.costSummary}):{" "}
+              <span className="font-normal text-slate-600">
+                {defaultOption.usageSummary}
+              </span>
+            </p>
+          ) : (
+            <p className="font-bold text-slate-900">
+              • {selectedAlternative.groupLabel} — {selectedAlternative.label} (
+              {selectedAlternative.costSummary}):{" "}
+              <span className="font-normal text-slate-600">
+                {selectedAlternative.usageSummary}
+              </span>
+            </p>
+          )}
+          {!hasProviderKey(activeOption.provider) && (
+            <p className="mt-1 text-[10px] font-bold text-rose-700">
+              Atenção: chave de API de {activeOption.groupLabel} não
+              configurada na aba Integrações.
+            </p>
+          )}
+        </div>
+
+        <div>
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            className="text-left text-[11px] font-bold text-indigo-600 hover:text-indigo-800 hover:underline"
+          >
+            {expanded
+              ? "Ocultar todos os modelos e preços ▲"
+              : `Ver todos os modelos e preços (${alternativeOptions.length}) ▼`}
+          </button>
+
+          {expanded && (
+            <div className="mt-2 space-y-2.5 border-t border-slate-200 pt-2">
+              {groups.map((groupLabel) => {
+                const opts = alternativeOptions.filter(
+                  (o) => o.groupLabel === groupLabel
+                );
+                if (opts.length === 0) return null;
+                return (
+                  <div key={groupLabel} className="space-y-1">
+                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                      {groupLabel}
+                    </p>
+                    {opts.map((opt) => {
+                      const isCurrent =
+                        selectedAlternative?.provider === opt.provider &&
+                        selectedAlternative?.id === opt.id;
+                      return (
+                        <p
+                          key={`${opt.provider}-${opt.id}`}
+                          className={`rounded px-1.5 py-0.5 ${
+                            isCurrent ? "bg-indigo-50 text-slate-900" : ""
+                          }`}
+                        >
+                          <strong>
+                            • {opt.label} ({opt.costSummary}):
+                          </strong>{" "}
+                          {opt.usageSummary}
+                        </p>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -1570,7 +1736,8 @@ export default function SaasAppPage() {
   const [topicApproval, setTopicApproval] = useState<ApprovalMode>("AUTO");
   const [topicPhotoMode, setTopicPhotoMode] = useState<AIPhotoMode>("NONE");
   const [topicPhotoPrompt, setTopicPhotoPrompt] = useState("");
-  const [topicImageAi, setTopicImageAi] = useState<ImageAIProvider | "">("");
+  const [topicTextAi, setTopicTextAi] = useState<string>("");
+  const [topicImageAi, setTopicImageAi] = useState<string>("");
   const [topicDays, setTopicDays] = useState<number[]>([1, 3, 5]);
   const [topicTimes, setTopicTimes] = useState<string[]>(["10:00"]);
   const [topicPublishToStories, setTopicPublishToStories] = useState(false);
@@ -1708,7 +1875,8 @@ export default function SaasAppPage() {
   const [studioSlides, setStudioSlides] = useState(3);
   const [studioRatio, setStudioRatio] = useState<AspectRatio>("1:1");
   const [studioPhotoMode, setStudioPhotoMode] = useState<AIPhotoMode>("NONE");
-  const [studioImageAi, setStudioImageAi] = useState<ImageAIProvider | "">("");
+  const [studioTextAi, setStudioTextAi] = useState<string>("");
+  const [studioImageAi, setStudioImageAi] = useState<string>("");
   const [studioPublishToStories, setStudioPublishToStories] = useState(false);
   const [studioPublishTargets, setStudioPublishTargets] =
     useState<PublishTargets>({
@@ -1861,7 +2029,18 @@ export default function SaasAppPage() {
         setStudioPublishTargets(targets);
         setStudioRatio(deriveRatioFromTargets(targets));
         setStudioPhotoMode(normalizeVisualMode(first.ai_photo_mode));
-        setStudioImageAi(first.preferred_image_ai || "");
+        setStudioTextAi(
+          encodeTextSelectionOverride(
+            first.preferred_text_ai,
+            first.preferred_text_model
+          )
+        );
+        setStudioImageAi(
+          encodeImageSelectionOverride(
+            first.preferred_image_ai,
+            first.preferred_image_model
+          )
+        );
         setStudioPublishToStories(
           Boolean(targets.ig_stories || targets.fb_stories)
         );
@@ -1885,6 +2064,7 @@ export default function SaasAppPage() {
         setStudioPublishTargets(targets);
         setStudioRatio("1:1");
         setStudioPhotoMode("NONE");
+        setStudioTextAi("");
         setStudioImageAi("");
         setStudioPublishToStories(false);
         setStudioPhotoPrompt("");
@@ -2657,6 +2837,7 @@ export default function SaasAppPage() {
     setTopicRatio("1:1");
     setTopicApproval("AUTO");
     setTopicPhotoMode("NONE");
+    setTopicTextAi("");
     setTopicImageAi("");
     setTopicPhotoPrompt("");
     setTopicDays([1, 3, 5]);
@@ -2684,7 +2865,15 @@ export default function SaasAppPage() {
     setTopicRatio(deriveRatioFromTargets(targets));
     setTopicApproval(t.approval_mode || "AUTO");
     setTopicPhotoMode(normalizeVisualMode(t.ai_photo_mode));
-    setTopicImageAi(t.preferred_image_ai || "");
+    setTopicTextAi(
+      encodeTextSelectionOverride(t.preferred_text_ai, t.preferred_text_model)
+    );
+    setTopicImageAi(
+      encodeImageSelectionOverride(
+        t.preferred_image_ai,
+        t.preferred_image_model
+      )
+    );
     setTopicPhotoPrompt(t.ai_photo_prompt || "");
     setTopicDays(t.schedule_days || [1, 3, 5]);
     setTopicTimes(parseScheduleTimesList(t.schedule_time, t.schedule_times));
@@ -2905,7 +3094,22 @@ export default function SaasAppPage() {
             approval_mode: topicApproval,
             ai_photo_mode: topicPhotoMode,
             ai_photo_prompt: topicPhotoPrompt,
-            preferred_image_ai: topicImageAi || null,
+            ...(() => {
+              const txtOv = resolveTextOverrideForSave(
+                topicTextAi,
+                workspace.integrations
+              );
+              const imgOv = resolveImageOverrideForSave(
+                topicImageAi,
+                workspace.integrations
+              );
+              return {
+                preferred_text_ai: txtOv.preferredTextAI,
+                preferred_text_model: txtOv.preferredTextModel,
+                preferred_image_ai: imgOv.preferredImageAI,
+                preferred_image_model: imgOv.preferredImageModel,
+              };
+            })(),
             publish_to_stories: Boolean(
               topicPublishTargets.ig_stories || topicPublishTargets.fb_stories
             ),
@@ -3057,7 +3261,18 @@ export default function SaasAppPage() {
     setStudioPublishTargets(targets);
     setStudioRatio(deriveRatioFromTargets(targets));
     setStudioPhotoMode(normalizeVisualMode(found.ai_photo_mode));
-    setStudioImageAi(found.preferred_image_ai || "");
+    setStudioTextAi(
+      encodeTextSelectionOverride(
+        found.preferred_text_ai,
+        found.preferred_text_model
+      )
+    );
+    setStudioImageAi(
+      encodeImageSelectionOverride(
+        found.preferred_image_ai,
+        found.preferred_image_model
+      )
+    );
     setStudioPublishToStories(
       Boolean(targets.ig_stories || targets.fb_stories)
     );
@@ -3114,7 +3329,8 @@ export default function SaasAppPage() {
         slidesCount: studioFormat === "CAROUSEL" ? studioSlides : 1,
         aspectRatio: deriveRatioFromTargets(studioPublishTargets),
         aiPhotoMode: options.aiPhotoModeOverride || studioPhotoMode,
-        preferredImageAI: studioImageAi || null,
+        ...resolveTextOverrideForSave(studioTextAi, workspace.integrations),
+        ...resolveImageOverrideForSave(studioImageAi, workspace.integrations),
         allowImageFallback: Boolean(options.allowImageFallback),
         publishToStories: Boolean(
           studioPublishTargets.ig_stories || studioPublishTargets.fb_stories
@@ -6903,10 +7119,10 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   />
 
                   {/* Estilo Visual da Arte */}
-                  <div className="space-y-2 rounded-xl border border-cyan-200 bg-cyan-50/50 p-3.5 sm:p-4">
+                  <div className="min-w-0 max-w-full space-y-2.5 overflow-hidden rounded-xl border border-cyan-200 bg-cyan-50/50 p-3 sm:p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="text-xs font-extrabold uppercase tracking-wider text-cyan-900">
-                        Estilo Visual Padrão Deste Assunto
+                      <label className="min-w-0 break-words text-xs font-extrabold uppercase tracking-wider text-cyan-900">
+                        Modo de Criação de Texto e Imagem Deste Assunto
                       </label>
                       <select
                         value={topicPhotoMode}
@@ -6929,10 +7145,43 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     <p className="text-[11px] text-cyan-900/80">
                       O campo <strong>Prompt / Briefing para a IA</strong> acima é usado diretamente para gerar a arte e a legenda. Se houver fotos na fila deste assunto, elas serão usadas como arte pronta (modo 1) ou referência visual para a IA (modo 2).
                     </p>
+                    <ServiceOverrideModelGuide
+                      serviceKey="post_copy"
+                      value={topicTextAi}
+                      onChange={setTopicTextAi}
+                      defaultPreference={
+                        resolveCompanyAIServicePreferences(
+                          workspace?.integrations
+                        ).post_copy
+                      }
+                      keyAvailability={{
+                        gemini: Boolean(workspace?.integrations.has_gemini_key),
+                        openai: Boolean(workspace?.integrations.has_openai_key),
+                        claude: Boolean(
+                          workspace?.integrations.has_anthropic_key
+                        ),
+                      }}
+                      allowDefault
+                    />
+
                     {topicPhotoMode === "AI_FULL_CREATIVE" && (
-                      <ImageModelGuide
+                      <ServiceOverrideModelGuide
+                        serviceKey="creative_image"
                         value={topicImageAi}
                         onChange={setTopicImageAi}
+                        defaultPreference={
+                          resolveCompanyAIServicePreferences(
+                            workspace?.integrations
+                          ).creative_image
+                        }
+                        keyAvailability={{
+                          gemini: Boolean(
+                            workspace?.integrations.has_gemini_key
+                          ),
+                          openai: Boolean(
+                            workspace?.integrations.has_openai_key
+                          ),
+                        }}
                         allowDefault
                       />
                     )}
@@ -7247,10 +7496,10 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   )}
 
                   {/* Modo de Geração + Imagem Opcional (R2) */}
-                  <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="min-w-0 max-w-full space-y-2.5 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-3 sm:p-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-700">
-                        Modo de Criação da Imagem
+                      <span className="min-w-0 break-words text-xs font-bold text-slate-700">
+                        Modo de Criação de Texto e Imagem
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {studioPhotoBase64 && (
@@ -7307,10 +7556,43 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         3 - Padrão Original do App (Cards Luminosos — Sem Foto)
                       </option>
                     </select>
+                    <ServiceOverrideModelGuide
+                      serviceKey="post_copy"
+                      value={studioTextAi}
+                      onChange={setStudioTextAi}
+                      defaultPreference={
+                        resolveCompanyAIServicePreferences(
+                          workspace?.integrations
+                        ).post_copy
+                      }
+                      keyAvailability={{
+                        gemini: Boolean(workspace?.integrations.has_gemini_key),
+                        openai: Boolean(workspace?.integrations.has_openai_key),
+                        claude: Boolean(
+                          workspace?.integrations.has_anthropic_key
+                        ),
+                      }}
+                      allowDefault
+                    />
+
                     {studioPhotoMode === "AI_FULL_CREATIVE" && (
-                      <ImageModelGuide
+                      <ServiceOverrideModelGuide
+                        serviceKey="creative_image"
                         value={studioImageAi}
                         onChange={setStudioImageAi}
+                        defaultPreference={
+                          resolveCompanyAIServicePreferences(
+                            workspace?.integrations
+                          ).creative_image
+                        }
+                        keyAvailability={{
+                          gemini: Boolean(
+                            workspace?.integrations.has_gemini_key
+                          ),
+                          openai: Boolean(
+                            workspace?.integrations.has_openai_key
+                          ),
+                        }}
                         allowDefault
                       />
                     )}

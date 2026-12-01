@@ -1678,6 +1678,9 @@ function unpackTopicRow(t: Topic): Topic {
   let cleanNiche = t.niche_template || "custom";
   let mode = t.ai_photo_mode;
   let imgPref = t.preferred_image_ai ?? null;
+  let imgModelPref = t.preferred_image_model?.trim() || null;
+  let textPref = t.preferred_text_ai ?? null;
+  let textModelPref = t.preferred_text_model?.trim() || null;
   let categoryName = t.category_name?.trim() || null;
   let publishToStories = Boolean(t.publish_to_stories);
   let parsedTargets: PublishTargets | null = t.publish_targets
@@ -1710,6 +1713,37 @@ function unpackTopicRow(t: Topic): Topic {
         cleanNiche.slice(tIdx + targetsMarker.length + rawTargets.length)) ||
       "custom";
     parsedTargets = parseSerializedTargets(rawTargets);
+  }
+
+  const extractMarkerValue = (marker: string): string | null => {
+    const idx = cleanNiche.indexOf(marker);
+    if (idx < 0) return null;
+    const rawVal = cleanNiche.slice(idx + marker.length).split("__")[0];
+    cleanNiche =
+      (cleanNiche.slice(0, idx) +
+        cleanNiche.slice(idx + marker.length + rawVal.length)) ||
+      "custom";
+    return rawVal || null;
+  };
+
+  const rawImgModel = extractMarkerValue("__imgm:");
+  if (rawImgModel && !imgModelPref) {
+    imgModelPref = rawImgModel;
+  }
+
+  const rawTextProv = extractMarkerValue("__txtp:");
+  if (
+    (rawTextProv === "GEMINI" ||
+      rawTextProv === "OPENAI" ||
+      rawTextProv === "CLAUDE") &&
+    !textPref
+  ) {
+    textPref = rawTextProv;
+  }
+
+  const rawTextModel = extractMarkerValue("__txtm:");
+  if (rawTextModel && !textModelPref) {
+    textModelPref = rawTextModel;
   }
 
   const storiesMarker = "__stories:1";
@@ -1749,7 +1783,10 @@ function unpackTopicRow(t: Topic): Topic {
     category_name: categoryName,
     niche_template: cleanNiche,
     ai_photo_mode: mode,
+    preferred_text_ai: textPref,
+    preferred_text_model: textModelPref,
     preferred_image_ai: imgPref,
+    preferred_image_model: imgModelPref,
     publish_to_stories: hasStories,
     publish_targets: finalTargets,
     aspect_ratio: derivedRatio,
@@ -2557,10 +2594,30 @@ export async function upsertTopic(
     input.schedule_times ?? existing?.schedule_times
   );
   const serializedTime = parsedTimes.join(",");
+  const preferredTextAI =
+    input.preferred_text_ai !== undefined
+      ? input.preferred_text_ai
+      : existing?.preferred_text_ai ?? null;
+  const preferredTextModel =
+    input.preferred_text_model !== undefined
+      ? input.preferred_text_model?.trim() || null
+      : input.preferred_text_ai === null ||
+          (input.preferred_text_ai !== undefined &&
+            input.preferred_text_ai !== existing?.preferred_text_ai)
+        ? null
+        : existing?.preferred_text_model ?? null;
   const preferredImageAI =
     input.preferred_image_ai !== undefined
       ? input.preferred_image_ai
       : existing?.preferred_image_ai ?? null;
+  const preferredImageModel =
+    input.preferred_image_model !== undefined
+      ? input.preferred_image_model?.trim() || null
+      : input.preferred_image_ai === null ||
+          (input.preferred_image_ai !== undefined &&
+            input.preferred_image_ai !== existing?.preferred_image_ai)
+        ? null
+        : existing?.preferred_image_model ?? null;
   const publishTargets = normalizePublishTargets(
     input.publish_targets ?? existing?.publish_targets,
     input.publish_to_stories ?? existing?.publish_to_stories
@@ -2598,7 +2655,10 @@ export async function upsertTopic(
       input.ai_photo_prompt !== undefined
         ? input.ai_photo_prompt
         : existing?.ai_photo_prompt || null,
+    preferred_text_ai: preferredTextAI,
+    preferred_text_model: preferredTextModel,
     preferred_image_ai: preferredImageAI,
+    preferred_image_model: preferredImageModel,
     publish_to_stories: publishToStories,
     publish_targets: publishTargets,
     schedule_days:
@@ -2611,9 +2671,16 @@ export async function upsertTopic(
   };
 
   if (isSupabaseConfigured()) {
+    const packedOverrideMarkers = `${
+      topic.preferred_image_model ? `__imgm:${topic.preferred_image_model}` : ""
+    }${
+      topic.preferred_text_ai ? `__txtp:${topic.preferred_text_ai}` : ""
+    }${
+      topic.preferred_text_model ? `__txtm:${topic.preferred_text_model}` : ""
+    }`;
     const packedNiche = `${topic.niche_template || "custom"}__targets:${serializePublishTargets(
       publishTargets
-    )}`;
+    )}${packedOverrideMarkers}`;
     const dbTopic: Record<string, unknown> = {
       ...topic,
       niche_template: packedNiche,
@@ -2621,6 +2688,9 @@ export async function upsertTopic(
     delete dbTopic.schedule_times;
     delete dbTopic.publish_targets;
     delete dbTopic.publish_to_stories;
+    delete dbTopic.preferred_image_model;
+    delete dbTopic.preferred_text_ai;
+    delete dbTopic.preferred_text_model;
     try {
       await sbRequest("topics?on_conflict=id", {
         method: "POST",
@@ -2646,7 +2716,7 @@ export async function upsertTopic(
           (msg.includes("PGRST204") && !msg.includes("category_name"));
         const legacyNiche = `${topic.niche_template || "custom"}__targets:${serializePublishTargets(
           publishTargets
-        )}${
+        )}${packedOverrideMarkers}${
           hasOtherLegacyCols
             ? `__mode:${topic.ai_photo_mode}${
                 topic.preferred_image_ai ? `__img:${topic.preferred_image_ai}` : ""

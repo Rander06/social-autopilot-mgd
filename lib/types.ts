@@ -156,7 +156,10 @@ export interface Topic {
   approval_mode: ApprovalMode;
   ai_photo_mode: AIPhotoMode;
   ai_photo_prompt?: string | null;
+  preferred_text_ai?: AIProvider | null;
+  preferred_text_model?: string | null;
   preferred_image_ai?: ImageAIProvider | null;
+  preferred_image_model?: string | null;
   publish_to_stories?: boolean;
   publish_targets?: PublishTargets;
   schedule_days: number[];

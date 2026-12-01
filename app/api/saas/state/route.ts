@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  decodeImageSelectionOverride,
+  decodeTextSelectionOverride,
   getDefaultAIServicePreferences,
   sanitizeAIServicePreferencesInput,
 } from "@/lib/ai-catalog";
@@ -904,11 +906,42 @@ export async function POST(request: NextRequest) {
             typeof topicPayload.ai_photo_prompt === "string"
               ? topicPayload.ai_photo_prompt
               : null,
-          preferred_image_ai:
-            topicPayload.preferred_image_ai === "GEMINI" ||
-            topicPayload.preferred_image_ai === "OPENAI" ||
-            topicPayload.preferred_image_ai === "OPENAI_MINI"
+          preferred_text_ai: (() => {
+            if (
+              typeof topicPayload.preferred_text_model === "string" &&
+              topicPayload.preferred_text_model.trim()
+            ) {
+              return decodeTextSelectionOverride(
+                topicPayload.preferred_text_model
+              ).preferredTextAI;
+            }
+            return topicPayload.preferred_text_ai === "GEMINI" ||
+              topicPayload.preferred_text_ai === "OPENAI" ||
+              topicPayload.preferred_text_ai === "CLAUDE"
+              ? topicPayload.preferred_text_ai
+              : null;
+          })(),
+          preferred_text_model:
+            typeof topicPayload.preferred_text_model === "string" &&
+            topicPayload.preferred_text_model.trim()
+              ? decodeTextSelectionOverride(topicPayload.preferred_text_model)
+                  .preferredTextModel
+              : null,
+          preferred_image_ai: (() => {
+            if (typeof topicPayload.preferred_image_model === "string" && topicPayload.preferred_image_model.trim()) {
+              return decodeImageSelectionOverride(topicPayload.preferred_image_model).preferredImageAI;
+            }
+            return topicPayload.preferred_image_ai === "GEMINI" ||
+              topicPayload.preferred_image_ai === "OPENAI" ||
+              topicPayload.preferred_image_ai === "OPENAI_MINI"
               ? topicPayload.preferred_image_ai
+              : null;
+          })(),
+          preferred_image_model:
+            typeof topicPayload.preferred_image_model === "string" &&
+            topicPayload.preferred_image_model.trim()
+              ? decodeImageSelectionOverride(topicPayload.preferred_image_model)
+                  .preferredImageModel
               : null,
           publish_to_stories: Boolean(topicPayload.publish_to_stories),
           publish_targets:

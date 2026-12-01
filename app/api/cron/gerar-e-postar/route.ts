@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  decodeImageSelectionOverride,
+  decodeTextSelectionOverride,
   resolveCompanyAIServicePreferences,
+  resolveTopicImageSelection,
+  resolveTopicTextSelection,
   toLegacyImageProvider,
   toLegacyTextProvider,
 } from "@/lib/ai-catalog";
@@ -96,7 +100,10 @@ async function runPostPipeline(params: {
   aspectRatio?: AspectRatio;
   aiPhotoMode?: AIPhotoMode;
   aiPhotoPrompt?: string | null;
+  preferredTextAI?: "GEMINI" | "OPENAI" | "CLAUDE" | null;
+  preferredTextModel?: string | null;
   preferredImageAI?: "GEMINI" | "OPENAI" | "OPENAI_MINI" | null;
+  preferredImageModel?: string | null;
   allowImageFallback?: boolean;
   publishToStories?: boolean;
   publishTargets?: Partial<PublishTargets> | null;
@@ -252,27 +259,47 @@ async function runPostPipeline(params: {
     ai_service_preferences: secrets.ai_service_preferences,
   });
 
+  const resolvedTextOverride = resolveTopicTextSelection(
+    params.preferredTextAI ||
+      (!params.preferredTextModel ? topic?.preferred_text_ai : null) ||
+      null,
+    params.preferredTextModel ||
+      (!params.preferredTextAI ? topic?.preferred_text_model : null) ||
+      null
+  );
+  const effectiveTextProvider =
+    (resolvedTextOverride
+      ? toLegacyTextProvider(resolvedTextOverride.provider)
+      : null) || toLegacyTextProvider(aiPrefs.post_copy.provider);
+  const effectiveTextModel = resolvedTextOverride
+    ? resolvedTextOverride.model
+    : aiPrefs.post_copy.model;
+
+  const overrideImageModelRaw =
+    params.preferredImageModel ||
+    (!params.preferredImageAI ? topic?.preferred_image_model : null) ||
+    null;
   const overrideImageAI =
-    params.preferredImageAI || topic?.preferred_image_ai || null;
+    params.preferredImageAI ||
+    (!params.preferredImageModel ? topic?.preferred_image_ai : null) ||
+    null;
+  const resolvedOverride = resolveTopicImageSelection(
+    overrideImageAI,
+    overrideImageModelRaw
+  );
 
   const effectivePhotoEnhanceAI =
-    overrideImageAI || toLegacyImageProvider(aiPrefs.photo_enhance.provider);
-  const effectivePhotoEnhanceModel = overrideImageAI
-    ? overrideImageAI === "GEMINI"
-      ? "gemini-3.1-flash-image"
-      : overrideImageAI === "OPENAI_MINI"
-        ? "gpt-image-1-mini"
-        : "chatgpt-image-latest"
+    (resolvedOverride ? toLegacyImageProvider(resolvedOverride.provider) : null) ||
+    toLegacyImageProvider(aiPrefs.photo_enhance.provider);
+  const effectivePhotoEnhanceModel = resolvedOverride
+    ? resolvedOverride.model
     : aiPrefs.photo_enhance.model;
 
   const effectiveImageAI =
-    overrideImageAI || toLegacyImageProvider(aiPrefs.creative_image.provider);
-  const effectiveImageModel = overrideImageAI
-    ? overrideImageAI === "GEMINI"
-      ? "gemini-3-pro-image"
-      : overrideImageAI === "OPENAI_MINI"
-        ? "gpt-image-1-mini"
-        : "chatgpt-image-latest"
+    (resolvedOverride ? toLegacyImageProvider(resolvedOverride.provider) : null) ||
+    toLegacyImageProvider(aiPrefs.creative_image.provider);
+  const effectiveImageModel = resolvedOverride
+    ? resolvedOverride.model
     : aiPrefs.creative_image.model;
   const shouldAllowFallback =
     Boolean(params.allowImageFallback) ||
@@ -369,8 +396,8 @@ async function runPostPipeline(params: {
       slidesCount,
       ctaDefault: brand.cta_default,
       previousHeadlines,
-      preferredProvider: toLegacyTextProvider(aiPrefs.post_copy.provider),
-      preferredModel: aiPrefs.post_copy.model,
+      preferredProvider: effectiveTextProvider,
+      preferredModel: effectiveTextModel,
       keys: {
         gemini: secrets.gemini_api_key,
         openai: secrets.openai_api_key,
@@ -1366,11 +1393,41 @@ export async function POST(request: NextRequest) {
         typeof body.aiPhotoPrompt === "string"
           ? body.aiPhotoPrompt
           : undefined,
-      preferredImageAI:
-        body.preferredImageAI === "GEMINI" ||
+      preferredTextAI: (() => {
+        if (
+          typeof body.preferredTextModel === "string" &&
+          body.preferredTextModel.trim()
+        ) {
+          return decodeTextSelectionOverride(body.preferredTextModel)
+            .preferredTextAI;
+        }
+        return body.preferredTextAI === "GEMINI" ||
+          body.preferredTextAI === "OPENAI" ||
+          body.preferredTextAI === "CLAUDE"
+          ? body.preferredTextAI
+          : null;
+      })(),
+      preferredTextModel:
+        typeof body.preferredTextModel === "string" &&
+        body.preferredTextModel.trim()
+          ? decodeTextSelectionOverride(body.preferredTextModel)
+              .preferredTextModel
+          : null,
+      preferredImageAI: (() => {
+        if (typeof body.preferredImageModel === "string" && body.preferredImageModel.trim()) {
+          return decodeImageSelectionOverride(body.preferredImageModel).preferredImageAI;
+        }
+        return body.preferredImageAI === "GEMINI" ||
           body.preferredImageAI === "OPENAI" ||
           body.preferredImageAI === "OPENAI_MINI"
           ? body.preferredImageAI
+          : null;
+      })(),
+      preferredImageModel:
+        typeof body.preferredImageModel === "string" &&
+        body.preferredImageModel.trim()
+          ? decodeImageSelectionOverride(body.preferredImageModel)
+              .preferredImageModel
           : null,
       allowImageFallback: Boolean(body.allowImageFallback),
       publishToStories:

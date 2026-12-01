@@ -422,8 +422,46 @@ export async function POST(request: NextRequest) {
       }
       const result = await CampaignOrchestratorService.deleteCampaignRecord(
         companyId,
-        campaignId
+        campaignId,
+        session.userId
       );
+      return NextResponse.json(result);
+    }
+
+    if (action === "delete_adset") {
+      const campaignId = String(body.campaignId || "").trim();
+      const metaAdsetId = String(body.metaAdsetId || "").trim();
+      if (!campaignId || !metaAdsetId) {
+        return NextResponse.json(
+          { error: "Informe campaignId e metaAdsetId para excluir o conjunto." },
+          { status: 400 }
+        );
+      }
+      const result = await CampaignOrchestratorService.deleteAdSetRecord({
+        companyId,
+        campaignId,
+        metaAdsetId,
+        userId: session.userId,
+      });
+      return NextResponse.json(result);
+    }
+
+    if (action === "delete_ad") {
+      const adId = String(body.adId || "").trim();
+      const campaignId =
+        typeof body.campaignId === "string" ? body.campaignId.trim() : null;
+      if (!adId) {
+        return NextResponse.json(
+          { error: "Informe adId para excluir o anúncio." },
+          { status: 400 }
+        );
+      }
+      const result = await CampaignOrchestratorService.deleteAdRecord({
+        companyId,
+        adId,
+        campaignId,
+        userId: session.userId,
+      });
       return NextResponse.json(result);
     }
 

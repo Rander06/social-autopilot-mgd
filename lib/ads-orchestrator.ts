@@ -18,6 +18,7 @@ import {
   createAdCampaignAdRecord,
   createAdCampaignRecord,
   deleteAdAccountConfig,
+  deleteAdCampaignAdRecord,
   deleteAdCampaignRecord,
   getAdCampaignAdById,
   getAdCampaignById,
@@ -4196,31 +4197,216 @@ export class CampaignOrchestratorService {
     return { ad_account_id: targetAcc, pixels };
   }
 
-  static async deleteCampaignRecord(companyId: string, campaignId: string) {
-    const [secrets, campaign] = await Promise.all([
-      getCompanySecrets(companyId),
-      getAdCampaignById(campaignId, companyId),
-    ]);
+  private static async removeMetaEntitySafely(
+    companyId: string,
+    entityId?: string | null
+  ) {
+    const cleanId = entityId?.trim();
+    if (!cleanId || cleanId === "__default__") return;
+    const secrets = await getCompanySecrets(companyId);
+    if (!secrets.meta_access_token) return;
+    const metaAds = new MetaAdsService(secrets.meta_access_token);
+    await metaAds.deleteEntityOrArchive(cleanId).catch(() => null);
+  }
+
+  static async deleteCampaignRecord(
+    companyId: string,
+    campaignId: string,
+    userId?: string | null
+  ) {
+    const campaign = await getAdCampaignById(campaignId, companyId);
     if (!campaign) {
       throw new Error("Campanha não encontrada para esta empresa.");
     }
-    if (campaign.status !== "ERROR" && campaign.status !== "ARCHIVED") {
-      throw new Error(
-        "Por segurança, arquive ou pause a campanha antes de removê-la do painel."
+    if (campaign.meta_campaign_id && campaign.status !== "ARCHIVED") {
+      await CampaignOrchestratorService.removeMetaEntitySafely(
+        companyId,
+        campaign.meta_campaign_id
       );
     }
-    if (
-      campaign.meta_campaign_id &&
-      campaign.status !== "ARCHIVED" &&
-      secrets.meta_access_token
-    ) {
-      const metaAds = new MetaAdsService(secrets.meta_access_token);
-      await metaAds
-        .toggleEntityStatus(campaign.meta_campaign_id, "ARCHIVED")
-        .catch(() => null);
-    }
     await deleteAdCampaignRecord(campaign.id, companyId);
+    await appendAuditLog({
+      company_id: companyId,
+      user_id: userId || null,
+      action: "AD_CAMPAIGN_DELETED",
+      details_json: {
+        ad_campaign_id: campaign.id,
+        meta_campaign_id: campaign.meta_campaign_id || null,
+        name: campaign.name,
+      },
+    });
     return { deleted: true, id: campaign.id };
+  }
+
+  static async deleteAdSetRecord(params: {
+    companyId: string;
+    campaignId: string;
+    metaAdsetId: string;
+    userId?: string | null;
+  }) {
+    const campaign = await getAdCampaignById(params.campaignId, params.companyId);
+    if (!campaign) {
+      throw new Error("Campanha não encontrada para esta empresa.");
+    }
+
+    const cleanAdsetId = params.metaAdsetId.trim();
+    const targetMetaId =
+      cleanAdsetId && cleanAdsetId !== "__default__"
+        ? cleanAdsetId
+        : campaign.meta_adset_id || null;
+
+    if (targetMetaId) {
+      await CampaignOrchestratorService.removeMetaEntitySafely(
+        params.companyId,
+        targetMetaId
+      );
+    }
+
+    const childAds = await listAdCampaignAdsByCompany(
+      params.companyId,
+      campaign.id
+    );
+    const belongsToTargetAdSet = (ad: AdCampaignAdRecord) => {
+      const adSetRef = ad.meta_adset_id?.trim() || "";
+      if (targetMetaId && adSetRef === targetMetaId) return true;
+      if (
+        !adSetRef &&
+        (cleanAdsetId === "__default__" ||
+          (targetMetaId && targetMetaId === campaign.meta_adset_id))
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    for (const ad of childAds) {
+      if (belongsToTargetAdSet(ad)) {
+        await deleteAdCampaignAdRecord(ad.id, params.companyId);
+      }
+    }
+
+    const remainingAds = childAds.filter((ad) => !belongsToTargetAdSet(ad));
+    const currentAdsets = campaign.last_insights_json?.adsets || [];
+    const remainingAdsets = currentAdsets.filter(
+      (s) => s.meta_adset_id !== cleanAdsetId && s.meta_adset_id !== targetMetaId
+    );
+
+    const nextMetaAdsetId =
+      campaign.meta_adset_id === targetMetaId || cleanAdsetId === "__default__"
+        ? remainingAdsets[0]?.meta_adset_id ||
+          remainingAds.find((a) => Boolean(a.meta_adset_id))?.meta_adset_id ||
+          null
+        : campaign.meta_adset_id || null;
+
+    const removedLegacyAd =
+      remainingAds.length === 0 ||
+      childAds.some((a) => belongsToTargetAdSet(a) && a.meta_ad_id === campaign.meta_ad_id);
+
+    const nextMetaAdId = removedLegacyAd
+      ? remainingAds.find((a) => Boolean(a.meta_ad_id))?.meta_ad_id || null
+      : campaign.meta_ad_id || null;
+
+    const nextInsights = campaign.last_insights_json
+      ? {
+          ...campaign.last_insights_json,
+          adsets: remainingAdsets,
+        }
+      : campaign.last_insights_json;
+
+    await updateAdCampaignRecord(campaign.id, {
+      meta_adset_id: nextMetaAdsetId,
+      meta_ad_id: nextMetaAdId,
+      last_insights_json: nextInsights,
+    });
+
+    await appendAuditLog({
+      company_id: params.companyId,
+      user_id: params.userId || null,
+      action: "AD_ADSET_DELETED",
+      details_json: {
+        ad_campaign_id: campaign.id,
+        meta_adset_id: targetMetaId || cleanAdsetId,
+      },
+    });
+
+    return { deleted: true, id: cleanAdsetId, campaignId: campaign.id };
+  }
+
+  static async deleteAdRecord(params: {
+    companyId: string;
+    adId: string;
+    campaignId?: string | null;
+    userId?: string | null;
+  }) {
+    const cleanAdId = params.adId.trim();
+    if (!cleanAdId) {
+      throw new Error("Informe o anúncio para excluir.");
+    }
+
+    if (cleanAdId.startsWith("legacy_")) {
+      const legacyCmpId = cleanAdId.slice("legacy_".length);
+      const cmp = await getAdCampaignById(legacyCmpId, params.companyId);
+      if (!cmp) {
+        throw new Error("Anúncio legado não encontrado para esta campanha.");
+      }
+      await CampaignOrchestratorService.removeMetaEntitySafely(
+        params.companyId,
+        cmp.meta_ad_id
+      );
+      await updateAdCampaignRecord(cmp.id, { meta_ad_id: null });
+      await appendAuditLog({
+        company_id: params.companyId,
+        user_id: params.userId || null,
+        action: "AD_CREATIVE_DELETED",
+        details_json: {
+          ad_campaign_id: cmp.id,
+          meta_ad_id: cmp.meta_ad_id || null,
+          ad_id: cleanAdId,
+        },
+      });
+      return { deleted: true, id: cleanAdId };
+    }
+
+    const adRecord = await getAdCampaignAdById(cleanAdId, params.companyId);
+    if (!adRecord) {
+      throw new Error("Anúncio não encontrado para esta empresa.");
+    }
+
+    await CampaignOrchestratorService.removeMetaEntitySafely(
+      params.companyId,
+      adRecord.meta_ad_id
+    );
+    await deleteAdCampaignAdRecord(adRecord.id, params.companyId);
+
+    const parentCampaign = await getAdCampaignById(
+      params.campaignId || adRecord.campaign_id,
+      params.companyId
+    );
+    if (parentCampaign && parentCampaign.meta_ad_id === adRecord.meta_ad_id) {
+      const siblingAds = await listAdCampaignAdsByCompany(
+        params.companyId,
+        parentCampaign.id
+      );
+      const nextSiblingAdId =
+        siblingAds.find((a) => a.id !== adRecord.id && Boolean(a.meta_ad_id))
+          ?.meta_ad_id || null;
+      await updateAdCampaignRecord(parentCampaign.id, {
+        meta_ad_id: nextSiblingAdId,
+      });
+    }
+
+    await appendAuditLog({
+      company_id: params.companyId,
+      user_id: params.userId || null,
+      action: "AD_CREATIVE_DELETED",
+      details_json: {
+        ad_campaign_id: adRecord.campaign_id,
+        ad_campaign_ad_id: adRecord.id,
+        meta_ad_id: adRecord.meta_ad_id || null,
+      },
+    });
+
+    return { deleted: true, id: adRecord.id };
   }
 
   static async searchPreciseLocations(

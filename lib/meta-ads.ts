@@ -1901,6 +1901,22 @@ export class MetaAdsService {
     return { success: res.success !== false };
   }
 
+  async deleteEntityOrArchive(entityId: string): Promise<{ success: boolean }> {
+    const cleanId = entityId.trim();
+    if (!cleanId) {
+      throw new Error("ID da entidade Meta não informado.");
+    }
+    try {
+      const res = await this.request<{ success?: boolean }>(`/${cleanId}`, {
+        method: "POST",
+        body: { status: "DELETED" },
+      });
+      return { success: res.success !== false };
+    } catch {
+      return this.toggleEntityStatus(cleanId, "ARCHIVED");
+    }
+  }
+
   async fetchEntitiesMetadata(
     ids: string[],
     fields: string

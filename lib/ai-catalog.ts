@@ -565,3 +565,208 @@ export function toLegacyImageProvider(
   if (provider === "OPENAI_MINI") return "OPENAI_MINI";
   return "GEMINI";
 }
+
+function resolveCatalogOverrideSelection(
+  serviceKey: "post_copy" | "creative_image",
+  legacyProvider?: AIServiceProvider | null,
+  modelId?: string | null
+): AIServicePreference | null {
+  const catalog = getCatalogForService(serviceKey);
+  const cleanModel = modelId?.trim();
+  if (cleanModel) {
+    const matched = catalog.find((item) => item.id === cleanModel);
+    if (matched) {
+      return { provider: matched.provider, model: matched.id };
+    }
+    if (legacyProvider) {
+      return { provider: legacyProvider, model: cleanModel };
+    }
+  }
+  if (legacyProvider) {
+    if (serviceKey === "post_copy") {
+      const textProv = toLegacyTextProvider(legacyProvider);
+      return { provider: textProv, model: defaultModelForTextProvider(textProv) };
+    }
+    return defaultPrefForImageProvider(
+      toLegacyImageProvider(legacyProvider),
+      "creative_image"
+    );
+  }
+  return null;
+}
+
+function decodeCatalogOverrideSelection(
+  serviceKey: "post_copy" | "creative_image",
+  raw?: string | null
+): {
+  provider: AIServiceProvider | null;
+  model: string | null;
+} {
+  const catalog = getCatalogForService(serviceKey);
+  const clean = String(raw || "").trim();
+  if (!clean) {
+    return { provider: null, model: null };
+  }
+  if (clean.includes("::")) {
+    const idx = clean.indexOf("::");
+    const provRaw = clean.slice(0, idx).trim().toUpperCase();
+    const modelRaw = clean.slice(idx + 2).trim();
+    const matched =
+      catalog.find((item) => item.id === modelRaw && item.provider === provRaw) ||
+      catalog.find((item) => item.id === modelRaw);
+    if (matched) {
+      return { provider: matched.provider, model: matched.id };
+    }
+  }
+  const upper = clean.toUpperCase();
+  if (
+    serviceKey === "post_copy" &&
+    (upper === "GEMINI" || upper === "OPENAI" || upper === "CLAUDE")
+  ) {
+    return {
+      provider: upper,
+      model: defaultModelForTextProvider(upper),
+    };
+  }
+  if (
+    serviceKey === "creative_image" &&
+    (upper === "GEMINI" || upper === "OPENAI" || upper === "OPENAI_MINI")
+  ) {
+    const pref = defaultPrefForImageProvider(upper, "creative_image");
+    return { provider: upper, model: pref.model };
+  }
+  const byModel = catalog.find((item) => item.id === clean);
+  if (byModel) {
+    return { provider: byModel.provider, model: byModel.id };
+  }
+  return { provider: null, model: null };
+}
+
+function resolveCatalogOverrideForSave(
+  serviceKey: "post_copy" | "creative_image",
+  rawSelection: string | null | undefined,
+  companyIntegrations?: {
+    preferred_text_ai?: AIProvider;
+    preferred_image_ai?: ImageAIProvider;
+    ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
+  }
+): {
+  provider: AIServiceProvider | null;
+  model: string | null;
+} {
+  const defaultEncoded = encodeAIServiceOptionValue(
+    resolveCompanyAIServicePreferences(companyIntegrations)[serviceKey]
+  );
+  const clean = String(rawSelection || "").trim();
+  if (!clean || clean === defaultEncoded) {
+    return { provider: null, model: null };
+  }
+  return decodeCatalogOverrideSelection(serviceKey, clean);
+}
+
+export function resolveTopicImageSelection(
+  preferredImageAI?: ImageAIProvider | null,
+  preferredImageModel?: string | null
+): AIServicePreference | null {
+  return resolveCatalogOverrideSelection(
+    "creative_image",
+    preferredImageAI,
+    preferredImageModel
+  );
+}
+
+export function encodeImageSelectionOverride(
+  preferredImageAI?: ImageAIProvider | null,
+  preferredImageModel?: string | null
+): string {
+  const pref = resolveTopicImageSelection(
+    preferredImageAI,
+    preferredImageModel
+  );
+  return pref ? encodeAIServiceOptionValue(pref) : "";
+}
+
+export function decodeImageSelectionOverride(raw?: string | null): {
+  preferredImageAI: ImageAIProvider | null;
+  preferredImageModel: string | null;
+} {
+  const res = decodeCatalogOverrideSelection("creative_image", raw);
+  return {
+    preferredImageAI: res.provider ? toLegacyImageProvider(res.provider) : null,
+    preferredImageModel: res.model,
+  };
+}
+
+export function resolveImageOverrideForSave(
+  rawSelection: string | null | undefined,
+  companyIntegrations?: {
+    preferred_text_ai?: AIProvider;
+    preferred_image_ai?: ImageAIProvider;
+    ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
+  }
+): {
+  preferredImageAI: ImageAIProvider | null;
+  preferredImageModel: string | null;
+} {
+  const res = resolveCatalogOverrideForSave(
+    "creative_image",
+    rawSelection,
+    companyIntegrations
+  );
+  return {
+    preferredImageAI: res.provider ? toLegacyImageProvider(res.provider) : null,
+    preferredImageModel: res.model,
+  };
+}
+
+export function resolveTopicTextSelection(
+  preferredTextAI?: AIProvider | null,
+  preferredTextModel?: string | null
+): AIServicePreference | null {
+  return resolveCatalogOverrideSelection(
+    "post_copy",
+    preferredTextAI,
+    preferredTextModel
+  );
+}
+
+export function encodeTextSelectionOverride(
+  preferredTextAI?: AIProvider | null,
+  preferredTextModel?: string | null
+): string {
+  const pref = resolveTopicTextSelection(preferredTextAI, preferredTextModel);
+  return pref ? encodeAIServiceOptionValue(pref) : "";
+}
+
+export function decodeTextSelectionOverride(raw?: string | null): {
+  preferredTextAI: AIProvider | null;
+  preferredTextModel: string | null;
+} {
+  const res = decodeCatalogOverrideSelection("post_copy", raw);
+  return {
+    preferredTextAI: res.provider ? toLegacyTextProvider(res.provider) : null,
+    preferredTextModel: res.model,
+  };
+}
+
+export function resolveTextOverrideForSave(
+  rawSelection: string | null | undefined,
+  companyIntegrations?: {
+    preferred_text_ai?: AIProvider;
+    preferred_image_ai?: ImageAIProvider;
+    ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
+  }
+): {
+  preferredTextAI: AIProvider | null;
+  preferredTextModel: string | null;
+} {
+  const res = resolveCatalogOverrideForSave(
+    "post_copy",
+    rawSelection,
+    companyIntegrations
+  );
+  return {
+    preferredTextAI: res.provider ? toLegacyTextProvider(res.provider) : null,
+    preferredTextModel: res.model,
+  };
+}

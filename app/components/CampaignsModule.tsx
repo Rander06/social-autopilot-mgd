@@ -33,6 +33,7 @@ import {
   buildPostCategoryOptions,
   buildPostSpecificTopicOptions,
   buildTopicMetaMap,
+  CampaignAdSetGroup,
   extractRangeMetrics,
   getLocalIsoDate,
   getPostCategoryKey,
@@ -41,6 +42,35 @@ import {
   resolveDateRangeMeta,
   verdictBadgeClass,
 } from "@/lib/ads-report-helpers";
+
+function TrashIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M3 6h18" />
+      <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6" />
+      <path d="M14 11v6" />
+    </svg>
+  );
+}
+
+function getEntityStatusBadgeClass(status?: string | null): string {
+  if (status === "ACTIVE") return "bg-emerald-100 text-emerald-800";
+  if (status === "ERROR") return "bg-rose-100 text-rose-800";
+  if (status === "ARCHIVED") return "bg-slate-200 text-slate-600";
+  return "bg-amber-100 text-amber-800";
+}
 
 export function PostOrganicMetricsBar({
   metrics,
@@ -3241,6 +3271,15 @@ export function CampaignsPanel({
   );
   const [scaleBudgetTarget, setScaleBudgetTarget] =
     useState<ScaleBudgetTarget | null>(null);
+  const [expandedCampaignIds, setExpandedCampaignIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedAdSetKeys, setExpandedAdSetKeys] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedAdIds, setExpandedAdIds] = useState<Record<string, boolean>>(
+    {}
+  );
   type NoticeItem = {
     type: "success" | "warning" | "error";
     text: string;
@@ -3882,34 +3921,41 @@ export function CampaignsPanel({
     });
   }
 
-  function handleDeleteCampaign(cmp: AdCampaignRecord) {
+  function openAdsDoubleConfirmDelete(params: {
+    title: string;
+    itemName: string;
+    description: string;
+    confirmCheckboxLabel: string;
+    confirmButtonLabel: string;
+    busyKey: string;
+    payload: Record<string, unknown>;
+    successText: string;
+  }) {
     setDeleteConfirmRequest({
-      title: "Excluir registro de campanha",
-      itemName: cmp.name,
-      description:
-        "O registro desta campanha e seus dados vinculados serão removidos do painel do PilotFlow.",
-      confirmCheckboxLabel: `Sim, desejo excluir permanentemente "${cmp.name}" do painel.`,
-      confirmButtonLabel: "Excluir Campanha",
+      title: params.title,
+      itemName: params.itemName,
+      description: params.description,
+      confirmCheckboxLabel: params.confirmCheckboxLabel,
+      confirmButtonLabel: params.confirmButtonLabel,
       onConfirm: async () => {
-        setBusyAction(`delete-${cmp.id}`);
+        setBusyAction(params.busyKey);
         setNotice(null);
         try {
           const res = await fetch("/api/ads", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              action: "delete_campaign",
               companyId,
-              campaignId: cmp.id,
+              ...params.payload,
             }),
           });
           const data = await res.json();
           if (!res.ok)
-            throw new Error(data.error || "Erro ao excluir registro.");
+            throw new Error(data.error || "Erro ao excluir item.");
           await fetchAdsState();
           setNotice({
             type: "success",
-            text: `Registro "${cmp.name}" removido do painel.`,
+            text: params.successText,
           });
         } catch (err) {
           setNotice({
@@ -3920,6 +3966,60 @@ export function CampaignsPanel({
           setBusyAction(null);
         }
       },
+    });
+  }
+
+  function handleDeleteCampaign(cmp: AdCampaignRecord) {
+    openAdsDoubleConfirmDelete({
+      title: "Excluir campanha",
+      itemName: cmp.name,
+      description:
+        "Esta campanha (junto com seus conjuntos e anúncios vinculados) será excluída/arquivada na Meta e removida do painel do PilotFlow.",
+      confirmCheckboxLabel: `Sim, tenho certeza e desejo excluir permanentemente a campanha "${cmp.name}".`,
+      confirmButtonLabel: "Excluir Campanha",
+      busyKey: `delete-${cmp.id}`,
+      payload: {
+        action: "delete_campaign",
+        campaignId: cmp.id,
+      },
+      successText: `Campanha "${cmp.name}" excluída com sucesso.`,
+    });
+  }
+
+  function handleDeleteAdSet(cmp: AdCampaignRecord, grp: CampaignAdSetGroup) {
+    openAdsDoubleConfirmDelete({
+      title: "Excluir conjunto de anúncios",
+      itemName: grp.name,
+      description:
+        "Este conjunto e os anúncios vinculados a ele serão excluídos/arquivados na Meta e removidos do painel do PilotFlow.",
+      confirmCheckboxLabel: `Sim, tenho certeza e desejo excluir permanentemente o conjunto "${grp.name}".`,
+      confirmButtonLabel: "Excluir Conjunto",
+      busyKey: `delete-adset-${cmp.id}-${grp.id}`,
+      payload: {
+        action: "delete_adset",
+        campaignId: cmp.id,
+        metaAdsetId: grp.id !== "__default__" ? grp.id : cmp.meta_adset_id || "__default__",
+      },
+      successText: `Conjunto "${grp.name}" excluído com sucesso.`,
+    });
+  }
+
+  function handleDeleteAd(cmp: AdCampaignRecord, ad: AdCampaignAdRecord) {
+    const adLabel = ad.headline || ad.ad_name;
+    openAdsDoubleConfirmDelete({
+      title: "Excluir anúncio",
+      itemName: adLabel,
+      description:
+        "Este anúncio será excluído/arquivado na Meta e removido do conjunto no painel do PilotFlow.",
+      confirmCheckboxLabel: `Sim, tenho certeza e desejo excluir permanentemente o anúncio "${adLabel}".`,
+      confirmButtonLabel: "Excluir Anúncio",
+      busyKey: `delete-ad-${ad.id}`,
+      payload: {
+        action: "delete_ad",
+        campaignId: cmp.id,
+        adId: ad.id,
+      },
+      successText: `Anúncio "${adLabel}" excluído com sucesso.`,
     });
   }
 
@@ -5463,7 +5563,7 @@ export function CampaignsPanel({
               : "Nenhuma campanha encontrada para os filtros selecionados."}
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white">
             {filteredCampaigns.map((cmp) => {
               const winMetrics = extractRangeMetrics(
                 cmp.last_insights_json,
@@ -5498,28 +5598,39 @@ export function CampaignsPanel({
               const adManagerLink = buildCampaignAdLink(cmp);
               const accountLabel =
                 accountNameMap.get(cmp.ad_account_id) || cmp.ad_account_id;
+              const isCampaignExpanded = Boolean(expandedCampaignIds[cmp.id]);
+              const activeAdsCount = (cmp.ads || []).filter(
+                (a) => a.status !== "ARCHIVED"
+              ).length;
 
               return (
-                <div
-                  key={cmp.id}
-                  className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/50 p-4 text-xs"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
+                <div key={cmp.id} className="bg-white text-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-2.5 p-3.5 sm:p-4">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedCampaignIds((prev) => ({
+                          ...prev,
+                          [cmp.id]: !prev[cmp.id],
+                        }))
+                      }
+                      aria-expanded={isCampaignExpanded}
+                      className="min-w-0 flex-1 text-left"
+                    >
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          aria-hidden="true"
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-[10px] font-black text-slate-600"
+                        >
+                          {isCampaignExpanded ? "▼" : "▶"}
+                        </span>
                         <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-white">
                           Campanha
                         </span>
                         <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                            cmp.status === "ACTIVE"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : cmp.status === "ERROR"
-                                ? "bg-rose-100 text-rose-800"
-                                : cmp.status === "ARCHIVED"
-                                  ? "bg-slate-200 text-slate-600"
-                                  : "bg-amber-100 text-amber-800"
-                          }`}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${getEntityStatusBadgeClass(
+                            cmp.status
+                          )}`}
                         >
                           {cmp.status}
                         </span>
@@ -5562,7 +5673,7 @@ export function CampaignsPanel({
                             </span>
                           )}
                       </div>
-                      <p className="mt-1.5 text-sm font-extrabold text-slate-900">
+                      <p className="mt-1.5 break-words text-sm font-extrabold text-slate-900">
                         {cmp.name}
                       </p>
                       <p className="text-[11px] text-slate-600">
@@ -5576,7 +5687,22 @@ export function CampaignsPanel({
                           ({cmp.ad_account_id})
                         </span>
                       </p>
-                    </div>
+                      <p className="mt-1 text-[10px] text-slate-500">
+                        Gasto: <strong>{formatMoney(spend, cmp.currency)}</strong> • Impr.:{" "}
+                        <strong>
+                          {impressions !== undefined
+                            ? Number(impressions).toLocaleString("pt-BR")
+                            : "—"}
+                        </strong>{" "}
+                        • Cliques: <strong>{clicks ?? "—"}</strong> • Conv.:{" "}
+                        <strong>{conversions ?? "—"}</strong> •{" "}
+                        <span className="font-bold text-indigo-600">
+                          {isCampaignExpanded
+                            ? "Encolher ▲"
+                            : `Estender conjuntos (${adSetGroups.length}) e anúncios (${activeAdsCount}) ▼`}
+                        </span>
+                      </p>
+                    </button>
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       {adManagerLink && (
@@ -5693,399 +5819,614 @@ export function CampaignsPanel({
                             Arquivar
                           </button>
                         )}
-                      {(cmp.status === "ERROR" || cmp.status === "ARCHIVED") && (
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => void handleDeleteCampaign(cmp)}
-                          className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
-                        >
-                          Excluir
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleDeleteCampaign(cmp)}
+                        title="Excluir campanha"
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                      >
+                        <TrashIcon />
+                        <span>Excluir</span>
+                      </button>
                     </div>
                   </div>
 
-                  {/* Métricas da janela */}
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">Gasto</p>
-                      <p className="font-extrabold text-slate-900">
-                        {formatMoney(spend, cmp.currency)}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">Impressões</p>
-                      <p className="font-extrabold text-slate-900">
-                        {impressions !== undefined
-                          ? Number(impressions).toLocaleString("pt-BR")
-                          : "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">Cliques</p>
-                      <p className="font-extrabold text-slate-900">
-                        {clicks ?? "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">CTR</p>
-                      <p className="font-extrabold text-slate-900">
-                        {ctr !== undefined ? `${Number(ctr).toFixed(2)}%` : "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">CPC</p>
-                      <p className="font-extrabold text-slate-900">
-                        {formatMoney(cpc, cmp.currency)}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">CPM</p>
-                      <p className="font-extrabold text-slate-900">
-                        {formatMoney(cpm, cmp.currency)}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">Frequência</p>
-                      <p className="font-extrabold text-slate-900">
-                        {freq !== undefined ? Number(freq).toFixed(2) : "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">Conversões</p>
-                      <p className="font-extrabold text-slate-900">
-                        {conversions ?? "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">CPA / CPL</p>
-                      <p className="font-extrabold text-slate-900">
-                        {formatMoney(cpa, cmp.currency)}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-white p-2 border border-slate-200/70">
-                      <p className="text-[10px] text-slate-500">ROAS</p>
-                      <p className="font-extrabold text-slate-900">
-                        {roas !== null && roas !== undefined
-                          ? `${Number(roas).toFixed(2)}x`
-                          : "—"}
-                      </p>
-                    </div>
-                  </div>
-
-                  {cmp.last_verdict_reason && (
-                    <p className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-700">
-                      <strong>Análise:</strong> {cmp.last_verdict_reason}
-                    </p>
-                  )}
-
-                  {cmp.error_message && (
-                    <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-700">
+                  {!isCampaignExpanded && cmp.error_message && (
+                    <p className="mx-3.5 mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-bold text-rose-700 sm:mx-4">
                       Erro Meta Ads: {cmp.error_message}
                     </p>
                   )}
 
-                  {adSetGroups.length > 0 && (
-                    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3">
-                      <p className="text-[11px] font-extrabold text-slate-700">
-                        Estrutura: Conjuntos ({adSetGroups.length}) &amp; Anúncios (
-                        {(cmp.ads || []).filter((a) => a.status !== "ARCHIVED").length})
-                      </p>
-                      <div className="space-y-2.5">
-                        {adSetGroups.map((grp) => (
-                          <div
-                            key={grp.id}
-                            className="space-y-2 rounded-xl border border-violet-200/80 bg-indigo-50/25 p-2.5"
-                          >
-                            {/* Nível 2: Conjunto de Anúncios */}
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="rounded bg-violet-600 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-white">
-                                    ↳ Conjunto
-                                  </span>
-                                  <span
-                                    className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
-                                      grp.status === "ACTIVE"
-                                        ? "bg-emerald-100 text-emerald-800"
-                                        : grp.status === "ERROR"
-                                          ? "bg-rose-100 text-rose-800"
-                                          : "bg-amber-100 text-amber-800"
-                                    }`}
-                                  >
-                                    {grp.status}
-                                  </span>
-                                  <span className="break-words text-xs font-extrabold text-slate-900">
-                                    {grp.name}
-                                  </span>
-                                  <span className="text-[10px] font-semibold text-slate-500">
-                                    ({grp.ads.length} anúncio(s))
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-[10px] text-slate-600">
-                                  Gasto:{" "}
-                                  <strong>
-                                    {formatMoney(grp.metrics.spend, cmp.currency)}
-                                  </strong>{" "}
-                                  • Impr.:{" "}
-                                  <strong>
-                                    {Math.round(
-                                      grp.metrics.impressions
-                                    ).toLocaleString("pt-BR")}
-                                  </strong>{" "}
-                                  • Cliques:{" "}
-                                  <strong>
-                                    {Math.round(
-                                      grp.metrics.clicks
-                                    ).toLocaleString("pt-BR")}
-                                  </strong>{" "}
-                                  • CTR:{" "}
-                                  <strong>
-                                    {`${Number(grp.metrics.ctr).toFixed(2)}%`}
-                                  </strong>{" "}
-                                  • Conv.:{" "}
-                                  <strong>
-                                    {Math.round(
-                                      grp.metrics.conversions
-                                    ).toLocaleString("pt-BR")}
-                                  </strong>{" "}
-                                  • CPA:{" "}
-                                  <strong>
-                                    {formatMoney(grp.metrics.cpa, cmp.currency)}
-                                  </strong>
-                                </p>
-                              </div>
+                  {isCampaignExpanded && (
+                    <div className="space-y-3 border-t border-slate-200/80 bg-slate-50/50 p-3.5 sm:p-4">
+                      {/* Métricas da janela */}
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">Gasto</p>
+                          <p className="font-extrabold text-slate-900">
+                            {formatMoney(spend, cmp.currency)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">Impressões</p>
+                          <p className="font-extrabold text-slate-900">
+                            {impressions !== undefined
+                              ? Number(impressions).toLocaleString("pt-BR")
+                              : "—"}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">Cliques</p>
+                          <p className="font-extrabold text-slate-900">
+                            {clicks ?? "—"}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">CTR</p>
+                          <p className="font-extrabold text-slate-900">
+                            {ctr !== undefined ? `${Number(ctr).toFixed(2)}%` : "—"}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">CPC</p>
+                          <p className="font-extrabold text-slate-900">
+                            {formatMoney(cpc, cmp.currency)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">CPM</p>
+                          <p className="font-extrabold text-slate-900">
+                            {formatMoney(cpm, cmp.currency)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">Frequência</p>
+                          <p className="font-extrabold text-slate-900">
+                            {freq !== undefined ? Number(freq).toFixed(2) : "—"}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">Conversões</p>
+                          <p className="font-extrabold text-slate-900">
+                            {conversions ?? "—"}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">CPA / CPL</p>
+                          <p className="font-extrabold text-slate-900">
+                            {formatMoney(cpa, cmp.currency)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                          <p className="text-[10px] text-slate-500">ROAS</p>
+                          <p className="font-extrabold text-slate-900">
+                            {roas !== null && roas !== undefined
+                              ? `${Number(roas).toFixed(2)}x`
+                              : "—"}
+                          </p>
+                        </div>
+                      </div>
 
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {grp.verdict && (
-                                  <span
-                                    title={grp.verdictReason || undefined}
-                                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(grp.verdict)}`}
-                                  >
-                                    Veredito: {grp.verdict}
-                                  </span>
-                                )}
-                                {grp.verdict === "ESCALAR" &&
-                                  cmp.provider === "META" &&
-                                  cmp.status !== "ARCHIVED" &&
-                                  cmp.status !== "ERROR" && (
+                      {cmp.last_verdict_reason && (
+                        <p className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-700">
+                          <strong>Análise:</strong> {cmp.last_verdict_reason}
+                        </p>
+                      )}
+
+                      {cmp.error_message && (
+                        <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-700">
+                          Erro Meta Ads: {cmp.error_message}
+                        </p>
+                      )}
+
+                      {adSetGroups.length > 0 && (
+                        <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                          <p className="text-[11px] font-extrabold text-slate-700">
+                            Conjuntos ({adSetGroups.length}) &amp; Anúncios ({activeAdsCount})
+                          </p>
+                          <div className="divide-y divide-violet-200/70 overflow-hidden rounded-xl border border-violet-200/80 bg-white">
+                            {adSetGroups.map((grp) => {
+                              const adsetKey = `${cmp.id}::${grp.id}`;
+                              const isAdSetExpanded = Boolean(
+                                expandedAdSetKeys[adsetKey]
+                              );
+
+                              return (
+                                <div key={grp.id} className="bg-indigo-50/20">
+                                  {/* Nível 2: Conjunto de Anúncios */}
+                                  <div className="flex flex-wrap items-start justify-between gap-2 p-2.5 sm:p-3">
                                     <button
                                       type="button"
-                                      disabled={busyAction !== null}
                                       onClick={() =>
-                                        void handleScaleCampaignBudget({
-                                          campaignId: cmp.id,
-                                          metaAdsetId:
-                                            grp.id !== "__default__"
-                                              ? grp.id
-                                              : cmp.meta_adset_id || null,
-                                          label: grp.name,
-                                          actionKey: `scale-grp-${cmp.id}-${grp.id}`,
-                                        })
+                                        setExpandedAdSetKeys((prev) => ({
+                                          ...prev,
+                                          [adsetKey]: !prev[adsetKey],
+                                        }))
                                       }
-                                      className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                      aria-expanded={isAdSetExpanded}
+                                      className="min-w-0 flex-1 text-left"
                                     >
-                                      {busyAction === `scale-grp-${cmp.id}-${grp.id}`
-                                        ? "Escalando..."
-                                        : "Escalar"}
-                                    </button>
-                                  )}
-                              </div>
-                            </div>
-
-                            {grp.verdictReason && (
-                              <details className="text-[10px] text-slate-600">
-                                <summary className="cursor-pointer font-semibold text-indigo-700">
-                                  Ver motivo do conjunto
-                                </summary>
-                                <p className="mt-0.5 leading-snug">
-                                  {grp.verdictReason}
-                                </p>
-                              </details>
-                            )}
-
-                            {/* Nível 3: Anúncios do Conjunto */}
-                            {grp.ads.length === 0 ? (
-                              <p className="rounded-lg border border-dashed border-slate-200 bg-white px-2.5 py-2 text-[10px] text-slate-500">
-                                Nenhum anúncio ativo registrado neste conjunto.
-                              </p>
-                            ) : (
-                              <div className="space-y-1.5 pl-2 sm:pl-3">
-                                {grp.ads.map(
-                                  ({
-                                    ad,
-                                    metrics: adM,
-                                    verdict: adVerdict,
-                                    verdictReason: adVerdictReason,
-                                  }) => {
-                                    const adSpend = adM.spend;
-                                    const adClicks = adM.clicks;
-                                    const adCtr = adM.ctr;
-                                    const adConv = adM.conversions;
-                                    const adCpa = adM.cpa;
-
-                                    return (
-                                      <div
-                                        key={ad.id}
-                                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/90 bg-white px-2.5 py-2 text-[11px]"
-                                      >
-                                        <div className="flex min-w-0 items-center gap-2">
-                                          {ad.image_url && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                setLightboxState({
-                                                  images: [ad.image_url!],
-                                                  title: ad.headline || ad.ad_name,
-                                                })
-                                              }
-                                              title="Clique para ampliar a imagem"
-                                              className="h-9 w-9 shrink-0 cursor-zoom-in overflow-hidden rounded border border-slate-200"
-                                            >
-                                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                                              <img
-                                                src={ad.image_url}
-                                                alt={ad.headline || ad.ad_name}
-                                                className="h-full w-full object-cover transition hover:scale-105"
-                                              />
-                                            </button>
-                                          )}
-                                          <div className="min-w-0">
-                                            <div className="flex flex-wrap items-center gap-1.5">
-                                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-slate-700">
-                                                • Anúncio
-                                              </span>
-                                              <span
-                                                className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
-                                                  ad.status === "ACTIVE"
-                                                    ? "bg-emerald-100 text-emerald-800"
-                                                    : ad.status === "ERROR"
-                                                      ? "bg-rose-100 text-rose-800"
-                                                      : "bg-amber-100 text-amber-800"
-                                                }`}
-                                              >
-                                                {ad.status}
-                                              </span>
-                                              <span className="truncate font-bold text-slate-900">
-                                                {ad.headline || ad.ad_name}
-                                              </span>
-                                              {adVerdict && (
-                                                <span
-                                                  title={adVerdictReason || undefined}
-                                                  className={`rounded-full border px-1.5 py-0.5 text-[9px] font-extrabold ${verdictBadgeClass(adVerdict)}`}
-                                                >
-                                                  Veredito: {adVerdict}
-                                                </span>
-                                              )}
-                                            </div>
-                                            <p className="mt-0.5 text-[10px] text-slate-600">
-                                              Gasto:{" "}
-                                              <strong>
-                                                {formatMoney(adSpend, cmp.currency)}
-                                              </strong>{" "}
-                                              • Cliques: <strong>{adClicks}</strong> •
-                                              CTR:{" "}
-                                              <strong>
-                                                {`${Number(adCtr).toFixed(2)}%`}
-                                              </strong>{" "}
-                                              • Conv.: <strong>{adConv}</strong> • CPA:{" "}
-                                              <strong>
-                                                {formatMoney(adCpa, cmp.currency)}
-                                              </strong>
-                                            </p>
-                                            {adVerdictReason && (
-                                              <details className="mt-0.5 text-[10px] text-slate-500">
-                                                <summary className="cursor-pointer font-semibold text-indigo-700">
-                                                  Ver motivo do veredito
-                                                </summary>
-                                                <p className="mt-0.5 leading-snug text-slate-600">
-                                                  {adVerdictReason}
-                                                </p>
-                                              </details>
-                                            )}
-                                            {ad.error_message && (
-                                              <p className="mt-0.5 text-[10px] font-bold text-rose-700">
-                                                Erro: {ad.error_message}
-                                              </p>
-                                            )}
-                                          </div>
-                                        </div>
-
-                                        <div className="flex shrink-0 items-center gap-1">
-                                          {adVerdict === "ESCALAR" &&
-                                            cmp.provider === "META" &&
-                                            ad.status !== "ERROR" &&
-                                            ad.status !== "ARCHIVED" && (
-                                              <button
-                                                type="button"
-                                                disabled={busyAction !== null}
-                                                onClick={() =>
-                                                  void handleScaleCampaignBudget({
-                                                    campaignId: cmp.id,
-                                                    metaAdsetId:
-                                                      ad.meta_adset_id ||
-                                                      (grp.id !== "__default__"
-                                                        ? grp.id
-                                                        : cmp.meta_adset_id || null),
-                                                    adId: ad.id,
-                                                    label: ad.headline || ad.ad_name,
-                                                    actionKey: `scale-ad-${ad.id}`,
-                                                  })
-                                                }
-                                                className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
-                                              >
-                                                {busyAction === `scale-ad-${ad.id}`
-                                                  ? "Escalando..."
-                                                  : "Escalar"}
-                                              </button>
-                                            )}
-                                          {ad.meta_ad_id &&
-                                            ad.status !== "ERROR" &&
-                                            ad.status !== "ARCHIVED" && (
-                                              <button
-                                                type="button"
-                                                disabled={busyAction !== null}
-                                                onClick={() => setEditAdTarget(ad)}
-                                                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
-                                              >
-                                                Editar
-                                              </button>
-                                            )}
-                                          {ad.meta_ad_id && ad.status === "PAUSED" && (
-                                            <button
-                                              type="button"
-                                              disabled={busyAction !== null}
-                                              onClick={() =>
-                                                void handleToggleAdStatus(ad, "ACTIVE")
-                                              }
-                                              className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
-                                            >
-                                              Ativar
-                                            </button>
-                                          )}
-                                          {ad.meta_ad_id && ad.status === "ACTIVE" && (
-                                            <button
-                                              type="button"
-                                              disabled={busyAction !== null}
-                                              onClick={() =>
-                                                void handleToggleAdStatus(ad, "PAUSED")
-                                              }
-                                              className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
-                                            >
-                                              Pausar
-                                            </button>
-                                          )}
-                                        </div>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span
+                                          aria-hidden="true"
+                                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border border-violet-200 bg-white text-[9px] font-black text-violet-700"
+                                        >
+                                          {isAdSetExpanded ? "▼" : "▶"}
+                                        </span>
+                                        <span className="rounded bg-violet-600 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-white">
+                                          ↳ Conjunto
+                                        </span>
+                                        <span
+                                          className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${getEntityStatusBadgeClass(
+                                            grp.status
+                                          )}`}
+                                        >
+                                          {grp.status}
+                                        </span>
+                                        <span className="break-words text-xs font-extrabold text-slate-900">
+                                          {grp.name}
+                                        </span>
+                                        <span className="text-[10px] font-semibold text-slate-500">
+                                          ({grp.ads.length} anúncio(s))
+                                        </span>
                                       </div>
-                                    );
-                                  }
-                                )}
-                              </div>
-                            )}
+                                      <p className="mt-1 text-[10px] text-slate-600">
+                                        Gasto:{" "}
+                                        <strong>
+                                          {formatMoney(
+                                            grp.metrics.spend,
+                                            cmp.currency
+                                          )}
+                                        </strong>{" "}
+                                        • Impr.:{" "}
+                                        <strong>
+                                          {Math.round(
+                                            grp.metrics.impressions
+                                          ).toLocaleString("pt-BR")}
+                                        </strong>{" "}
+                                        • Cliques:{" "}
+                                        <strong>
+                                          {Math.round(
+                                            grp.metrics.clicks
+                                          ).toLocaleString("pt-BR")}
+                                        </strong>{" "}
+                                        • CTR:{" "}
+                                        <strong>
+                                          {`${Number(grp.metrics.ctr).toFixed(2)}%`}
+                                        </strong>{" "}
+                                        • Conv.:{" "}
+                                        <strong>
+                                          {Math.round(
+                                            grp.metrics.conversions
+                                          ).toLocaleString("pt-BR")}
+                                        </strong>{" "}
+                                        • CPA:{" "}
+                                        <strong>
+                                          {formatMoney(
+                                            grp.metrics.cpa,
+                                            cmp.currency
+                                          )}
+                                        </strong>{" "}
+                                        •{" "}
+                                        <span className="font-bold text-indigo-600">
+                                          {isAdSetExpanded
+                                            ? "Encolher anúncios ▲"
+                                            : `Estender anúncios (${grp.ads.length}) ▼`}
+                                        </span>
+                                      </p>
+                                    </button>
+
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {grp.verdict && (
+                                        <span
+                                          title={grp.verdictReason || undefined}
+                                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(grp.verdict)}`}
+                                        >
+                                          Veredito: {grp.verdict}
+                                        </span>
+                                      )}
+                                      {grp.verdict === "ESCALAR" &&
+                                        cmp.provider === "META" &&
+                                        cmp.status !== "ARCHIVED" &&
+                                        cmp.status !== "ERROR" && (
+                                          <button
+                                            type="button"
+                                            disabled={busyAction !== null}
+                                            onClick={() =>
+                                              void handleScaleCampaignBudget({
+                                                campaignId: cmp.id,
+                                                metaAdsetId:
+                                                  grp.id !== "__default__"
+                                                    ? grp.id
+                                                    : cmp.meta_adset_id || null,
+                                                label: grp.name,
+                                                actionKey: `scale-grp-${cmp.id}-${grp.id}`,
+                                              })
+                                            }
+                                            className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                          >
+                                            {busyAction ===
+                                            `scale-grp-${cmp.id}-${grp.id}`
+                                              ? "Escalando..."
+                                              : "Escalar"}
+                                          </button>
+                                        )}
+                                      <button
+                                        type="button"
+                                        disabled={busyAction !== null}
+                                        onClick={() => handleDeleteAdSet(cmp, grp)}
+                                        title="Excluir conjunto"
+                                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                                      >
+                                        <TrashIcon className="h-3 w-3" />
+                                        <span>Excluir</span>
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {/* Nível 3: Anúncios do Conjunto (só expande ao clicar no Conjunto) */}
+                                  {isAdSetExpanded && (
+                                    <div className="space-y-2 border-t border-violet-200/60 bg-white/80 p-2.5 pl-4 sm:pl-6">
+                                      {grp.verdictReason && (
+                                        <p className="rounded-md bg-slate-50 px-2.5 py-1.5 text-[10px] leading-snug text-slate-600">
+                                          <strong>Análise do conjunto:</strong>{" "}
+                                          {grp.verdictReason}
+                                        </p>
+                                      )}
+
+                                      {grp.ads.length === 0 ? (
+                                        <p className="rounded-lg border border-dashed border-slate-200 bg-white px-2.5 py-2 text-[10px] text-slate-500">
+                                          Nenhum anúncio ativo registrado neste
+                                          conjunto.
+                                        </p>
+                                      ) : (
+                                        <div className="divide-y divide-slate-200/80 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                                          {grp.ads.map(
+                                            ({
+                                              ad,
+                                              metrics: adM,
+                                              verdict: adVerdict,
+                                              verdictReason: adVerdictReason,
+                                            }) => {
+                                              const adSpend = adM.spend;
+                                              const adImpr = adM.impressions;
+                                              const adClicks = adM.clicks;
+                                              const adCtr = adM.ctr;
+                                              const adCpc = adM.cpc;
+                                              const adCpm = adM.cpm;
+                                              const adFreq = adM.frequency;
+                                              const adConv = adM.conversions;
+                                              const adCpa = adM.cpa;
+                                              const adRoas = adM.roas;
+                                              const isAdExpanded = Boolean(
+                                                expandedAdIds[ad.id]
+                                              );
+
+                                              return (
+                                                <div
+                                                  key={ad.id}
+                                                  className="bg-white text-[11px]"
+                                                >
+                                                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2">
+                                                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                                                      {ad.image_url && (
+                                                        <button
+                                                          type="button"
+                                                          onClick={() =>
+                                                            setLightboxState({
+                                                              images: [
+                                                                ad.image_url!,
+                                                              ],
+                                                              title:
+                                                                ad.headline ||
+                                                                ad.ad_name,
+                                                            })
+                                                          }
+                                                          title="Clique para ampliar a imagem"
+                                                          className="h-9 w-9 shrink-0 cursor-zoom-in overflow-hidden rounded border border-slate-200"
+                                                        >
+                                                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                          <img
+                                                            src={ad.image_url}
+                                                            alt={
+                                                              ad.headline ||
+                                                              ad.ad_name
+                                                            }
+                                                            className="h-full w-full object-cover transition hover:scale-105"
+                                                          />
+                                                        </button>
+                                                      )}
+                                                      <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                          setExpandedAdIds(
+                                                            (prev) => ({
+                                                              ...prev,
+                                                              [ad.id]:
+                                                                !prev[ad.id],
+                                                            })
+                                                          )
+                                                        }
+                                                        aria-expanded={
+                                                          isAdExpanded
+                                                        }
+                                                        className="min-w-0 flex-1 text-left"
+                                                      >
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                          <span
+                                                            aria-hidden="true"
+                                                            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-50 text-[8px] font-black text-slate-600"
+                                                          >
+                                                            {isAdExpanded
+                                                              ? "▼"
+                                                              : "▶"}
+                                                          </span>
+                                                          <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-slate-700">
+                                                            • Anúncio
+                                                          </span>
+                                                          <span
+                                                            className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${getEntityStatusBadgeClass(
+                                                              ad.status
+                                                            )}`}
+                                                          >
+                                                            {ad.status}
+                                                          </span>
+                                                          <span className="truncate font-bold text-slate-900">
+                                                            {ad.headline ||
+                                                              ad.ad_name}
+                                                          </span>
+                                                          {adVerdict && (
+                                                            <span
+                                                              title={
+                                                                adVerdictReason ||
+                                                                undefined
+                                                              }
+                                                              className={`rounded-full border px-1.5 py-0.5 text-[9px] font-extrabold ${verdictBadgeClass(adVerdict)}`}
+                                                            >
+                                                              Veredito:{" "}
+                                                              {adVerdict}
+                                                            </span>
+                                                          )}
+                                                        </div>
+                                                        <p className="mt-0.5 text-[10px] text-slate-600">
+                                                          Gasto:{" "}
+                                                          <strong>
+                                                            {formatMoney(
+                                                              adSpend,
+                                                              cmp.currency
+                                                            )}
+                                                          </strong>{" "}
+                                                          • Cliques:{" "}
+                                                          <strong>
+                                                            {adClicks}
+                                                          </strong>{" "}
+                                                          • CTR:{" "}
+                                                          <strong>
+                                                            {`${Number(adCtr).toFixed(2)}%`}
+                                                          </strong>{" "}
+                                                          • Conv.:{" "}
+                                                          <strong>
+                                                            {adConv}
+                                                          </strong>{" "}
+                                                          • CPA:{" "}
+                                                          <strong>
+                                                            {formatMoney(
+                                                              adCpa,
+                                                              cmp.currency
+                                                            )}
+                                                          </strong>{" "}
+                                                          •{" "}
+                                                          <span className="font-bold text-indigo-600">
+                                                            {isAdExpanded
+                                                              ? "Encolher ▲"
+                                                              : "Detalhes ▼"}
+                                                          </span>
+                                                        </p>
+                                                      </button>
+                                                    </div>
+
+                                                    <div className="flex flex-wrap items-center gap-1">
+                                                      {adVerdict === "ESCALAR" &&
+                                                        cmp.provider === "META" &&
+                                                        ad.status !== "ERROR" &&
+                                                        ad.status !==
+                                                          "ARCHIVED" && (
+                                                          <button
+                                                            type="button"
+                                                            disabled={
+                                                              busyAction !== null
+                                                            }
+                                                            onClick={() =>
+                                                              void handleScaleCampaignBudget(
+                                                                {
+                                                                  campaignId:
+                                                                    cmp.id,
+                                                                  metaAdsetId:
+                                                                    ad.meta_adset_id ||
+                                                                    (grp.id !==
+                                                                    "__default__"
+                                                                      ? grp.id
+                                                                      : cmp.meta_adset_id ||
+                                                                        null),
+                                                                  adId: ad.id,
+                                                                  label:
+                                                                    ad.headline ||
+                                                                    ad.ad_name,
+                                                                  actionKey: `scale-ad-${ad.id}`,
+                                                                }
+                                                              )
+                                                            }
+                                                            className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                                          >
+                                                            {busyAction ===
+                                                            `scale-ad-${ad.id}`
+                                                              ? "Escalando..."
+                                                              : "Escalar"}
+                                                          </button>
+                                                        )}
+                                                      {ad.meta_ad_id &&
+                                                        ad.status !== "ERROR" &&
+                                                        ad.status !==
+                                                          "ARCHIVED" && (
+                                                          <button
+                                                            type="button"
+                                                            disabled={
+                                                              busyAction !== null
+                                                            }
+                                                            onClick={() =>
+                                                              setEditAdTarget(ad)
+                                                            }
+                                                            className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                                                          >
+                                                            Editar
+                                                          </button>
+                                                        )}
+                                                      {ad.meta_ad_id &&
+                                                        ad.status ===
+                                                          "PAUSED" && (
+                                                          <button
+                                                            type="button"
+                                                            disabled={
+                                                              busyAction !== null
+                                                            }
+                                                            onClick={() =>
+                                                              void handleToggleAdStatus(
+                                                                ad,
+                                                                "ACTIVE"
+                                                              )
+                                                            }
+                                                            className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                                          >
+                                                            Ativar
+                                                          </button>
+                                                        )}
+                                                      {ad.meta_ad_id &&
+                                                        ad.status ===
+                                                          "ACTIVE" && (
+                                                          <button
+                                                            type="button"
+                                                            disabled={
+                                                              busyAction !== null
+                                                            }
+                                                            onClick={() =>
+                                                              void handleToggleAdStatus(
+                                                                ad,
+                                                                "PAUSED"
+                                                              )
+                                                            }
+                                                            className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
+                                                          >
+                                                            Pausar
+                                                          </button>
+                                                        )}
+                                                      <button
+                                                        type="button"
+                                                        disabled={
+                                                          busyAction !== null
+                                                        }
+                                                        onClick={() =>
+                                                          handleDeleteAd(
+                                                            cmp,
+                                                            ad
+                                                          )
+                                                        }
+                                                        title="Excluir anúncio"
+                                                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                                                      >
+                                                        <TrashIcon className="h-3 w-3" />
+                                                        <span>Excluir</span>
+                                                      </button>
+                                                    </div>
+                                                  </div>
+
+                                                  {isAdExpanded && (
+                                                    <div className="space-y-1.5 border-t border-slate-100 bg-slate-50/80 px-3 py-2 text-[10px] text-slate-600">
+                                                      <div className="flex flex-wrap gap-x-3 gap-y-1">
+                                                        <span>
+                                                          Impressões:{" "}
+                                                          <strong>
+                                                            {Math.round(
+                                                              adImpr
+                                                            ).toLocaleString(
+                                                              "pt-BR"
+                                                            )}
+                                                          </strong>
+                                                        </span>
+                                                        <span>
+                                                          CPC:{" "}
+                                                          <strong>
+                                                            {formatMoney(
+                                                              adCpc,
+                                                              cmp.currency
+                                                            )}
+                                                          </strong>
+                                                        </span>
+                                                        <span>
+                                                          CPM:{" "}
+                                                          <strong>
+                                                            {formatMoney(
+                                                              adCpm,
+                                                              cmp.currency
+                                                            )}
+                                                          </strong>
+                                                        </span>
+                                                        <span>
+                                                          Frequência:{" "}
+                                                          <strong>
+                                                            {Number(
+                                                              adFreq
+                                                            ).toFixed(2)}
+                                                          </strong>
+                                                        </span>
+                                                        <span>
+                                                          ROAS:{" "}
+                                                          <strong>
+                                                            {adRoas !== null &&
+                                                            adRoas !== undefined
+                                                              ? `${Number(adRoas).toFixed(2)}x`
+                                                              : "—"}
+                                                          </strong>
+                                                        </span>
+                                                      </div>
+                                                      {ad.primary_text && (
+                                                        <p className="leading-snug">
+                                                          <strong>
+                                                            Legenda:
+                                                          </strong>{" "}
+                                                          {ad.primary_text}
+                                                        </p>
+                                                      )}
+                                                      {adVerdictReason && (
+                                                        <p className="leading-snug">
+                                                          <strong>
+                                                            Motivo do veredito:
+                                                          </strong>{" "}
+                                                          {adVerdictReason}
+                                                        </p>
+                                                      )}
+                                                      {ad.error_message && (
+                                                        <p className="font-bold text-rose-700">
+                                                          Erro:{" "}
+                                                          {ad.error_message}
+                                                        </p>
+                                                      )}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              );
+                                            }
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
-                        ))}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

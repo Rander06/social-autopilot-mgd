@@ -676,8 +676,8 @@ export function buildCampaignAdSetGroups(params: {
     }
   }
 
-  if (groupsMap.size === 0) {
-    const setKey = cmp.meta_adset_id || "__default__";
+  if (groupsMap.size === 0 && cmp.meta_adset_id) {
+    const setKey = cmp.meta_adset_id;
     groupsMap.set(setKey, {
       id: setKey,
       name: fallbackSetName,
