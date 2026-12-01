@@ -72,6 +72,25 @@ function getEntityStatusBadgeClass(status?: string | null): string {
   return "bg-amber-100 text-amber-800";
 }
 
+function getEntityCardSurfaceClass(
+  status?: string | null,
+  defaultSurfaceClass = "bg-white"
+): string {
+  if (status === "ACTIVE") {
+    return `${defaultSurfaceClass} border-l-4 border-l-emerald-500`;
+  }
+  if (status === "PAUSED") {
+    return "bg-yellow-100/70 border-l-4 border-l-yellow-400";
+  }
+  if (status === "ERROR") {
+    return "bg-rose-50/40 border-l-4 border-l-rose-500";
+  }
+  if (status === "ARCHIVED") {
+    return "bg-slate-50 border-l-4 border-l-slate-300";
+  }
+  return defaultSurfaceClass;
+}
+
 export function PostOrganicMetricsBar({
   metrics,
   isTopPerformer = false,
@@ -5604,7 +5623,12 @@ export function CampaignsPanel({
               ).length;
 
               return (
-                <div key={cmp.id} className="bg-white text-xs">
+                <div
+                  key={cmp.id}
+                  className={`text-xs transition-colors ${getEntityCardSurfaceClass(
+                    cmp.status
+                  )}`}
+                >
                   <div className="flex flex-wrap items-start justify-between gap-2.5 p-3.5 sm:p-4">
                     <button
                       type="button"
@@ -5933,7 +5957,13 @@ export function CampaignsPanel({
                               );
 
                               return (
-                                <div key={grp.id} className="bg-indigo-50/20">
+                                <div
+                                  key={grp.id}
+                                  className={`transition-colors ${getEntityCardSurfaceClass(
+                                    grp.status,
+                                    "bg-indigo-50/20"
+                                  )}`}
+                                >
                                   {/* Nível 2: Conjunto de Anúncios */}
                                   <div className="flex flex-wrap items-start justify-between gap-2 p-2.5 sm:p-3">
                                     <button
@@ -6106,7 +6136,9 @@ export function CampaignsPanel({
                                               return (
                                                 <div
                                                   key={ad.id}
-                                                  className="bg-white text-[11px]"
+                                                  className={`text-[11px] transition-colors ${getEntityCardSurfaceClass(
+                                                    ad.status
+                                                  )}`}
                                                 >
                                                   <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2">
                                                     <div className="flex min-w-0 flex-1 items-center gap-2">
