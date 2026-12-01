@@ -434,6 +434,9 @@ export async function POST(request: NextRequest) {
       }
 
       const defaultPrefs = getDefaultAIServicePreferences();
+      const secretsBefore = await getCompanySecrets(targetCompanyId);
+      const willHaveOpenAi =
+        provider === "OPENAI" || Boolean(secretsBefore.openai_api_key?.trim());
       const textModel =
         provider === "GEMINI"
           ? "gemini-3.5-flash"
@@ -445,6 +448,7 @@ export async function POST(request: NextRequest) {
         targetCompanyId,
         {
           preferred_text_ai: provider,
+          preferred_image_ai: willHaveOpenAi ? "OPENAI_MINI" : "GEMINI",
           ...(provider === "GEMINI"
             ? { gemini_api_key: apiKey }
             : provider === "OPENAI"
@@ -452,6 +456,18 @@ export async function POST(request: NextRequest) {
               : { anthropic_api_key: apiKey }),
           ai_service_preferences: {
             ...defaultPrefs,
+            ...(!willHaveOpenAi
+              ? {
+                  photo_enhance: {
+                    provider: "GEMINI",
+                    model: "gemini-3.1-flash-image",
+                  },
+                  creative_image: {
+                    provider: "GEMINI",
+                    model: "gemini-3-pro-image",
+                  },
+                }
+              : {}),
             post_copy: { provider, model: textModel },
             ads_parser: { provider, model: textModel },
             ads_advisor: { provider, model: textModel },

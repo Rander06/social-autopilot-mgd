@@ -135,12 +135,6 @@ export function AIServiceSelectorCard({
                 {selectedOption.usageSummary}
               </span>
             </p>
-            {definition.preservesApprovedRule && isDefault && (
-              <p className="mt-1 text-[10px] font-bold text-emerald-700">
-                Regra aprovada ativa: imagem única em gemini-3-pro-image e
-                carrossel em gemini-3.1-flash-image (1K full-bleed).
-              </p>
-            )}
             {!hasProviderKey(value.provider) && (
               <p className="mt-1 text-[10px] font-bold text-rose-700">
                 Atenção: chave de API de {selectedOption.groupLabel} não

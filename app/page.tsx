@@ -1268,41 +1268,45 @@ function ImageModelGuide({
           className="mt-1 w-full max-w-full truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-800"
         >
           {allowDefault && (
-            <option value="">Usar padrão das Integrações (padrão)</option>
+            <option value="">
+              Usar padrão das Integrações (gpt-image-1-mini • ~R$ 0,06–0,07)
+            </option>
           )}
-          <option value="OPENAI">
-            OpenAI — Máxima Qualidade (chatgpt-image-latest / gpt-image-1.5)
-          </option>
           <option value="OPENAI_MINI">
-            OpenAI — Econômica (gpt-image-1-mini • ~4x mais barata)
+            OpenAI — Econômica (gpt-image-1-mini • ~3x mais barata) — Padrão
+          </option>
+          <option value="OPENAI">
+            OpenAI — Máxima Qualidade (chatgpt-image-latest)
           </option>
           <option value="GEMINI">
-            Google Gemini Image (gemini-3-pro-image / gemini-3.1-flash-image)
+            Google Gemini — Pro (gemini-3-pro-image)
           </option>
         </select>
       </div>
       <div className="space-y-1 rounded-md bg-slate-50 p-2.5 text-[11px] leading-relaxed text-slate-600">
         {allowDefault && (
           <p>
-            <strong>• Usar padrão das Integrações:</strong> segue o modelo
-            global configurado na aba <em>Integrações</em>.
+            <strong>• Usar padrão das Integrações:</strong> segue exatamente o
+            modelo escolhido na aba <em>Integrações</em> (padrão do sistema:{" "}
+            <code>gpt-image-1-mini</code>).
           </p>
         )}
+        <p>
+          <strong>• OpenAI Econômica gpt-image-1-mini (~US$ 0,011/img • ~R$ 0,06–0,07) — Padrão do sistema:</strong>{" "}
+          cerca de 3x mais barata na qualidade média; ótima para fotos de
+          ambientes, paisagens ou artes simples com pouco texto.
+        </p>
         <p>
           <strong>• OpenAI Máxima Qualidade (~US$ 0,034–0,04/img • ~R$ 0,20–0,25):</strong>{" "}
           melhor nitidez para artes com muito texto em português, mockups de
           sistema/celular e carrosséis elaborados.
         </p>
         <p>
-          <strong>• OpenAI Econômica gpt-image-1-mini (~US$ 0,008/img • ~R$ 0,05):</strong>{" "}
-          cerca de 4x mais barata; ótima para fotos de ambientes, paisagens ou
-          artes simples com pouco texto.
-        </p>
-        <p>
-          <strong>• Google Gemini Image (~US$ 0,067–0,134/img • ~R$ 0,40–0,80):</strong>{" "}
-          fotos ultrarrealistas e artes em português (Flash ~R$ 0,40 em
-          carrosséis; Pro ~R$ 0,80 em imagem única); exige faturamento ativo no
-          Google AI Studio (não gera imagem no plano gratuito).
+          <strong>• Google Gemini Pro — gemini-3-pro-image (~US$ 0,134/img • ~R$ 0,80):</strong>{" "}
+          máxima fidelidade e fotorrealismo em português (1K full-bleed); requer
+          faturamento ativo no Google AI Studio. Para usar o{" "}
+          <strong>gemini-3.1-flash-image (~US$ 0,067 • ~R$ 0,40)</strong>,
+          selecione-o na aba <em>Integrações</em>.
         </p>
       </div>
     </div>
@@ -1516,7 +1520,8 @@ export default function SaasAppPage() {
 
   // Integrations form
   const [integTextAi, setIntegTextAi] = useState<AIProvider>("GEMINI");
-  const [integImageAi, setIntegImageAi] = useState<ImageAIProvider>("GEMINI");
+  const [integImageAi, setIntegImageAi] =
+    useState<ImageAIProvider>("OPENAI_MINI");
   const [integServicePrefs, setIntegServicePrefs] = useState<
     Record<AIServiceKey, AIServicePreference>
   >(() => getDefaultAIServicePreferences());
@@ -2408,6 +2413,54 @@ export default function SaasAppPage() {
     }
   }
 
+  async function persistAIServicePreferences(
+    nextPrefs: Record<AIServiceKey, AIServicePreference>,
+    successText: string
+  ) {
+    if (!workspace || savingInteg) return;
+    const nextTextAi = toLegacyTextProvider(nextPrefs.post_copy.provider);
+    const nextImageAi = toLegacyImageProvider(nextPrefs.creative_image.provider);
+    setIntegServicePrefs(nextPrefs);
+    setIntegTextAi(nextTextAi);
+    setIntegImageAi(nextImageAi);
+    setSavingInteg(true);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_integrations",
+          companyId: workspace.company.id,
+          integrations: {
+            preferred_text_ai: nextTextAi,
+            preferred_image_ai: nextImageAi,
+            ai_service_preferences: nextPrefs,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao salvar padrões de IA.");
+      setWorkspace((prev) =>
+        prev ? { ...prev, integrations: data.integrations } : prev
+      );
+      setGlobalNotice({
+        type: "success",
+        text: successText,
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao salvar padrões de IA.",
+      });
+    } finally {
+      setSavingInteg(false);
+    }
+  }
+
   function handleRemoveAiKey(provider: AIProvider) {
     if (!workspace || savingInteg) return;
     const label =
@@ -2444,12 +2497,12 @@ export default function SaasAppPage() {
               ? { provider: "OPENAI", model: "gpt-4.1-mini" }
               : { provider: "GEMINI", model: "gemini-3.8-flash" };
 
-          const fallbackImgProvider: "GEMINI" | "OPENAI" =
+          const fallbackImgProvider: "GEMINI" | "OPENAI_MINI" =
             provider === "GEMINI"
-              ? "OPENAI"
+              ? "OPENAI_MINI"
               : provider === "OPENAI"
                 ? "GEMINI"
-                : "GEMINI";
+                : "OPENAI_MINI";
 
           const isMatchingRemoved = (p: string) =>
             p === provider || (provider === "OPENAI" && p === "OPENAI_MINI");
@@ -2462,8 +2515,8 @@ export default function SaasAppPage() {
             if (!cur || !isMatchingRemoved(cur.provider)) continue;
             if (def.category === "image") {
               updatedServicePrefs[def.key] =
-                fallbackImgProvider === "OPENAI"
-                  ? { provider: "OPENAI", model: "chatgpt-image-latest" }
+                fallbackImgProvider === "OPENAI_MINI"
+                  ? { provider: "OPENAI_MINI", model: "gpt-image-1-mini" }
                   : {
                       provider: "GEMINI",
                       model:
@@ -8634,8 +8687,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         </p>
                         <p className="mt-0.5 text-[11px] text-slate-600">
                           Escolha o provedor e modelo específico de cada ambiente
-                          com foco em custo-benefício. O padrão de arte 100% IA
-                          mantém o Google Gemini Image aprovado.
+                          com foco em custo-benefício. Em artes 100% IA e
+                          ambientação, o padrão econômico do sistema é{" "}
+                          <code>gpt-image-1-mini</code> (~US$ 0,011/img).
                         </p>
                         <p className="mt-1 text-[10px] font-medium text-amber-700">
                           Nota: os valores em US$ e R$ exibidos abaixo são
@@ -8646,24 +8700,21 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       </div>
                       <button
                         type="button"
+                        disabled={savingInteg}
                         onClick={() => {
                           const defaults = getDefaultAIServicePreferences();
-                          setIntegServicePrefs((prev) => ({
+                          const nextPrefs: Record<AIServiceKey, AIServicePreference> = {
                             ...defaults,
-                            reels_video: prev.reels_video,
-                          }));
-                          setIntegTextAi(
-                            toLegacyTextProvider(defaults.post_copy.provider)
-                          );
-                          setIntegImageAi(
-                            toLegacyImageProvider(
-                              defaults.creative_image.provider
-                            )
+                            reels_video: integServicePrefs.reels_video,
+                          };
+                          void persistAIServicePreferences(
+                            nextPrefs,
+                            "Padrões de IA restaurados e salvos com sucesso!"
                           );
                         }}
-                        className="w-full shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-center text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-slate-100 sm:w-auto"
+                        className="w-full shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-center text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-slate-100 disabled:opacity-50 sm:w-auto"
                       >
-                        Restaurar todos os padrões
+                        {savingInteg ? "Salvando padrões..." : "Restaurar todos os padrões"}
                       </button>
                     </div>
 
@@ -8700,20 +8751,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             const fallback = getServiceDefinition(
                               def.key
                             ).defaultPreference;
-                            setIntegServicePrefs((prev) => ({
-                              ...prev,
+                            const nextPrefs: Record<AIServiceKey, AIServicePreference> = {
+                              ...integServicePrefs,
                               [def.key]: { ...fallback },
-                            }));
-                            if (def.key === "post_copy") {
-                              setIntegTextAi(
-                                toLegacyTextProvider(fallback.provider)
-                              );
-                            }
-                            if (def.key === "creative_image") {
-                              setIntegImageAi(
-                                toLegacyImageProvider(fallback.provider)
-                              );
-                            }
+                            };
+                            void persistAIServicePreferences(
+                              nextPrefs,
+                              `Padrão de "${def.title}" restaurado e salvo com sucesso!`
+                            );
                           }}
                         />
                       ))}

@@ -1243,17 +1243,15 @@ export async function generateFullCreativeWithAI(params: {
           "gemini-nano-banana-2.1",
           "gemini-2.5-flash-image",
         ];
-      // Preserva o padrão aprovado (gemini-3-pro-image única / gemini-3.1-flash-image carrossel);
-      // só antecipa modelo explícito se o cliente tiver escolhido outro modelo Gemini alternativo.
-      const explicitAltGemini =
+      // Respeita exatamente o modelo Gemini selecionado pelo cliente (sem alternar Pro/Flash automaticamente)
+      const explicitGeminiModel =
         params.preferredImageModel &&
-        params.preferredImageModel !== "gemini-3-pro-image" &&
         params.preferredImageModel.startsWith("gemini-")
           ? params.preferredImageModel
           : null;
       const geminiModels = Array.from(
         new Set([
-          ...(explicitAltGemini ? [explicitAltGemini] : []),
+          ...(explicitGeminiModel ? [explicitGeminiModel] : []),
           ...baseGeminiModels,
         ])
       );

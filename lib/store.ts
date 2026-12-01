@@ -198,7 +198,7 @@ function createInitialSeedData(): InMemoryDatabase {
     {
       company_id: "comp-mgd",
       preferred_text_ai: "GEMINI",
-      preferred_image_ai: "GEMINI",
+      preferred_image_ai: "OPENAI_MINI",
       gemini_key_enc: null,
       openai_key_enc: null,
       anthropic_key_enc: null,
@@ -1473,7 +1473,7 @@ export async function getCompanyIntegrations(
   return {
     company_id: companyId,
     preferred_text_ai: "GEMINI",
-    preferred_image_ai: "GEMINI",
+    preferred_image_ai: "OPENAI_MINI",
     gemini_key_enc: null,
     openai_key_enc: null,
     anthropic_key_enc: null,
@@ -3113,7 +3113,7 @@ export async function createOrUpdateCompanyByAdmin(input: {
     });
     await saveCompanyIntegrations(company.id, {
       preferred_text_ai: "GEMINI",
-      preferred_image_ai: "GEMINI",
+      preferred_image_ai: "OPENAI_MINI",
     });
   }
 

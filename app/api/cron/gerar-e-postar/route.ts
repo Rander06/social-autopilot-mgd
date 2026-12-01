@@ -252,23 +252,28 @@ async function runPostPipeline(params: {
     ai_service_preferences: secrets.ai_service_preferences,
   });
 
+  const overrideImageAI =
+    params.preferredImageAI || topic?.preferred_image_ai || null;
+
   const effectivePhotoEnhanceAI =
-    params.preferredImageAI ||
-    topic?.preferred_image_ai ||
-    toLegacyImageProvider(aiPrefs.photo_enhance.provider);
-  const effectivePhotoEnhanceModel =
-    params.preferredImageAI || topic?.preferred_image_ai
-      ? null
-      : aiPrefs.photo_enhance.model;
+    overrideImageAI || toLegacyImageProvider(aiPrefs.photo_enhance.provider);
+  const effectivePhotoEnhanceModel = overrideImageAI
+    ? overrideImageAI === "GEMINI"
+      ? "gemini-3.1-flash-image"
+      : overrideImageAI === "OPENAI_MINI"
+        ? "gpt-image-1-mini"
+        : "chatgpt-image-latest"
+    : aiPrefs.photo_enhance.model;
 
   const effectiveImageAI =
-    params.preferredImageAI ||
-    topic?.preferred_image_ai ||
-    toLegacyImageProvider(aiPrefs.creative_image.provider);
-  const effectiveImageModel =
-    params.preferredImageAI || topic?.preferred_image_ai
-      ? null
-      : aiPrefs.creative_image.model;
+    overrideImageAI || toLegacyImageProvider(aiPrefs.creative_image.provider);
+  const effectiveImageModel = overrideImageAI
+    ? overrideImageAI === "GEMINI"
+      ? "gemini-3-pro-image"
+      : overrideImageAI === "OPENAI_MINI"
+        ? "gpt-image-1-mini"
+        : "chatgpt-image-latest"
+    : aiPrefs.creative_image.model;
   const shouldAllowFallback =
     Boolean(params.allowImageFallback) ||
     (!params.forcePublish && Boolean(secrets.allow_image_ai_fallback));

@@ -71,7 +71,7 @@ MAPA OFICIAL DO SISTEMA SOCIAL PILOTFLOW SAAS (USE APENAS ESTES NOMES E TELAS RE
    - Onde o cliente cadastra Logo Oficial (upload PNG/JPG), Nome de Rodapé, Subtítulo Padrão, CTA Padrão (ex.: "Chame no WhatsApp") e paleta de cores (Primária, Secundária, Destaque) usadas nas artes.
 
 3. CONFIGURAÇÕES -> INTEGRAÇÕES:
-   - Motores e Modelos de IA por Serviço (1 a 7): permite escolher modelo/provedor por tarefa; o padrão recomendado econômico para texto é Google Gemini (gemini-3.5-flash), enquanto artes 100% IA usam o padrão Gemini Image aprovado.
+   - Motores e Modelos de IA por Serviço (1 a 7): permite escolher modelo/provedor por tarefa; o padrão recomendado econômico para texto é Google Gemini (gemini-3.5-flash), enquanto artes 100% IA e ambientação de fotos usam OpenAI Econômica (gpt-image-1-mini) como padrão, podendo alternar individualmente para chatgpt-image-latest ou modelos Google Gemini Image.
    - Passo a passo Vídeo & Reels para o cliente:
      1) Ter suas integrações Meta (Instagram e/ou Facebook) e Cloudflare R2 conectadas;
      2) No Estúdio Manual ou Assuntos & Agenda, marcar "Reel (Vídeo) (MP4 9:16)" no Instagram e/ou Facebook e escolher a Trilha Sonora Automática (Energético, Corporativo, Calmo ou Sem áudio);
