@@ -15,6 +15,8 @@ import {
   buildCampaignAdSetGroups,
   buildDateRangeList,
   extractRangeMetrics,
+  getEntityCardSurfaceClass,
+  getEntityStatusBadgeClass,
   getLocalIsoDate,
   resolveDateRangeMeta,
   verdictBadgeClass,
@@ -62,6 +64,8 @@ interface HierarchyReportRow {
   campaignId: string;
   campaignName: string;
   adsetName: string | null;
+  adsetRowKey?: string | null;
+  adsetCount?: number;
   metaAdsetId?: string | null;
   adId?: string | null;
   provider?: string;
@@ -151,6 +155,15 @@ export function CampaignsReportCharts({
   const [hoveredDayIndex, setHoveredDayIndex] = useState<number | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [expandedReportCampaignIds, setExpandedReportCampaignIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedReportAdSetKeys, setExpandedReportAdSetKeys] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedReportAdKeys, setExpandedReportAdKeys] = useState<
+    Record<string, boolean>
+  >({});
 
   const {
     effectiveStartDate,
@@ -423,12 +436,23 @@ export function CampaignsReportCharts({
     for (const r of rows) {
       const cmp = r.campaign;
       const cmpCurrency = cmp.currency || effectiveCurrency;
+      const groups = buildCampaignAdSetGroups({
+        campaign: cmp,
+        campaignMetrics: r,
+        startIso: effectiveStartDate,
+        endIso: effectiveEndDate,
+        matchedPreset: matchedPresetWindow,
+        nearestWindow,
+        cpaMaximo: effectiveCpaMaximo,
+      });
+
       hierarchyRows.push({
         key: `cmp-${cmp.id}`,
         level: "CAMPAIGN",
         campaignId: cmp.id,
         campaignName: cmp.name,
         adsetName: null,
+        adsetCount: groups.length,
         metaAdsetId: cmp.meta_adset_id || null,
         provider: cmp.provider,
         name: cmp.name,
@@ -452,28 +476,20 @@ export function CampaignsReportCharts({
         verdictReason: cmp.last_verdict_reason || null,
       });
 
-      const groups = buildCampaignAdSetGroups({
-        campaign: cmp,
-        campaignMetrics: r,
-        startIso: effectiveStartDate,
-        endIso: effectiveEndDate,
-        matchedPreset: matchedPresetWindow,
-        nearestWindow,
-        cpaMaximo: effectiveCpaMaximo,
-      });
-
       for (const grp of groups) {
         adsetVerdictCounts.total += 1;
         if (grp.verdict === "ESCALAR") adsetVerdictCounts.escalar += 1;
         else if (grp.verdict === "MANTER") adsetVerdictCounts.manter += 1;
         else if (grp.verdict === "PAUSAR") adsetVerdictCounts.pausar += 1;
 
+        const adsetRowKey = `adset-${cmp.id}-${grp.id}`;
         hierarchyRows.push({
-          key: `adset-${cmp.id}-${grp.id}`,
+          key: adsetRowKey,
           level: "ADSET",
           campaignId: cmp.id,
           campaignName: cmp.name,
           adsetName: grp.name,
+          adsetRowKey,
           metaAdsetId:
             grp.id && grp.id !== "__default__"
               ? grp.id
@@ -509,6 +525,7 @@ export function CampaignsReportCharts({
             campaignId: cmp.id,
             campaignName: cmp.name,
             adsetName: grp.name,
+            adsetRowKey,
             metaAdsetId:
               item.ad.meta_adset_id ||
               (grp.id && grp.id !== "__default__" ? grp.id : cmp.meta_adset_id || null),
@@ -567,6 +584,68 @@ export function CampaignsReportCharts({
     effectiveCurrency,
     effectiveCpaMaximo,
   ]);
+
+  const visibleHierarchyRows = useMemo(
+    () =>
+      report.hierarchyRows.filter((h) => {
+        if (h.level === "CAMPAIGN") return true;
+        if (!expandedReportCampaignIds[h.campaignId]) return false;
+        if (h.level === "ADSET") return true;
+        return Boolean(h.adsetRowKey && expandedReportAdSetKeys[h.adsetRowKey]);
+      }),
+    [report.hierarchyRows, expandedReportCampaignIds, expandedReportAdSetKeys]
+  );
+
+  function isHierarchyRowExpanded(h: HierarchyReportRow): boolean {
+    if (h.level === "CAMPAIGN") {
+      return Boolean(expandedReportCampaignIds[h.campaignId]);
+    }
+    if (h.level === "ADSET") {
+      return Boolean(h.adsetRowKey && expandedReportAdSetKeys[h.adsetRowKey]);
+    }
+    return Boolean(expandedReportAdKeys[h.key]);
+  }
+
+  function toggleHierarchyRow(h: HierarchyReportRow) {
+    if (h.level === "CAMPAIGN") {
+      setExpandedReportCampaignIds((prev) => ({
+        ...prev,
+        [h.campaignId]: !prev[h.campaignId],
+      }));
+      return;
+    }
+    if (h.level === "ADSET" && h.adsetRowKey) {
+      const k = h.adsetRowKey;
+      setExpandedReportAdSetKeys((prev) => ({
+        ...prev,
+        [k]: !prev[k],
+      }));
+      return;
+    }
+    if (h.level === "AD") {
+      setExpandedReportAdKeys((prev) => ({
+        ...prev,
+        [h.key]: !prev[h.key],
+      }));
+    }
+  }
+
+  function getHierarchyToggleLabel(
+    h: HierarchyReportRow,
+    expanded: boolean
+  ): string {
+    if (h.level === "CAMPAIGN") {
+      return expanded
+        ? "Encolher ▲"
+        : `Estender conjuntos (${h.adsetCount ?? 0}) ▼`;
+    }
+    if (h.level === "ADSET") {
+      return expanded
+        ? "Encolher anúncios ▲"
+        : `Estender anúncios (${h.adCount ?? 0}) ▼`;
+    }
+    return expanded ? "Encolher ▲" : "Detalhes ▼";
+  }
 
   function buildExportFilename(ext: "csv" | "pdf"): string {
     const slug = companyName
@@ -1584,7 +1663,9 @@ export function CampaignsReportCharts({
                 return (
                   <div
                     key={row.campaign.id}
-                    className="rounded-xl border border-slate-200/80 bg-white p-2.5 text-xs"
+                    className={`rounded-xl border border-slate-200/80 p-2.5 text-xs ${getEntityCardSurfaceClass(
+                      row.campaign.status
+                    )}`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
@@ -1690,13 +1771,32 @@ export function CampaignsReportCharts({
                   </tr>
                 </thead>
                 <tbody>
-                  {report.hierarchyRows.map((h) => {
-                    const rowBg =
+                  {visibleHierarchyRows.map((h) => {
+                    const rowExpanded = isHierarchyRowExpanded(h);
+                    const defaultRowBg =
                       h.level === "CAMPAIGN"
                         ? "bg-slate-50/95 font-semibold"
                         : h.level === "ADSET"
                           ? "bg-indigo-50/35"
                           : "bg-white";
+                    const rowSurface =
+                      h.status === "PAUSED"
+                        ? "bg-yellow-100/70"
+                        : h.status === "ERROR"
+                          ? "bg-rose-50/40"
+                          : h.status === "ARCHIVED"
+                            ? "bg-slate-50"
+                            : defaultRowBg;
+                    const rowAccent =
+                      h.status === "ACTIVE"
+                        ? "border-l-4 border-l-emerald-500"
+                        : h.status === "PAUSED"
+                          ? "border-l-4 border-l-yellow-400"
+                          : h.status === "ERROR"
+                            ? "border-l-4 border-l-rose-500"
+                            : h.status === "ARCHIVED"
+                              ? "border-l-4 border-l-slate-300"
+                              : "";
                     const indentClass =
                       h.level === "CAMPAIGN"
                         ? "pl-3"
@@ -1706,10 +1806,27 @@ export function CampaignsReportCharts({
                     return (
                       <tr
                         key={h.key}
-                        className={`border-b border-slate-100 last:border-b-0 ${rowBg}`}
+                        className={`border-b border-slate-100 last:border-b-0 ${rowSurface}`}
                       >
-                        <td className={`py-2.5 pr-3 ${indentClass}`}>
-                          <div className="flex items-start gap-2">
+                        <td className={`py-2.5 pr-3 ${rowAccent} ${indentClass}`}>
+                          <button
+                            type="button"
+                            onClick={() => toggleHierarchyRow(h)}
+                            aria-expanded={rowExpanded}
+                            className="flex w-full min-w-0 items-start gap-2 text-left"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`mt-0.5 inline-flex shrink-0 items-center justify-center rounded border bg-white font-black ${
+                                h.level === "CAMPAIGN"
+                                  ? "h-5 w-5 border-slate-200 text-[10px] text-slate-600"
+                                  : h.level === "ADSET"
+                                    ? "h-4 w-4 border-violet-200 text-[9px] text-violet-700"
+                                    : "h-4 w-4 border-slate-200 text-[8px] text-slate-600"
+                              }`}
+                            >
+                              {rowExpanded ? "▼" : "▶"}
+                            </span>
                             {h.level === "AD" && h.imageUrl && (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
@@ -1718,7 +1835,7 @@ export function CampaignsReportCharts({
                                 className="mt-0.5 h-7 w-7 shrink-0 rounded object-cover ring-1 ring-slate-200"
                               />
                             )}
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span
                                   className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
@@ -1735,17 +1852,33 @@ export function CampaignsReportCharts({
                                       ? "↳ Conjunto"
                                       : "• Anúncio"}
                                 </span>
-                                <span className="font-bold text-slate-900">
+                                <span
+                                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${getEntityStatusBadgeClass(
+                                    h.status
+                                  )}`}
+                                >
+                                  {h.status}
+                                </span>
+                                <span className="break-words font-bold text-slate-900">
                                   {h.name}
                                 </span>
                               </div>
                               <p className="mt-0.5 text-[10px] text-slate-500">
                                 {h.level === "ADSET"
-                                  ? `${h.status} • ${h.adCount ?? 0} anúncio(s)`
-                                  : `${h.channel} • ${h.status}`}
+                                  ? `${h.adCount ?? 0} anúncio(s)`
+                                  : h.channel}{" "}
+                                •{" "}
+                                <span className="font-bold text-indigo-600">
+                                  {getHierarchyToggleLabel(h, rowExpanded)}
+                                </span>
                               </p>
+                              {h.level === "AD" && rowExpanded && h.verdictReason && (
+                                <p className="mt-1 rounded bg-white/80 px-2 py-1 text-[10px] leading-snug text-slate-600">
+                                  <strong>Análise:</strong> {h.verdictReason}
+                                </p>
+                              )}
                             </div>
-                          </div>
+                          </button>
                         </td>
                         <td className="whitespace-nowrap px-2.5 py-2.5 font-bold text-slate-900">
                           {formatMoney(h.spend, h.currency || effectiveCurrency)}
@@ -1824,19 +1957,45 @@ export function CampaignsReportCharts({
 
             {/* Visão Mobile: Cartões Hierárquicos Empilhados (sem scroll horizontal) */}
             <div className="space-y-2 sm:hidden">
-              {report.hierarchyRows.map((h) => (
+              {visibleHierarchyRows.map((h) => {
+                const rowExpanded = isHierarchyRowExpanded(h);
+                return (
                 <div
                   key={h.key}
-                  className={`rounded-xl border p-3 text-xs ${
+                  className={`min-w-0 max-w-full overflow-hidden rounded-xl border p-3 text-xs ${
                     h.level === "CAMPAIGN"
-                      ? "border-indigo-200 bg-white shadow-xs"
+                      ? `border-indigo-200 shadow-xs ${getEntityCardSurfaceClass(
+                          h.status
+                        )}`
                       : h.level === "ADSET"
-                        ? "ml-2.5 border-violet-200 bg-indigo-50/40"
-                        : "ml-5 border-slate-200 bg-white"
+                        ? `ml-2 border-violet-200 ${getEntityCardSurfaceClass(
+                            h.status,
+                            "bg-indigo-50/40"
+                          )}`
+                        : `ml-4 border-slate-200 ${getEntityCardSurfaceClass(
+                            h.status
+                          )}`
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-start gap-2">
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleHierarchyRow(h)}
+                      aria-expanded={rowExpanded}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`mt-0.5 inline-flex shrink-0 items-center justify-center rounded border bg-white font-black ${
+                          h.level === "CAMPAIGN"
+                            ? "h-5 w-5 border-slate-200 text-[10px] text-slate-600"
+                            : h.level === "ADSET"
+                              ? "h-4 w-4 border-violet-200 text-[9px] text-violet-700"
+                              : "h-4 w-4 border-slate-200 text-[8px] text-slate-600"
+                        }`}
+                      >
+                        {rowExpanded ? "▼" : "▶"}
+                      </span>
                       {h.level === "AD" && h.imageUrl && (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
@@ -1845,32 +2004,45 @@ export function CampaignsReportCharts({
                           className="mt-0.5 h-8 w-8 shrink-0 rounded object-cover ring-1 ring-slate-200"
                         />
                       )}
-                      <div className="min-w-0">
-                        <span
-                          className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
-                            h.level === "CAMPAIGN"
-                              ? "bg-indigo-600 text-white"
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
+                              h.level === "CAMPAIGN"
+                                ? "bg-indigo-600 text-white"
+                                : h.level === "ADSET"
+                                  ? "bg-violet-600 text-white"
+                                  : "bg-slate-200 text-slate-700"
+                            }`}
+                          >
+                            {h.level === "CAMPAIGN"
+                              ? "Campanha"
                               : h.level === "ADSET"
-                                ? "bg-violet-600 text-white"
-                                : "bg-slate-200 text-slate-700"
-                          }`}
-                        >
-                          {h.level === "CAMPAIGN"
-                            ? "Campanha"
-                            : h.level === "ADSET"
-                              ? "↳ Conjunto"
-                              : "• Anúncio"}
-                        </span>
+                                ? "↳ Conjunto"
+                                : "• Anúncio"}
+                          </span>
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${getEntityStatusBadgeClass(
+                              h.status
+                            )}`}
+                          >
+                            {h.status}
+                          </span>
+                        </div>
                         <p className="mt-1 break-words font-bold text-slate-900">
                           {h.name}
                         </p>
                         <p className="text-[10px] text-slate-500">
                           {h.level === "ADSET"
-                            ? `${h.status} • ${h.adCount ?? 0} anúncio(s)`
-                            : `${h.channel} • ${h.status}`}
+                            ? `${h.adCount ?? 0} anúncio(s)`
+                            : h.channel}{" "}
+                          •{" "}
+                          <span className="font-bold text-indigo-600">
+                            {getHierarchyToggleLabel(h, rowExpanded)}
+                          </span>
                         </p>
                       </div>
-                    </div>
+                    </button>
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       <span
                         className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(h.verdict)}`}
@@ -1943,16 +2115,57 @@ export function CampaignsReportCharts({
                     </div>
                   </div>
 
-                  {h.verdictReason && (
+                  {h.level === "AD" && rowExpanded && (
+                    <div className="mt-2 space-y-1 rounded-lg bg-slate-50/90 p-2 text-[10px] text-slate-600">
+                      <div className="flex flex-wrap gap-x-3 gap-y-1">
+                        <span>
+                          CPC:{" "}
+                          <strong className="text-slate-900">
+                            {formatMoney(h.cpc, h.currency || effectiveCurrency)}
+                          </strong>
+                        </span>
+                        <span>
+                          CPM:{" "}
+                          <strong className="text-slate-900">
+                            {formatMoney(h.cpm, h.currency || effectiveCurrency)}
+                          </strong>
+                        </span>
+                        <span>
+                          Frequência:{" "}
+                          <strong className="text-slate-900">
+                            {Number(h.frequency || 0).toFixed(2)}
+                          </strong>
+                        </span>
+                        <span>
+                          ROAS:{" "}
+                          <strong className="text-slate-900">
+                            {h.roas !== null && h.roas !== undefined
+                              ? `${Number(h.roas).toFixed(2)}x`
+                              : "—"}
+                          </strong>
+                        </span>
+                      </div>
+                      {h.verdictReason && (
+                        <p className="break-words leading-snug">
+                          <strong>Análise:</strong> {h.verdictReason}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {h.verdictReason && !(h.level === "AD" && rowExpanded) && (
                     <details className="mt-1.5 text-[10px] text-slate-600">
                       <summary className="cursor-pointer font-semibold text-indigo-700">
                         Ver motivo do veredito
                       </summary>
-                      <p className="mt-0.5 leading-snug">{h.verdictReason}</p>
+                      <p className="mt-0.5 break-words leading-snug">
+                        {h.verdictReason}
+                      </p>
                     </details>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </>
         )}

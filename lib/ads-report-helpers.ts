@@ -823,3 +823,29 @@ export function buildCampaignAdSetGroups(params: {
     };
   });
 }
+
+export function getEntityStatusBadgeClass(status?: string | null): string {
+  if (status === "ACTIVE") return "bg-emerald-100 text-emerald-800";
+  if (status === "ERROR") return "bg-rose-100 text-rose-800";
+  if (status === "ARCHIVED") return "bg-slate-200 text-slate-600";
+  return "bg-amber-100 text-amber-800";
+}
+
+export function getEntityCardSurfaceClass(
+  status?: string | null,
+  defaultSurfaceClass = "bg-white"
+): string {
+  if (status === "ACTIVE") {
+    return `${defaultSurfaceClass} border-l-4 border-l-emerald-500`;
+  }
+  if (status === "PAUSED") {
+    return "bg-yellow-100/70 border-l-4 border-l-yellow-400";
+  }
+  if (status === "ERROR") {
+    return "bg-rose-50/40 border-l-4 border-l-rose-500";
+  }
+  if (status === "ARCHIVED") {
+    return "bg-slate-50 border-l-4 border-l-slate-300";
+  }
+  return defaultSurfaceClass;
+}

@@ -35,6 +35,8 @@ import {
   buildTopicMetaMap,
   CampaignAdSetGroup,
   extractRangeMetrics,
+  getEntityCardSurfaceClass,
+  getEntityStatusBadgeClass,
   getLocalIsoDate,
   getPostCategoryKey,
   getPostSpecificTopicKey,
@@ -63,32 +65,6 @@ function TrashIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
       <path d="M14 11v6" />
     </svg>
   );
-}
-
-function getEntityStatusBadgeClass(status?: string | null): string {
-  if (status === "ACTIVE") return "bg-emerald-100 text-emerald-800";
-  if (status === "ERROR") return "bg-rose-100 text-rose-800";
-  if (status === "ARCHIVED") return "bg-slate-200 text-slate-600";
-  return "bg-amber-100 text-amber-800";
-}
-
-function getEntityCardSurfaceClass(
-  status?: string | null,
-  defaultSurfaceClass = "bg-white"
-): string {
-  if (status === "ACTIVE") {
-    return `${defaultSurfaceClass} border-l-4 border-l-emerald-500`;
-  }
-  if (status === "PAUSED") {
-    return "bg-yellow-100/70 border-l-4 border-l-yellow-400";
-  }
-  if (status === "ERROR") {
-    return "bg-rose-50/40 border-l-4 border-l-rose-500";
-  }
-  if (status === "ARCHIVED") {
-    return "bg-slate-50 border-l-4 border-l-slate-300";
-  }
-  return defaultSurfaceClass;
 }
 
 export function PostOrganicMetricsBar({
@@ -3299,6 +3275,7 @@ export function CampaignsPanel({
   const [expandedAdIds, setExpandedAdIds] = useState<Record<string, boolean>>(
     {}
   );
+  const [readyPostsExpanded, setReadyPostsExpanded] = useState(false);
   type NoticeItem = {
     type: "success" | "warning" | "error";
     text: string;
@@ -5241,18 +5218,39 @@ export function CampaignsPanel({
       </form>
 
       {/* Posts Publicados Prontos para Impulsionar */}
-      <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900">
-              Posts Publicados Prontos para Impulsionar ({readyPosts.length})
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Compare curtidas, comentários e visualizações orgânicas para
-              impulsionar o post que mais chamou atenção.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+      <div className="min-w-0 max-w-full space-y-3 overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-sm sm:p-6">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <button
+            type="button"
+            onClick={() => setReadyPostsExpanded((prev) => !prev)}
+            aria-expanded={readyPostsExpanded}
+            className="flex w-full min-w-0 max-w-full items-start gap-2.5 text-left sm:flex-1 sm:items-center"
+          >
+            <span
+              aria-hidden="true"
+              className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-[10px] font-black text-slate-600 sm:mt-0"
+            >
+              {readyPostsExpanded ? "▼" : "▶"}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="break-words text-sm font-extrabold text-slate-900">
+                  Posts Publicados Prontos para Impulsionar ({readyPosts.length})
+                </h3>
+                <span className="text-[11px] font-bold text-indigo-600">
+                  {readyPostsExpanded
+                    ? "Encolher ▲"
+                    : `Estender (${readyPosts.length}) ▼`}
+                </span>
+              </div>
+              <p className="break-words text-[11px] text-slate-500">
+                Compare curtidas, comentários e visualizações orgânicas para
+                impulsionar o post que mais chamou atenção.
+              </p>
+            </div>
+          </button>
+          {readyPostsExpanded && (
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <SearchableSelect
               value={effectiveReadyCategoryFilter}
               onChange={(val) => {
@@ -5325,100 +5323,106 @@ export function CampaignsPanel({
               onClick={handleSyncPostEngagement}
               className="rounded-xl border border-cyan-200 bg-cyan-50 px-3 py-1.5 text-[11px] font-extrabold text-cyan-800 hover:bg-cyan-100 disabled:opacity-60"
             >
-              {busyAction === "sync_engagement"
-                ? "Buscando na Meta..."
-                : "Atualizar Engajamento"}
-            </button>
-          </div>
-        </div>
-
-        {engagementPermInfo &&
-          engagementPermInfo.missing_insights_scopes.length > 0 && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-900">
-              <strong>Visualizações/Alcance parciais:</strong> seu token já traz
-              curtidas e comentários, mas faltam os escopos{" "}
-              <code>
-                {engagementPermInfo.missing_insights_scopes.join(", ")}
-              </code>{" "}
-              para liberar visualizações e alcance detalhados.
+                {busyAction === "sync_engagement"
+                  ? "Buscando na Meta..."
+                  : "Atualizar Engajamento"}
+              </button>
             </div>
           )}
+        </div>
 
-        {readyPosts.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            Publique um post no Instagram ou Facebook para que ele apareça aqui
-            com o botão de Criar Campanha.
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {readyPosts.map((p) => {
-              const score = p.organic_metrics?.engagement_score || 0;
-              const isTop = topEngagementScore > 0 && score === topEngagementScore;
-              return (
-                <div
-                  key={p.id}
-                  className={`flex items-start gap-3 rounded-xl border p-3 ${
-                    isTop
-                      ? "border-amber-300 bg-amber-50/40"
-                      : "border-slate-200 bg-slate-50/70"
-                  }`}
-                >
-                  {p.image_urls_json[0] && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLightboxState({
-                          images: p.image_urls_json,
-                          title: p.headline,
-                        })
-                      }
-                      title="Clique para ampliar a imagem"
-                      className="relative h-14 w-14 shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-slate-200"
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={p.image_urls_json[0]}
-                        alt={p.headline}
-                        className="h-full w-full object-cover transition hover:scale-105"
-                      />
-                    </button>
-                  )}
-                  <div className="min-w-0 flex-1 space-y-1.5 text-xs">
-                    <p className="truncate font-extrabold text-slate-900">
-                      {p.headline}
-                    </p>
-                    <p className="text-[10px] text-slate-500">
-                      {p.ig_post_id ? "IG OK" : "Sem IG"} •{" "}
-                      {p.fb_post_id ? "FB OK" : "Sem FB"} •{" "}
-                      {getPostTopicDisplay(p, topicMetaMap)}
-                    </p>
-                    <PostOrganicMetricsBar
-                      metrics={p.organic_metrics}
-                      isTopPerformer={isTop}
-                    />
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => onOpenBoostModal(p)}
-                        className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700"
-                      >
-                        Criar Campanha
-                      </button>
-                      <PostExternalLinks
-                        companyId={companyId}
-                        post={p}
-                        onPermalinkResolved={(postId, metrics) => {
-                          if (metrics) {
-                            onPostsEngagementSynced?.({ [postId]: metrics });
-                          }
-                        }}
-                      />
-                    </div>
-                  </div>
+        {readyPostsExpanded && (
+          <>
+            {engagementPermInfo &&
+              engagementPermInfo.missing_insights_scopes.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-900">
+                  <strong>Visualizações/Alcance parciais:</strong> seu token já
+                  traz curtidas e comentários, mas faltam os escopos{" "}
+                  <code>
+                    {engagementPermInfo.missing_insights_scopes.join(", ")}
+                  </code>{" "}
+                  para liberar visualizações e alcance detalhados.
                 </div>
-              );
-            })}
-          </div>
+              )}
+
+            {readyPosts.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Publique um post no Instagram ou Facebook para que ele apareça aqui
+                com o botão de Criar Campanha.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {readyPosts.map((p) => {
+                  const score = p.organic_metrics?.engagement_score || 0;
+                  const isTop =
+                    topEngagementScore > 0 && score === topEngagementScore;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`flex min-w-0 max-w-full items-start gap-3 overflow-hidden rounded-xl border p-3 ${
+                        isTop
+                          ? "border-amber-300 bg-amber-50/40"
+                          : "border-slate-200 bg-slate-50/70"
+                      }`}
+                    >
+                      {p.image_urls_json[0] && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxState({
+                              images: p.image_urls_json,
+                              title: p.headline,
+                            })
+                          }
+                          title="Clique para ampliar a imagem"
+                          className="relative h-14 w-14 shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-slate-200"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={p.image_urls_json[0]}
+                            alt={p.headline}
+                            className="h-full w-full object-cover transition hover:scale-105"
+                          />
+                        </button>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+                        <p className="min-w-0 max-w-full break-words font-extrabold text-slate-900">
+                          {p.headline}
+                        </p>
+                        <p className="break-words text-[10px] text-slate-500">
+                          {p.ig_post_id ? "IG OK" : "Sem IG"} •{" "}
+                          {p.fb_post_id ? "FB OK" : "Sem FB"} •{" "}
+                          {getPostTopicDisplay(p, topicMetaMap)}
+                        </p>
+                        <PostOrganicMetricsBar
+                          metrics={p.organic_metrics}
+                          isTopPerformer={isTop}
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onOpenBoostModal(p)}
+                            className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700"
+                          >
+                            Criar Campanha
+                          </button>
+                          <PostExternalLinks
+                            companyId={companyId}
+                            post={p}
+                            onPermalinkResolved={(postId, metrics) => {
+                              if (metrics) {
+                                onPostsEngagementSynced?.({ [postId]: metrics });
+                              }
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -5450,7 +5454,7 @@ export function CampaignsPanel({
         });
 
         return (
-      <div className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6">
+      <div className="min-w-0 max-w-full space-y-4 overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-extrabold text-slate-900">
@@ -5587,7 +5591,7 @@ export function CampaignsPanel({
               : "Nenhuma campanha encontrada para os filtros selecionados."}
           </div>
         ) : (
-          <div className="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="w-full min-w-0 max-w-full divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white">
             {filteredCampaigns.map((cmp) => {
               const winMetrics = extractRangeMetrics(
                 cmp.last_insights_json,
@@ -5630,11 +5634,11 @@ export function CampaignsPanel({
               return (
                 <div
                   key={cmp.id}
-                  className={`text-xs transition-colors ${getEntityCardSurfaceClass(
+                  className={`min-w-0 max-w-full overflow-hidden text-xs transition-colors ${getEntityCardSurfaceClass(
                     cmp.status
                   )}`}
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2.5 p-3.5 sm:p-4">
+                  <div className="flex min-w-0 max-w-full flex-col gap-2.5 p-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:p-4">
                     <button
                       type="button"
                       onClick={() =>
@@ -5644,7 +5648,7 @@ export function CampaignsPanel({
                         }))
                       }
                       aria-expanded={isCampaignExpanded}
-                      className="min-w-0 flex-1 text-left"
+                      className="w-full min-w-0 max-w-full break-words text-left sm:flex-1"
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
@@ -5868,7 +5872,7 @@ export function CampaignsPanel({
                   )}
 
                   {isCampaignExpanded && (
-                    <div className="space-y-3 border-t border-slate-200/80 bg-slate-50/50 p-3.5 sm:p-4">
+                    <div className="min-w-0 max-w-full space-y-3 overflow-hidden border-t border-slate-200/80 bg-slate-50/50 p-2.5 sm:p-4">
                       {/* Métricas da janela */}
                       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
                         <div className="rounded-lg border border-slate-200/70 bg-white p-2">
@@ -5950,11 +5954,11 @@ export function CampaignsPanel({
                       )}
 
                       {adSetGroups.length > 0 && (
-                        <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                        <div className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3">
                           <p className="text-[11px] font-extrabold text-slate-700">
                             Conjuntos ({adSetGroups.length}) &amp; Anúncios ({activeAdsCount})
                           </p>
-                          <div className="divide-y divide-violet-200/70 overflow-hidden rounded-xl border border-violet-200/80 bg-white">
+                          <div className="min-w-0 max-w-full divide-y divide-violet-200/70 overflow-hidden rounded-xl border border-violet-200/80 bg-white">
                             {adSetGroups.map((grp) => {
                               const adsetKey = `${cmp.id}::${grp.id}`;
                               const isAdSetExpanded = Boolean(
@@ -5964,13 +5968,13 @@ export function CampaignsPanel({
                               return (
                                 <div
                                   key={grp.id}
-                                  className={`transition-colors ${getEntityCardSurfaceClass(
+                                  className={`min-w-0 max-w-full overflow-hidden transition-colors ${getEntityCardSurfaceClass(
                                     grp.status,
                                     "bg-indigo-50/20"
                                   )}`}
                                 >
                                   {/* Nível 2: Conjunto de Anúncios */}
-                                  <div className="flex flex-wrap items-start justify-between gap-2 p-2.5 sm:p-3">
+                                  <div className="flex min-w-0 max-w-full flex-col gap-2 p-2.5 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:p-3">
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -5980,7 +5984,7 @@ export function CampaignsPanel({
                                         }))
                                       }
                                       aria-expanded={isAdSetExpanded}
-                                      className="min-w-0 flex-1 text-left"
+                                      className="w-full min-w-0 max-w-full break-words text-left sm:flex-1"
                                     >
                                       <div className="flex flex-wrap items-center gap-1.5">
                                         <span
@@ -6102,9 +6106,9 @@ export function CampaignsPanel({
 
                                   {/* Nível 3: Anúncios do Conjunto (só expande ao clicar no Conjunto) */}
                                   {isAdSetExpanded && (
-                                    <div className="space-y-2 border-t border-violet-200/60 bg-white/80 p-2.5 pl-4 sm:pl-6">
+                                    <div className="min-w-0 max-w-full space-y-2 overflow-hidden border-t border-violet-200/60 bg-white/80 p-2 sm:p-2.5 sm:pl-5">
                                       {grp.verdictReason && (
-                                        <p className="rounded-md bg-slate-50 px-2.5 py-1.5 text-[10px] leading-snug text-slate-600">
+                                        <p className="break-words rounded-md bg-slate-50 px-2.5 py-1.5 text-[10px] leading-snug text-slate-600">
                                           <strong>Análise do conjunto:</strong>{" "}
                                           {grp.verdictReason}
                                         </p>
@@ -6116,7 +6120,7 @@ export function CampaignsPanel({
                                           conjunto.
                                         </p>
                                       ) : (
-                                        <div className="divide-y divide-slate-200/80 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                                        <div className="min-w-0 max-w-full divide-y divide-slate-200/80 overflow-hidden rounded-lg border border-slate-200 bg-white">
                                           {grp.ads.map(
                                             ({
                                               ad,
@@ -6141,12 +6145,12 @@ export function CampaignsPanel({
                                               return (
                                                 <div
                                                   key={ad.id}
-                                                  className={`text-[11px] transition-colors ${getEntityCardSurfaceClass(
+                                                  className={`min-w-0 max-w-full overflow-hidden text-[11px] transition-colors ${getEntityCardSurfaceClass(
                                                     ad.status
                                                   )}`}
                                                 >
-                                                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2">
-                                                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                                                  <div className="flex min-w-0 max-w-full flex-col gap-2 px-2.5 py-2 sm:flex-row sm:items-center sm:justify-between">
+                                                    <div className="flex w-full min-w-0 max-w-full items-start gap-2 sm:flex-1 sm:items-center">
                                                       {ad.image_url && (
                                                         <button
                                                           type="button"
@@ -6188,9 +6192,9 @@ export function CampaignsPanel({
                                                         aria-expanded={
                                                           isAdExpanded
                                                         }
-                                                        className="min-w-0 flex-1 text-left"
+                                                        className="min-w-0 max-w-full flex-1 break-words text-left"
                                                       >
-                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                                           <span
                                                             aria-hidden="true"
                                                             className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-50 text-[8px] font-black text-slate-600"
@@ -6209,7 +6213,7 @@ export function CampaignsPanel({
                                                           >
                                                             {ad.status}
                                                           </span>
-                                                          <span className="truncate font-bold text-slate-900">
+                                                          <span className="min-w-0 max-w-full break-words font-bold text-slate-900">
                                                             {ad.headline ||
                                                               ad.ad_name}
                                                           </span>
@@ -6378,7 +6382,7 @@ export function CampaignsPanel({
                                                   </div>
 
                                                   {isAdExpanded && (
-                                                    <div className="space-y-1.5 border-t border-slate-100 bg-slate-50/80 px-3 py-2 text-[10px] text-slate-600">
+                                                    <div className="min-w-0 max-w-full space-y-1.5 break-words border-t border-slate-100 bg-slate-50/80 px-2.5 py-2 text-[10px] text-slate-600 sm:px-3">
                                                       <div className="flex flex-wrap gap-x-3 gap-y-1">
                                                         <span>
                                                           Impressões:{" "}
