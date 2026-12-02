@@ -5182,9 +5182,13 @@ export function CampaignsPanel({
                   fadiga criativa.
                 </li>
                 <li>
-                  <strong>PAUSAR:</strong> se gastar ≥ 2× o CPA Máximo com zero
-                  conversões ou se o CPA passar de 1,5× o limite após a amostra
-                  mínima.
+                  <strong>PAUSAR (em cascata Anúncio → Conjunto → Campanha):</strong>{" "}
+                  pausa apenas os <strong>anúncios ruins</strong> (≥ 2× CPA Máximo
+                  com zero conversões, ≥ 3× CPA Máximo com CPA &gt; 1,5× limite,
+                  ou CPA &gt; 1,5× após amostra mínima — sem ROAS positivo). Um{" "}
+                  <strong>Conjunto</strong> só pausa se todos os anúncios ativos
+                  dele caírem; uma <strong>Campanha</strong> só pausa se todos
+                  os conjuntos ativos dela caírem.
                 </li>
               </ul>
             </details>
@@ -5205,8 +5209,9 @@ export function CampaignsPanel({
                     checked={autoPause}
                     onChange={(e) => setAutoPause(e.target.checked)}
                   />
-                  Piloto Automático: pausar automaticamente campanhas com gasto
-                  ≥ 2× CPA máximo e zero conversões (após 48h)
+                  Piloto Automático (Bottom-Up): pausar automaticamente Anúncios
+                  ruins, depois Conjuntos sem anúncios ativos e Campanhas sem
+                  conjuntos ativos (após 48h)
                 </label>
               </div>
               <div className="flex flex-wrap items-center gap-2">

@@ -1251,6 +1251,9 @@ export class PerformanceAnalyzerService {
       };
     }
 
+    const hasGoodCpa = cpa !== null && cpa <= cpaMax;
+    const hasGoodRoas = roas !== null && roas >= roasMin;
+
     if (spend >= cpaMax * 2 && conversions === 0) {
       return {
         verdict: "PAUSAR",
@@ -1263,7 +1266,31 @@ export class PerformanceAnalyzerService {
       };
     }
 
-    if (clicks >= minClicks && cpa !== null && cpa > cpaMax * 1.5) {
+    if (
+      spend >= cpaMax * 3 &&
+      cpa !== null &&
+      cpa > cpaMax * 1.5 &&
+      !hasGoodRoas
+    ) {
+      return {
+        verdict: "PAUSAR",
+        reason: `Gasto acumulado (${spend.toFixed(
+          2
+        )}) atingiu ≥ 3× o CPA máximo (${cpaMax.toFixed(
+          2
+        )}) com CPA atual (${cpa.toFixed(
+          2
+        )}) acima de 1,5× o teto definido (${(cpaMax * 1.5).toFixed(2)}).`,
+        creativeFatigue,
+      };
+    }
+
+    if (
+      clicks >= minClicks &&
+      cpa !== null &&
+      cpa > cpaMax * 1.5 &&
+      !hasGoodRoas
+    ) {
       return {
         verdict: "PAUSAR",
         reason: `Após ${clicks} cliques, o CPA atual (${cpa.toFixed(
@@ -1272,9 +1299,6 @@ export class PerformanceAnalyzerService {
         creativeFatigue,
       };
     }
-
-    const hasGoodCpa = cpa !== null && cpa <= cpaMax;
-    const hasGoodRoas = roas !== null && roas >= roasMin;
 
     if (clicks >= minClicks && (hasGoodCpa || hasGoodRoas) && !creativeFatigue) {
       return {
@@ -1478,6 +1502,10 @@ export class MetricsFetcherWorker {
 
     const metaAds = new MetaAdsService(secrets.meta_access_token);
     let metadataSynced = 0;
+    const remoteAdsetStatusByCampId = new Map<
+      string,
+      Map<string, "ACTIVE" | "PAUSED" | "ARCHIVED">
+    >();
 
     // 1) Sincronização Meta -> PilotFlow (nome, orçamento, status e novos anúncios do conjunto)
     const syncableCampaigns = campaigns.filter(
@@ -1631,6 +1659,13 @@ export class MetricsFetcherWorker {
                 rSet.status,
                 rSet.effective_status
               );
+              if (rSet.id && setStatus) {
+                const mapForCmp =
+                  remoteAdsetStatusByCampId.get(cmp.id) ||
+                  new Map<string, "ACTIVE" | "PAUSED" | "ARCHIVED">();
+                mapForCmp.set(rSet.id, setStatus);
+                remoteAdsetStatusByCampId.set(cmp.id, mapForCmp);
+              }
               if (setStatus === "ARCHIVED") continue;
 
               const remoteAdsInSet = await metaAds
@@ -1754,19 +1789,61 @@ export class MetricsFetcherWorker {
             : {};
         const nowIso = new Date().toISOString();
 
+        const tryAutoPauseMetaEntity = async (params: {
+          entityId: string;
+          action:
+            | "AD_CREATIVE_AUTO_PAUSED"
+            | "AD_ADSET_AUTO_PAUSED"
+            | "AD_CAMPAIGN_AUTO_PAUSED";
+          details: Record<string, unknown>;
+          errorLabel: string;
+        }): Promise<boolean> => {
+          try {
+            await metaAds.toggleEntityStatus(params.entityId, "PAUSED");
+            autoPaused += 1;
+            await appendAuditLog({
+              company_id: companyId,
+              action: params.action,
+              details_json: params.details,
+            });
+            return true;
+          } catch (pauseErr) {
+            errors.push(
+              `Falha ao auto-pausar ${params.errorLabel}: ${
+                pauseErr instanceof Error ? pauseErr.message : String(pauseErr)
+              }`
+            );
+            return false;
+          }
+        };
+
         for (const cmp of accountCampaigns) {
           const children = adsByCampaign.get(cmp.id) || [];
           let snapshot: AdInsightsSnapshot = {};
+          let decision: {
+            verdict: AdDecisionVerdict;
+            reason: string;
+            creativeFatigue: boolean;
+          };
+          let nextStatus = cmp.status;
 
           if (children.length > 0) {
             const childSnapshots: AdInsightsSnapshot[] = [];
+            const remoteSetStatuses = remoteAdsetStatusByCampId.get(cmp.id);
             const adsetGroups = new Map<
               string,
               {
                 name: string;
-                snapshots: AdInsightsSnapshot[];
-                statuses: string[];
-                adCount: number;
+                items: Array<{
+                  ad: AdCampaignAdRecord;
+                  adSnap: AdInsightsSnapshot;
+                  adDecision: {
+                    verdict: AdDecisionVerdict;
+                    reason: string;
+                    creativeFatigue: boolean;
+                  };
+                  effectiveStatus: AdCampaignAdRecord["status"];
+                }>;
               }
             >();
             const fallbackAdsetName =
@@ -1774,28 +1851,45 @@ export class MetricsFetcherWorker {
               (cmp.targeting_json._adset_name as string).trim()
                 ? (cmp.targeting_json._adset_name as string).trim()
                 : "Conjunto de Anúncios";
+
+            // Nível 1 (Bottom): avalia e pausa apenas os anúncios individuais ruins
             for (const ch of children) {
               if (!ch.meta_ad_id) continue;
               const adSnap = insightsMap[ch.meta_ad_id] || {};
               childSnapshots.push(adSnap);
-              const groupKey =
-                ch.meta_adset_id || cmp.meta_adset_id || "__default__";
-              const group = adsetGroups.get(groupKey) || {
-                name: ch.adset_name?.trim() || fallbackAdsetName,
-                snapshots: [],
-                statuses: [],
-                adCount: 0,
-              };
-              group.snapshots.push(adSnap);
-              group.statuses.push(ch.status);
-              group.adCount += 1;
-              adsetGroups.set(groupKey, group);
+
               const adDecision = PerformanceAnalyzerService.decide({
                 snapshot: adSnap,
                 account: accConfig,
                 campaignCreatedAt: ch.created_at || cmp.created_at,
               });
+
+              let effectiveAdStatus = ch.status;
+              if (
+                adDecision.verdict === "PAUSAR" &&
+                accConfig.auto_pause_enabled &&
+                cmp.status === "ACTIVE" &&
+                ch.status === "ACTIVE"
+              ) {
+                const pausedOk = await tryAutoPauseMetaEntity({
+                  entityId: ch.meta_ad_id,
+                  action: "AD_CREATIVE_AUTO_PAUSED",
+                  details: {
+                    ad_campaign_id: cmp.id,
+                    ad_campaign_ad_id: ch.id,
+                    meta_ad_id: ch.meta_ad_id,
+                    reason: adDecision.reason,
+                  },
+                  errorLabel: `anúncio ${ch.id}`,
+                });
+                if (pausedOk) {
+                  effectiveAdStatus = "PAUSED";
+                  ch.status = "PAUSED";
+                }
+              }
+
               await updateAdCampaignAdRecord(ch.id, {
+                status: effectiveAdStatus,
                 last_verdict: adDecision.verdict,
                 last_verdict_reason: adDecision.reason,
                 last_insights_json: {
@@ -1804,24 +1898,151 @@ export class MetricsFetcherWorker {
                 },
                 last_insights_at: nowIso,
               });
+
+              const groupKey =
+                ch.meta_adset_id || cmp.meta_adset_id || "__default__";
+              const group = adsetGroups.get(groupKey) || {
+                name: ch.adset_name?.trim() || fallbackAdsetName,
+                items: [],
+              };
+              group.items.push({
+                ad: ch,
+                adSnap,
+                adDecision,
+                effectiveStatus: effectiveAdStatus,
+              });
+              adsetGroups.set(groupKey, group);
             }
+
             snapshot = aggregateAdSnapshots(childSnapshots);
 
+            // Nível 2 (Meio): avalia Conjuntos pelos anúncios ativos sobreviventes
             const adsetSummaries: AdSetVerdictSummary[] = [];
+            const activeSetSnapshots: AdInsightsSnapshot[] = [];
+
             for (const [setId, group] of adsetGroups.entries()) {
-              const setSnap = aggregateAdSnapshots(group.snapshots);
-              const setDecision = PerformanceAnalyzerService.decide({
-                snapshot: setSnap,
-                account: accConfig,
-                campaignCreatedAt: cmp.created_at,
-              });
+              const setSnap = aggregateAdSnapshots(
+                group.items.map((x) => x.adSnap)
+              );
+              const activeItems = group.items.filter(
+                (x) => x.effectiveStatus === "ACTIVE"
+              );
+              const healthyActiveItems = activeItems.filter(
+                (x) => x.adDecision.verdict !== "PAUSAR"
+              );
+              const remoteSetStatus = remoteSetStatuses?.get(setId);
+              let currentSetStatus: "ACTIVE" | "PAUSED" =
+                remoteSetStatus === "PAUSED" || activeItems.length === 0
+                  ? "PAUSED"
+                  : "ACTIVE";
+
+              let setDecision: {
+                verdict: AdDecisionVerdict;
+                reason: string;
+                creativeFatigue: boolean;
+              };
+
+              if (activeItems.length === 0) {
+                const anyAdPausedByPerf = group.items.some(
+                  (x) => x.adDecision.verdict === "PAUSAR"
+                );
+                if (anyAdPausedByPerf) {
+                  setDecision = {
+                    verdict: "PAUSAR",
+                    reason:
+                      "Todos os anúncios ativos deste conjunto atingiram critério de pausa.",
+                    creativeFatigue: false,
+                  };
+                  if (
+                    accConfig.auto_pause_enabled &&
+                    cmp.status === "ACTIVE" &&
+                    setId !== "__default__" &&
+                    remoteSetStatus !== "PAUSED"
+                  ) {
+                    const pausedSetOk = await tryAutoPauseMetaEntity({
+                      entityId: setId,
+                      action: "AD_ADSET_AUTO_PAUSED",
+                      details: {
+                        ad_campaign_id: cmp.id,
+                        meta_adset_id: setId,
+                        reason: setDecision.reason,
+                      },
+                      errorLabel: `conjunto ${setId}`,
+                    });
+                    if (pausedSetOk) {
+                      currentSetStatus = "PAUSED";
+                    }
+                  }
+                } else {
+                  setDecision = {
+                    verdict: "MANTER",
+                    reason: "Conjunto sem anúncios ativos no momento.",
+                    creativeFatigue: false,
+                  };
+                }
+              } else {
+                const activeSetSnap = aggregateAdSnapshots(
+                  activeItems.map((x) => x.adSnap)
+                );
+                // Proteção de 48h baseada no anúncio ativo mais antigo do conjunto
+                const oldestActiveTs = activeItems.reduce((minTs, x) => {
+                  const ts = new Date(
+                    x.ad.created_at || cmp.created_at
+                  ).getTime();
+                  return Number.isFinite(ts) ? Math.min(minTs, ts) : minTs;
+                }, Number.POSITIVE_INFINITY);
+                const refCreatedAt = Number.isFinite(oldestActiveTs)
+                  ? new Date(oldestActiveTs).toISOString()
+                  : cmp.created_at;
+
+                setDecision = PerformanceAnalyzerService.decide({
+                  snapshot: activeSetSnap,
+                  account: accConfig,
+                  campaignCreatedAt: refCreatedAt,
+                });
+
+                if (
+                  setDecision.verdict === "PAUSAR" &&
+                  healthyActiveItems.length > 0
+                ) {
+                  setDecision = {
+                    verdict: "MANTER",
+                    reason: `Conjunto protegido: ${healthyActiveItems.length} anúncio(s) ativo(s) mantendo operação após isolar criativos ruins.`,
+                    creativeFatigue: setDecision.creativeFatigue,
+                  };
+                } else if (
+                  setDecision.verdict === "PAUSAR" &&
+                  healthyActiveItems.length === 0 &&
+                  accConfig.auto_pause_enabled &&
+                  cmp.status === "ACTIVE" &&
+                  setId !== "__default__" &&
+                  remoteSetStatus !== "PAUSED"
+                ) {
+                  const pausedSetOk = await tryAutoPauseMetaEntity({
+                    entityId: setId,
+                    action: "AD_ADSET_AUTO_PAUSED",
+                    details: {
+                      ad_campaign_id: cmp.id,
+                      meta_adset_id: setId,
+                      reason: setDecision.reason,
+                    },
+                    errorLabel: `conjunto ${setId}`,
+                  });
+                  if (pausedSetOk) {
+                    currentSetStatus = "PAUSED";
+                  }
+                }
+
+                if (currentSetStatus === "ACTIVE") {
+                  activeSetSnapshots.push(activeSetSnap);
+                }
+              }
+
               adsetSummaries.push({
                 meta_adset_id: setId,
                 name: group.name,
-                status: group.statuses.includes("ACTIVE")
-                  ? "ACTIVE"
-                  : "PAUSED",
-                ad_count: group.adCount,
+                status: currentSetStatus,
+                ad_count: group.items.length,
                 last_verdict: setDecision.verdict,
                 last_verdict_reason: setDecision.reason,
                 windows: setSnap.windows,
@@ -1831,43 +2052,80 @@ export class MetricsFetcherWorker {
                 conversions: setSnap.conversions,
               });
             }
+
             snapshot = { ...snapshot, adsets: adsetSummaries };
+
+            // Nível 3 (Topo): só pausa a Campanha se NENHUM conjunto ativo bom restar
+            const activeSets = adsetSummaries.filter(
+              (s) => s.status === "ACTIVE"
+            );
+            const healthyActiveSets = activeSets.filter(
+              (s) => s.last_verdict !== "PAUSAR"
+            );
+
+            if (activeSets.length === 0) {
+              const anySetPausedByPerf = adsetSummaries.some(
+                (s) => s.last_verdict === "PAUSAR"
+              );
+              if (anySetPausedByPerf) {
+                decision = {
+                  verdict: "PAUSAR",
+                  reason:
+                    "Todos os conjuntos e anúncios desta campanha atingiram critério de pausa.",
+                  creativeFatigue: false,
+                };
+              } else {
+                decision = {
+                  verdict: "MANTER",
+                  reason: "Campanha sem conjuntos ativos no momento.",
+                  creativeFatigue: false,
+                };
+              }
+            } else {
+              const activeCampSnap = aggregateAdSnapshots(activeSetSnapshots);
+              decision = PerformanceAnalyzerService.decide({
+                snapshot: activeCampSnap,
+                account: accConfig,
+                campaignCreatedAt: cmp.created_at,
+              });
+              if (
+                decision.verdict === "PAUSAR" &&
+                healthyActiveSets.length > 0
+              ) {
+                decision = {
+                  verdict: "MANTER",
+                  reason: `Campanha protegida: ${healthyActiveSets.length} de ${adsetSummaries.length} conjunto(s) ativo(s) em operação.`,
+                  creativeFatigue: decision.creativeFatigue,
+                };
+              }
+            }
           } else {
             snapshot = cmp.meta_ad_id ? insightsMap[cmp.meta_ad_id] || {} : {};
+            decision = PerformanceAnalyzerService.decide({
+              snapshot,
+              account: accConfig,
+              campaignCreatedAt: cmp.created_at,
+            });
           }
 
-          const decision = PerformanceAnalyzerService.decide({
-            snapshot,
-            account: accConfig,
-            campaignCreatedAt: cmp.created_at,
-          });
-
-          let nextStatus = cmp.status;
           if (
             decision.verdict === "PAUSAR" &&
             accConfig.auto_pause_enabled &&
             cmp.status === "ACTIVE" &&
             cmp.meta_campaign_id
           ) {
-            try {
-              await metaAds.toggleEntityStatus(cmp.meta_campaign_id, "PAUSED");
+            const pausedCampOk = await tryAutoPauseMetaEntity({
+              entityId: cmp.meta_campaign_id,
+              action: "AD_CAMPAIGN_AUTO_PAUSED",
+              details: {
+                ad_campaign_id: cmp.id,
+                meta_campaign_id: cmp.meta_campaign_id,
+                reason: decision.reason,
+              },
+              errorLabel: `campanha ${cmp.id}`,
+            });
+            if (pausedCampOk) {
               nextStatus = "PAUSED";
-              autoPaused += 1;
-              await appendAuditLog({
-                company_id: companyId,
-                action: "AD_CAMPAIGN_AUTO_PAUSED",
-                details_json: {
-                  ad_campaign_id: cmp.id,
-                  meta_campaign_id: cmp.meta_campaign_id,
-                  reason: decision.reason,
-                },
-              });
-            } catch (pauseErr) {
-              errors.push(
-                `Falha ao auto-pausar ${cmp.id}: ${
-                  pauseErr instanceof Error ? pauseErr.message : String(pauseErr)
-                }`
-              );
             }
           }
 
