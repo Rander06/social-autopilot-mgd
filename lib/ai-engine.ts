@@ -1,4 +1,5 @@
 import {
+  DeleteObjectsCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -95,6 +96,80 @@ export async function uploadBufferToR2(
     })
   );
   return `${publicUrl}/${key}`;
+}
+
+function extractR2KeyFromPublicUrl(
+  rawUrl: string,
+  publicUrl: string
+): string | null {
+  const cleanUrl = rawUrl.trim();
+  const basePrefix = `${publicUrl.replace(/\/+$/, "")}/`;
+  if (!cleanUrl || !cleanUrl.startsWith(basePrefix)) return null;
+  const withoutOrigin = cleanUrl.slice(basePrefix.length).split(/[?#]/)[0];
+  if (!withoutOrigin) return null;
+  try {
+    return decodeURIComponent(withoutOrigin).replace(/^\/+/, "");
+  } catch {
+    return withoutOrigin.replace(/^\/+/, "");
+  }
+}
+
+export async function deleteR2AssetsByUrls(params: {
+  urls: string[];
+  r2Config?: R2StorageConfig;
+  companyId?: string;
+}): Promise<{ deletedUrls: string[]; failed: string[] }> {
+  const uniqueUrls = Array.from(
+    new Set((params.urls || []).map((u) => String(u || "").trim()).filter(Boolean))
+  );
+  if (uniqueUrls.length === 0) {
+    return { deletedUrls: [], failed: [] };
+  }
+
+  const { client, bucketName, publicUrl } = getR2Client(params.r2Config);
+  const keyToUrl = new Map<string, string>();
+  const companyPrefix = params.companyId
+    ? `companies/${params.companyId}/`
+    : null;
+
+  for (const url of uniqueUrls) {
+    const key = extractR2KeyFromPublicUrl(url, publicUrl);
+    if (!key) continue;
+    if (companyPrefix && !key.startsWith(companyPrefix)) continue;
+    keyToUrl.set(key, url);
+  }
+
+  const keys = Array.from(keyToUrl.keys());
+  if (keys.length === 0) {
+    return { deletedUrls: [], failed: [] };
+  }
+
+  const deletedUrls: string[] = [];
+  const failed: string[] = [];
+
+  for (let i = 0; i < keys.length; i += 1000) {
+    const chunk = keys.slice(i, i + 1000);
+    const out = await client.send(
+      new DeleteObjectsCommand({
+        Bucket: bucketName,
+        Delete: {
+          Objects: chunk.map((Key) => ({ Key })),
+          Quiet: false,
+        },
+      })
+    );
+    const errKeys = new Set(
+      (out.Errors || []).map((e) => e.Key).filter(Boolean) as string[]
+    );
+    for (const k of chunk) {
+      const originalUrl = keyToUrl.get(k);
+      if (!originalUrl) continue;
+      if (errKeys.has(k)) failed.push(originalUrl);
+      else deletedUrls.push(originalUrl);
+    }
+  }
+
+  return { deletedUrls, failed };
 }
 
 export async function testR2Connection(r2Config?: R2StorageConfig): Promise<{
@@ -2527,6 +2602,121 @@ export async function publishToMetaChannels(params: {
   }
 
   return { instagramPostId, facebookPostId };
+}
+
+function isRealExternalPostId(raw?: string | null): raw is string {
+  const clean = raw?.trim();
+  if (!clean) return false;
+  return !/^(?:MANUAL_|FAKE_|LOCAL_|MOCK_)/i.test(clean);
+}
+
+export async function deleteMetaPublishedPosts(params: {
+  metaAccessToken?: string | null;
+  fbPageId?: string | null;
+  igPostId?: string | null;
+  fbPostId?: string | null;
+}): Promise<{
+  deletedChannels: Array<"INSTAGRAM" | "FACEBOOK">;
+  warnings: string[];
+}> {
+  const deletedChannels: Array<"INSTAGRAM" | "FACEBOOK"> = [];
+  const warnings: string[] = [];
+  const token = params.metaAccessToken?.trim();
+  const hasIg = isRealExternalPostId(params.igPostId);
+  const hasFb = isRealExternalPostId(params.fbPostId);
+
+  if (!hasIg && !hasFb) {
+    return { deletedChannels, warnings };
+  }
+  if (!token) {
+    warnings.push(
+      "Token Meta não configurado: o post foi removido apenas do PilotFlow."
+    );
+    return { deletedChannels, warnings };
+  }
+
+  // 1. Facebook Page Post (exige Page Access Token quando disponível)
+  if (hasFb && params.fbPostId) {
+    let fbDeleteToken = token;
+    const cleanFbPageId = params.fbPageId?.trim();
+    if (cleanFbPageId) {
+      try {
+        const ptRes = await fetch(
+          `${META_GRAPH_BASE_URL}/${encodeURIComponent(
+            cleanFbPageId
+          )}?fields=access_token&access_token=${encodeURIComponent(token)}`
+        );
+        const ptJson = (await ptRes.json()) as { access_token?: string };
+        if (ptRes.ok && ptJson.access_token) {
+          fbDeleteToken = ptJson.access_token;
+        }
+      } catch {
+        // segue com o token principal caso a troca para Page Token falhe
+      }
+    }
+
+    try {
+      const res = await fetch(
+        `${META_GRAPH_BASE_URL}/${encodeURIComponent(
+          params.fbPostId.trim()
+        )}?access_token=${encodeURIComponent(fbDeleteToken)}`,
+        { method: "DELETE" }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: { message?: string; code?: number; error_subcode?: number };
+      };
+      const alreadyGone =
+        data.error?.error_subcode === 33 ||
+        /does not exist|Unsupported delete/i.test(data.error?.message || "");
+      if (res.ok || data.success || alreadyGone) {
+        deletedChannels.push("FACEBOOK");
+      } else {
+        warnings.push(
+          `Facebook: ${data.error?.message || `HTTP ${res.status}`}`
+        );
+      }
+    } catch (err) {
+      warnings.push(
+        `Facebook: ${err instanceof Error ? err.message : "erro de rede"}`
+      );
+    }
+  }
+
+  // 2. Instagram Media (requer instagram_manage_contents ativo no app/token)
+  if (hasIg && params.igPostId) {
+    try {
+      const res = await fetch(
+        `${META_GRAPH_BASE_URL}/${encodeURIComponent(
+          params.igPostId.trim()
+        )}?access_token=${encodeURIComponent(token)}`,
+        { method: "DELETE" }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: { message?: string; code?: number; error_subcode?: number };
+      };
+      const alreadyGone =
+        data.error?.error_subcode === 33 ||
+        /does not exist/i.test(data.error?.message || "");
+      if (res.ok || data.success || alreadyGone) {
+        deletedChannels.push("INSTAGRAM");
+      } else {
+        warnings.push(
+          `Instagram: ${
+            data.error?.message ||
+            `HTTP ${res.status} (verifique permissão instagram_manage_contents ou exclua direto no app)`
+          }`
+        );
+      }
+    } catch (err) {
+      warnings.push(
+        `Instagram: ${err instanceof Error ? err.message : "erro de rede"}`
+      );
+    }
+  }
+
+  return { deletedChannels, warnings };
 }
 
 /**

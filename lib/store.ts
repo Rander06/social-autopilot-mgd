@@ -3280,6 +3280,22 @@ export async function updatePostRecord(
   return unpackPostHistoryRow(found);
 }
 
+export async function getPostRecordById(
+  companyId: string,
+  postId: string
+): Promise<PostHistoryItem | null> {
+  if (isSupabaseConfigured()) {
+    const rows = await sbRequest<PostHistoryItem[]>(
+      `posts_history?id=eq.${encodeURIComponent(postId)}&company_id=eq.${encodeURIComponent(companyId)}&limit=1`
+    );
+    return rows[0] ? unpackPostHistoryRow(rows[0]) : null;
+  }
+  const found = getMemDb().posts.find(
+    (p) => p.id === postId && p.company_id === companyId
+  );
+  return found ? unpackPostHistoryRow(found) : null;
+}
+
 export async function deletePostRecord(
   companyId: string,
   postId: string,

@@ -5587,7 +5587,7 @@ export function CampaignsPanel({
         ) : !state || filteredCampaigns.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
             {allCampaigns.length === 0
-              ? "Nenhuma campanha criada ainda. Clique em Criar Campanha acima ou em Impulsionar / Criar Campanha no Histórico de Posts."
+              ? "Nenhuma campanha criada ainda. Clique em Criar Campanha acima ou em Criar Campanha no Histórico de Posts."
               : "Nenhuma campanha encontrada para os filtros selecionados."}
           </div>
         ) : (

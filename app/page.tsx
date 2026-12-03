@@ -1715,7 +1715,7 @@ export default function SaasAppPage() {
   }, [assistantOpen, workspace?.company.id]);
   const [adminTab, setAdminTab] = useState<AdminTab>("overview");
   const [globalNotice, setGlobalNotice] = useState<{
-    type: "success" | "error";
+    type: "success" | "warning" | "error";
     text: string;
   } | null>(null);
 
@@ -1976,6 +1976,15 @@ export default function SaasAppPage() {
   } | null>(null);
   const [approvingPostId, setApprovingPostId] = useState<string | null>(null);
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
+  const [deletePostModalState, setDeletePostModalState] = useState<{
+    post: PostHistoryItem;
+    deleteFacebook: boolean;
+    deleteInstagram: boolean;
+    deleteR2: boolean;
+    deleteOwnUnusedMedia: boolean;
+    confirmed: boolean;
+    modalError?: string | null;
+  } | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
 
   async function handleDownloadMedia(
@@ -2004,6 +2013,18 @@ export default function SaasAppPage() {
     "ALL" | "SINGLE" | "CAROUSEL"
   >("ALL");
   const [topicsDayFilter, setTopicsDayFilter] = useState<number[]>([]);
+  const [showTopicsAdvancedFilters, setShowTopicsAdvancedFilters] =
+    useState(false);
+  const [expandedPhotoTopicIds, setExpandedPhotoTopicIds] = useState<string[]>(
+    []
+  );
+  const [mobileTopicsPane, setMobileTopicsPane] = useState<"list" | "editor">(
+    "list"
+  );
+  const [togglingTopicActiveId, setTogglingTopicActiveId] = useState<
+    string | null
+  >(null);
+  const topicEditorRef = useRef<HTMLFormElement | null>(null);
 
   // History filter & pagination (20 em 20)
   const [historyVisibleCount, setHistoryVisibleCount] = useState(20);
@@ -2945,6 +2966,80 @@ export default function SaasAppPage() {
     setTopicActive(t.is_active);
   }
 
+  function focusTopicEditor() {
+    if (typeof window === "undefined") return;
+    if (window.innerWidth < 1024) {
+      setMobileTopicsPane("editor");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      topicEditorRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }
+  }
+
+  function handleOpenNewTopicEditor() {
+    startNewTopic();
+    focusTopicEditor();
+  }
+
+  function handleEditTopicFromCard(t: Topic) {
+    loadTopicIntoEditor(t);
+    focusTopicEditor();
+  }
+
+  function toggleTopicPhotosAccordion(topicId: string) {
+    setExpandedPhotoTopicIds((prev) =>
+      prev.includes(topicId)
+        ? prev.filter((id) => id !== topicId)
+        : [...prev, topicId]
+    );
+  }
+
+  async function handleToggleTopicActive(t: Topic) {
+    if (!workspace || togglingTopicActiveId) return;
+    const nextActive = !t.is_active;
+    setTogglingTopicActiveId(t.id);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "toggle_topic_active",
+          companyId: workspace.company.id,
+          topicId: t.id,
+          isActive: nextActive,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || "Erro ao alterar status do assunto.");
+      }
+      await loadState(workspace.company.id);
+      if (editingTopicId === t.id) {
+        setTopicActive(nextActive);
+      }
+      setGlobalNotice({
+        type: "success",
+        text: `Assunto "${t.title}" ${
+          nextActive ? "ativado" : "pausado"
+        } na agenda automática.`,
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao alterar status do assunto.",
+      });
+    } finally {
+      setTogglingTopicActiveId(null);
+    }
+  }
+
   function applyNicheTemplate(templateId: string) {
     setTopicTemplateId(templateId);
     const found = NICHE_TOPIC_TEMPLATES.find((tpl) => tpl.id === templateId);
@@ -3187,6 +3282,13 @@ export default function SaasAppPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       await loadState(workspace.company.id);
+      if (data.topic?.id) {
+        setEditingTopicId(data.topic.id);
+      }
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        setMobileTopicsPane("list");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
       setGlobalNotice({
         type: "success",
         text: `Assunto "${data.topic.title}" salvo na agenda!`,
@@ -3277,6 +3379,7 @@ export default function SaasAppPage() {
 
       await loadState(workspace.company.id);
       loadTopicIntoEditor(data.topic);
+      focusTopicEditor();
       setDuplicateConfirmTarget(null);
       const photoSuffix =
         data.copiedPhotosCount && data.copiedPhotosCount > 0
@@ -3374,6 +3477,11 @@ export default function SaasAppPage() {
         uploadedCount += 1;
       }
       await loadState(workspace.company.id);
+      if (uploadedCount > 0) {
+        setExpandedPhotoTopicIds((prev) =>
+          prev.includes(topicId) ? prev : [...prev, topicId]
+        );
+      }
       const skippedNotice =
         oversized.length > 0
           ? ` (${oversized.length} arquivo(s) ignorado(s) por passar de 10 MB)`
@@ -3904,6 +4012,136 @@ export default function SaasAppPage() {
       });
     } finally {
       setStudioAction("idle");
+    }
+  }
+
+  function openDeletePostModal(post: PostHistoryItem) {
+    const hasAnyMedia = Boolean(
+      (post.image_urls_json && post.image_urls_json.length > 0) ||
+        (post.story_image_urls_json && post.story_image_urls_json.length > 0) ||
+        (post.content_json?.story_image_urls &&
+          post.content_json.story_image_urls.length > 0) ||
+        post.content_json?.video_url ||
+        post.content_json?.enhanced_photo_url ||
+        post.content_json?.original_photo_url
+    );
+    setDeletePostModalState({
+      post,
+      deleteFacebook: false,
+      deleteInstagram: false,
+      deleteR2: hasAnyMedia,
+      deleteOwnUnusedMedia: false,
+      confirmed: false,
+    });
+  }
+
+  async function confirmDeletePostFromModal() {
+    if (!workspace || !deletePostModalState || !deletePostModalState.confirmed) {
+      return;
+    }
+    const {
+      post,
+      deleteFacebook,
+      deleteInstagram,
+      deleteR2,
+      deleteOwnUnusedMedia,
+    } = deletePostModalState;
+    const deleteSocial = deleteFacebook || deleteInstagram;
+    setDeletingPostId(post.id);
+    setGlobalNotice(null);
+    setDeletePostModalState((prev) =>
+      prev ? { ...prev, modalError: null } : prev
+    );
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete_post",
+          companyId: workspace.company.id,
+          postId: post.id,
+          deleteSocial,
+          deleteFacebook,
+          deleteInstagram,
+          deleteR2,
+          deleteOwnUnusedMedia,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        socialDeletedChannels?: string[];
+        r2DeletedCount?: number;
+        r2ProtectedActiveTopicCount?: number;
+        r2ProtectedDeliveringCount?: number;
+        removedTopicPhotosCount?: number;
+        warnings?: string[];
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Erro ao excluir publicação.");
+      }
+
+      if (studioPreview?.draftPostId === post.id) {
+        setStudioPreview(null);
+      }
+      setDeletePostModalState(null);
+      await loadState(workspace.company.id);
+
+      const parts: string[] = ["Publicação excluída do histórico."];
+      if (data.socialDeletedChannels && data.socialDeletedChannels.length > 0) {
+        parts.push(
+          `Redes sociais removidas: ${data.socialDeletedChannels.join(", ")}.`
+        );
+      }
+      if (typeof data.r2DeletedCount === "number" && data.r2DeletedCount > 0) {
+        parts.push(
+          `${data.r2DeletedCount} mídia(s) removida(s) do Cloudflare R2.`
+        );
+      }
+      if (
+        typeof data.removedTopicPhotosCount === "number" &&
+        data.removedTopicPhotosCount > 0
+      ) {
+        parts.push(
+          `${data.removedTopicPhotosCount} vínculo(s) removido(s) de assunto pausado.`
+        );
+      }
+      if (
+        typeof data.r2ProtectedActiveTopicCount === "number" &&
+        data.r2ProtectedActiveTopicCount > 0
+      ) {
+        parts.push(
+          `${data.r2ProtectedActiveTopicCount} imagem(ns) mantida(s) intacta(s) por vínculo em assunto ativo.`
+        );
+      }
+      if (
+        typeof data.r2ProtectedDeliveringCount === "number" &&
+        data.r2ProtectedDeliveringCount > 0
+      ) {
+        parts.push(
+          `${data.r2ProtectedDeliveringCount} mídia(s) mantida(s) por rascunho/veiculação.`
+        );
+      }
+      if (data.warnings && data.warnings.length > 0) {
+        parts.push(`Avisos: ${data.warnings.join(" | ")}`);
+      }
+
+      setGlobalNotice({
+        type:
+          data.warnings && data.warnings.length > 0 ? "warning" : "success",
+        text: parts.join(" "),
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Erro ao excluir publicação.";
+      setDeletePostModalState((prev) =>
+        prev ? { ...prev, modalError: msg } : prev
+      );
+      setGlobalNotice({
+        type: "error",
+        text: msg,
+      });
+    } finally {
+      setDeletingPostId(null);
     }
   }
 
@@ -4711,6 +4949,7 @@ export default function SaasAppPage() {
     setTopicPrice(draft.offer_price || "");
     setViewScope("client");
     setClientTab("topics");
+    focusTopicEditor();
     setGlobalNotice({
       type: "success",
       text: `Assunto "${draft.title}" preenchido na categoria "${resolvedCategoryName}"! Revise os horários e clique em Salvar Assunto.`,
@@ -4785,17 +5024,17 @@ export default function SaasAppPage() {
   }
 
   return (
-    <div className="min-h-screen pb-24 sm:pb-16">
+    <div className="min-h-screen overflow-x-clip pb-24 sm:pb-16">
       {/* Barra Superior Glass */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 md:px-8">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <img
               src="/logo-pilotflow.jpg"
               alt="Social PilotFlow SaaS"
-              className="h-10 w-10 rounded-xl border border-slate-200 bg-white object-cover shadow-sm"
+              className="h-10 w-10 shrink-0 rounded-xl border border-slate-200 bg-white object-cover shadow-sm"
             />
-            <div>
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-extrabold text-slate-900">
                   Social PilotFlow SaaS
@@ -4827,7 +5066,7 @@ export default function SaasAppPage() {
                 <select
                   value={workspace.company.id}
                   onChange={(e) => handleSwitchCompany(e.target.value)}
-                  className="w-full max-w-full truncate rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-indigo-500 sm:w-auto sm:max-w-xs"
+                  className="w-full min-w-0 max-w-full truncate rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-indigo-500 sm:w-auto sm:max-w-xs"
                   title="Trocar empresa ativa (Impersonate)"
                 >
                   {adminSnapshot.companies.map((c) => (
@@ -4943,7 +5182,7 @@ export default function SaasAppPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 pt-6 md:px-8">
+      <main className="mx-auto w-full max-w-7xl space-y-6 px-4 pt-6 md:px-8">
         {databaseMode === "memory" && (
           <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-900 shadow-sm">
             <strong>Modo Demonstração:</strong> As variáveis{" "}
@@ -4960,7 +5199,9 @@ export default function SaasAppPage() {
           <div
             className={`flex items-center justify-between rounded-2xl border px-4 py-3 text-sm font-semibold shadow-sm ${globalNotice.type === "success"
               ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-rose-200 bg-rose-50 text-rose-800"
+              : globalNotice.type === "warning"
+                ? "border-amber-200 bg-amber-50 text-amber-900"
+                : "border-rose-200 bg-rose-50 text-rose-800"
               }`}
           >
             <span>{globalNotice.text}</span>
@@ -6431,9 +6672,46 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
 
             {/* ---------- ABA 2: MEUS ASSUNTOS & PRODUTOS ---------- */}
             {clientTab === "topics" && (
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                {/* Lista de assuntos */}
-                <div className="space-y-3 lg:col-span-5">
+              <div className="min-w-0 space-y-4">
+                {/* Seletor rápido Mobile/Tablet para alternar Lista <-> Editor sem rolar até o fim da página */}
+                <div className="flex items-center gap-2 rounded-2xl border border-indigo-200/80 bg-white p-1.5 shadow-xs lg:hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileTopicsPane("list");
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className={`flex-1 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                      mobileTopicsPane === "list"
+                        ? "bg-indigo-600 text-white shadow-xs"
+                        : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    Lista de Assuntos ({workspace.topics.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileTopicsPane("editor");
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className={`flex-1 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                      mobileTopicsPane === "editor"
+                        ? "bg-indigo-600 text-white shadow-xs"
+                        : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {editingTopicId ? "Editando Assunto" : "+ Novo / Editor"}
+                  </button>
+                </div>
+
+              <div className="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+                {/* Lista de assuntos (rolagem própria independente abaixo do header no Desktop) */}
+                <div
+                  className={`${
+                    mobileTopicsPane === "editor" ? "hidden lg:flex" : "flex"
+                  } min-w-0 flex-col gap-3 lg:sticky lg:top-24 lg:col-span-5 lg:max-h-[calc(100vh-7rem)]`}
+                >
                   {(() => {
                     const registeredCategories = workspace.topic_categories || [];
                     const topicCategoryMap = new Map<
@@ -6559,7 +6837,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             </button>
                             <button
                               type="button"
-                              onClick={startNewTopic}
+                              onClick={handleOpenNewTopicEditor}
                               className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
                             >
                               + Novo Assunto
@@ -6722,125 +7000,86 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           </div>
                         )}
 
-                        {/* Filtros da lista de assuntos */}
-                        <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                          <input
-                            type="text"
-                            value={topicsSearch}
-                            onChange={(e) => {
-                              setTopicsSearch(e.target.value);
-                              setTopicsVisibleCount(10);
-                            }}
-                            placeholder="Buscar por categoria ou assunto..."
-                            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
-                          />
-                          <SearchableSelect
-                            value={effectiveTopicsCategoryFilter}
-                            onChange={(val) => {
-                              setTopicsCategoryFilter(val);
-                              setTopicsVisibleCount(10);
-                            }}
-                            ariaLabel="Filtrar assuntos por categoria"
-                            searchPlaceholder="Digite para buscar categoria..."
-                            emptyText="Nenhuma categoria encontrada."
-                            buttonClassName="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2 text-xs font-bold text-slate-700 outline-none focus:border-indigo-500"
-                            options={[
-                              {
-                                value: "ALL",
-                                label: `Todas as Categorias (${workspace.topics.length})`,
-                              },
-                              ...topicCategoryOptions.map((cat) => ({
-                                value: cat.value,
-                                label: `${cat.label} (${cat.count})`,
-                              })),
-                            ]}
-                          />
-                          <div className="grid grid-cols-2 gap-2">
-                            <select
-                              value={topicsStatusFilter}
+                        {/* Filtros da lista de assuntos (barra compacta + filtros avançados recolhíveis) */}
+                        <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs">
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={topicsSearch}
                               onChange={(e) => {
-                                setTopicsStatusFilter(
-                                  e.target.value as "ALL" | "ACTIVE" | "PAUSED"
-                                );
+                                setTopicsSearch(e.target.value);
                                 setTopicsVisibleCount(10);
                               }}
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2 text-xs font-bold text-slate-700 outline-none focus:border-indigo-500"
+                              placeholder="Buscar por categoria ou assunto..."
+                              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowTopicsAdvancedFilters((prev) => !prev)
+                              }
+                              className={`shrink-0 rounded-xl border px-2.5 py-2 text-[11px] font-bold transition ${
+                                showTopicsAdvancedFilters ||
+                                effectiveTopicsCategoryFilter !== "ALL" ||
+                                topicsFormatFilter !== "ALL" ||
+                                topicsDayFilter.length > 0
+                                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                              }`}
                             >
-                              <option value="ALL">
-                                Todos ({workspace.topics.length})
-                              </option>
-                              <option value="ACTIVE">
-                                Ativos ({activeTopicsTotal})
-                              </option>
-                              <option value="PAUSED">
-                                Pausados ({pausedTopicsTotal})
-                              </option>
-                            </select>
-                            <select
-                              value={topicsFormatFilter}
-                              onChange={(e) => {
-                                setTopicsFormatFilter(
-                                  e.target.value as "ALL" | "SINGLE" | "CAROUSEL"
-                                );
-                                setTopicsVisibleCount(10);
-                              }}
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2 text-xs font-bold text-slate-700 outline-none focus:border-indigo-500"
-                            >
-                              <option value="ALL">Todos os formatos</option>
-                              <option value="SINGLE">Imagem Única</option>
-                              <option value="CAROUSEL">Carrossel</option>
-                            </select>
+                              Filtros{" "}
+                              {effectiveTopicsCategoryFilter !== "ALL" ||
+                              topicsFormatFilter !== "ALL" ||
+                              topicsDayFilter.length > 0
+                                ? `(${
+                                    (effectiveTopicsCategoryFilter !== "ALL"
+                                      ? 1
+                                      : 0) +
+                                    (topicsFormatFilter !== "ALL" ? 1 : 0) +
+                                    (topicsDayFilter.length > 0 ? 1 : 0)
+                                  })`
+                                : showTopicsAdvancedFilters
+                                  ? "▲"
+                                  : "▼"}
+                            </button>
                           </div>
-                          <div>
-                            <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                              Dia da semana
-                            </p>
-                            <div className="grid grid-cols-4 gap-1 sm:flex sm:flex-wrap">
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(
+                              [
+                                {
+                                  key: "ACTIVE",
+                                  label: `Ativos (${activeTopicsTotal})`,
+                                },
+                                {
+                                  key: "PAUSED",
+                                  label: `Pausados (${pausedTopicsTotal})`,
+                                },
+                                {
+                                  key: "ALL",
+                                  label: `Todos (${workspace.topics.length})`,
+                                },
+                              ] as const
+                            ).map((tab) => (
                               <button
+                                key={tab.key}
                                 type="button"
                                 onClick={() => {
-                                  setTopicsDayFilter([]);
+                                  setTopicsStatusFilter(tab.key);
                                   setTopicsVisibleCount(10);
                                 }}
-                                className={`rounded-lg px-2 py-1.5 text-center text-[11px] font-bold transition sm:py-1 ${topicsDayFilter.length === 0
+                                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                                  topicsStatusFilter === tab.key
                                     ? "bg-indigo-600 text-white"
-                                    : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                                  }`}
+                                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                }`}
                               >
-                                Todos
+                                {tab.label}
                               </button>
-                              {WEEKDAY_LABELS.map((d) => {
-                                const selected = topicsDayFilter.includes(
-                                  d.value
-                                );
-                                return (
-                                  <button
-                                    key={d.value}
-                                    type="button"
-                                    onClick={() => {
-                                      setTopicsDayFilter((prev) =>
-                                        prev.includes(d.value)
-                                          ? prev.filter((x) => x !== d.value)
-                                          : [...prev, d.value].sort()
-                                      );
-                                      setTopicsVisibleCount(10);
-                                    }}
-                                    className={`rounded-lg px-2 py-1.5 text-center text-[11px] font-bold transition sm:py-1 ${selected
-                                        ? "bg-indigo-600 text-white"
-                                        : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                                      }`}
-                                  >
-                                    {d.short}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                            <span>
-                              Mostrando <strong>{visibleTopics.length}</strong> de{" "}
-                              <strong>{filteredTopics.length}</strong> assunto(s)
-                              (10 por página)
+                            ))}
+                            <span className="ml-auto text-[11px] text-slate-500">
+                              <strong>{visibleTopics.length}</strong>/
+                              <strong>{filteredTopics.length}</strong>
                             </span>
                             {hasActiveTopicFilters && (
                               <button
@@ -6853,13 +7092,107 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                   setTopicsDayFilter([]);
                                   setTopicsVisibleCount(10);
                                 }}
-                                className="font-bold text-indigo-600 hover:underline"
+                                className="text-[11px] font-bold text-indigo-600 hover:underline"
                               >
-                                Limpar filtros
+                                Limpar
                               </button>
                             )}
                           </div>
+
+                          {showTopicsAdvancedFilters && (
+                            <div className="space-y-2 border-t border-slate-100 pt-2">
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <SearchableSelect
+                                  value={effectiveTopicsCategoryFilter}
+                                  onChange={(val) => {
+                                    setTopicsCategoryFilter(val);
+                                    setTopicsVisibleCount(10);
+                                  }}
+                                  ariaLabel="Filtrar assuntos por categoria"
+                                  searchPlaceholder="Digite para buscar categoria..."
+                                  emptyText="Nenhuma categoria encontrada."
+                                  buttonClassName="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2 text-xs font-bold text-slate-700 outline-none focus:border-indigo-500"
+                                  options={[
+                                    {
+                                      value: "ALL",
+                                      label: `Todas as Categorias (${workspace.topics.length})`,
+                                    },
+                                    ...topicCategoryOptions.map((cat) => ({
+                                      value: cat.value,
+                                      label: `${cat.label} (${cat.count})`,
+                                    })),
+                                  ]}
+                                />
+                                <select
+                                  value={topicsFormatFilter}
+                                  onChange={(e) => {
+                                    setTopicsFormatFilter(
+                                      e.target.value as
+                                        | "ALL"
+                                        | "SINGLE"
+                                        | "CAROUSEL"
+                                    );
+                                    setTopicsVisibleCount(10);
+                                  }}
+                                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2 text-xs font-bold text-slate-700 outline-none focus:border-indigo-500"
+                                >
+                                  <option value="ALL">Todos os formatos</option>
+                                  <option value="SINGLE">Imagem Única</option>
+                                  <option value="CAROUSEL">Carrossel</option>
+                                </select>
+                              </div>
+                              <div>
+                                <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                  Dia da semana
+                                </p>
+                                <div className="grid grid-cols-4 gap-1 sm:flex sm:flex-wrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTopicsDayFilter([]);
+                                      setTopicsVisibleCount(10);
+                                    }}
+                                    className={`rounded-lg px-2 py-1.5 text-center text-[11px] font-bold transition sm:py-1 ${
+                                      topicsDayFilter.length === 0
+                                        ? "bg-indigo-600 text-white"
+                                        : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    Todos
+                                  </button>
+                                  {WEEKDAY_LABELS.map((d) => {
+                                    const selected = topicsDayFilter.includes(
+                                      d.value
+                                    );
+                                    return (
+                                      <button
+                                        key={d.value}
+                                        type="button"
+                                        onClick={() => {
+                                          setTopicsDayFilter((prev) =>
+                                            prev.includes(d.value)
+                                              ? prev.filter((x) => x !== d.value)
+                                              : [...prev, d.value].sort()
+                                          );
+                                          setTopicsVisibleCount(10);
+                                        }}
+                                        className={`rounded-lg px-2 py-1.5 text-center text-[11px] font-bold transition sm:py-1 ${
+                                          selected
+                                            ? "bg-indigo-600 text-white"
+                                            : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                                        }`}
+                                      >
+                                        {d.short}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </div>
+                          )}
                         </div>
+
+                        <div className="space-y-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
 
                         {filteredTopics.length === 0 ? (
                           <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-500">
@@ -6875,95 +7208,122 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             return (
                               <div
                                 key={t.id}
-                                className={`rounded-2xl border p-4 transition ${editingTopicId === t.id
+                                className={`min-w-0 rounded-2xl border p-3.5 transition ${editingTopicId === t.id
                                     ? "border-indigo-500 bg-indigo-50/40 shadow-sm"
                                     : "border-slate-200 bg-white"
                                   }`}
                               >
-                                <div className="flex flex-wrap items-start justify-between gap-2">
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-2">
+                                <div className="min-w-0 space-y-1.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="min-w-0 flex-1">
                                       {t.category_name?.trim() ? (
-                                        <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-extrabold text-indigo-700">
+                                        <span className="inline-block max-w-full truncate rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-extrabold text-indigo-700">
                                           {t.category_name.trim()}
                                         </span>
                                       ) : (
-                                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                        <span className="inline-block max-w-full truncate rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                                           Sem categoria (edite p/ definir)
                                         </span>
                                       )}
-                                      <h3 className="break-words text-sm font-extrabold text-slate-900">
-                                        {t.title}
-                                      </h3>
-                                      <span
-                                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${t.is_active
-                                            ? "bg-emerald-100 text-emerald-700"
-                                            : "bg-slate-200 text-slate-600"
-                                          }`}
-                                      >
-                                        {t.is_active ? "Ativo" : "Pausado"}
-                                      </span>
                                     </div>
-                                    <p className="mt-1 text-xs text-slate-600">
-                                      Dias:{" "}
-                                      {t.schedule_days
-                                        .map(
-                                          (d) =>
-                                            WEEKDAY_LABELS.find(
-                                              (w) => w.value === d
-                                            )?.short
-                                        )
-                                        .join(", ")}{" "}
-                                      às{" "}
-                                      <strong>
-                                        {parseScheduleTimesList(
-                                          t.schedule_time,
-                                          t.schedule_times
-                                        ).join(", ")}
-                                      </strong>{" "}
-                                      •{" "}
-                                      {t.post_format === "CAROUSEL"
-                                        ? `Carrossel (${t.slides_count} slides)`
-                                        : "Imagem Única"}{" "}
-                                      • {formatTargetsSummary(t.publish_targets)}
-                                    </p>
-                                    <p className="mt-1 text-[11px] text-slate-500">
-                                      Modo:{" "}
-                                      {t.approval_mode === "DRAFT"
-                                        ? "Aprovação Manual"
-                                        : "100% Automático"}{" "}
-                                      • Kit Visual:{" "}
-                                      {
-                                        topicPhotos.filter(
-                                          (p) => p.include_in_ai !== false
-                                        ).length
-                                      }
-                                      /{topicPhotos.length} foto(s) ativas
-                                      {normalizeVisualMode(t.ai_photo_mode) ===
-                                      "AI_FULL_CREATIVE"
-                                        ? (t.photo_usage_mode ||
-                                            "MULTI_REFERENCE") === "NO_PHOTO"
-                                          ? " (Sem foto — 100% Prompt)"
-                                          : (t.photo_usage_mode ||
-                                                "MULTI_REFERENCE") ===
-                                              "MULTI_REFERENCE"
-                                            ? " (Multi-Referência IA)"
-                                            : " (Fila 1 por post)"
-                                        : " (Fila sequencial em todas as fotos)"}
-                                    </p>
+                                    <span
+                                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${t.is_active
+                                          ? "bg-emerald-100 text-emerald-700"
+                                          : "bg-slate-200 text-slate-600"
+                                        }`}
+                                    >
+                                      {t.is_active ? "Ativo" : "Pausado"}
+                                    </span>
                                   </div>
-                                  <div className="flex flex-wrap gap-1.5">
+
+                                  <h3 className="break-words text-sm font-extrabold leading-snug text-slate-900">
+                                    {t.title}
+                                  </h3>
+
+                                  <p className="break-words text-xs text-slate-600">
+                                    Dias:{" "}
+                                    {t.schedule_days
+                                      .map(
+                                        (d) =>
+                                          WEEKDAY_LABELS.find(
+                                            (w) => w.value === d
+                                          )?.short
+                                      )
+                                      .join(", ")}{" "}
+                                    às{" "}
+                                    <strong>
+                                      {parseScheduleTimesList(
+                                        t.schedule_time,
+                                        t.schedule_times
+                                      ).join(", ")}
+                                    </strong>{" "}
+                                    •{" "}
+                                    {t.post_format === "CAROUSEL"
+                                      ? `Carrossel (${t.slides_count} slides)`
+                                      : "Imagem Única"}{" "}
+                                    • {formatTargetsSummary(t.publish_targets)}
+                                  </p>
+
+                                  <p className="break-words text-[11px] text-slate-500">
+                                    Modo:{" "}
+                                    {t.approval_mode === "DRAFT"
+                                      ? "Aprovação Manual"
+                                      : "100% Automático"}{" "}
+                                    • Kit Visual:{" "}
+                                    {
+                                      topicPhotos.filter(
+                                        (p) => p.include_in_ai !== false
+                                      ).length
+                                    }
+                                    /{topicPhotos.length} foto(s) ativas
+                                    {normalizeVisualMode(t.ai_photo_mode) ===
+                                    "AI_FULL_CREATIVE"
+                                      ? (t.photo_usage_mode ||
+                                          "MULTI_REFERENCE") === "NO_PHOTO"
+                                        ? " (Sem foto — 100% Prompt)"
+                                        : (t.photo_usage_mode ||
+                                              "MULTI_REFERENCE") ===
+                                            "MULTI_REFERENCE"
+                                          ? " (Multi-Referência IA)"
+                                          : " (Fila 1 por post)"
+                                      : " (Fila sequencial em todas as fotos)"}
+                                  </p>
+
+                                  <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
                                     <button
                                       type="button"
-                                      onClick={() => loadTopicIntoEditor(t)}
-                                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-indigo-100 hover:text-indigo-700"
+                                      onClick={() => handleEditTopicFromCard(t)}
+                                      className="rounded-lg bg-slate-100 px-2 py-1.5 text-center text-xs font-bold text-slate-700 hover:bg-indigo-100 hover:text-indigo-700"
                                     >
                                       Editar
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={togglingTopicActiveId === t.id}
+                                      onClick={() =>
+                                        void handleToggleTopicActive(t)
+                                      }
+                                      className={`rounded-lg px-2 py-1.5 text-center text-xs font-bold transition disabled:opacity-50 ${
+                                        t.is_active
+                                          ? "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                          : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                      }`}
+                                      title={
+                                        t.is_active
+                                          ? "Pausar este assunto na agenda automática"
+                                          : "Ativar este assunto na agenda automática"
+                                      }
+                                    >
+                                      {togglingTopicActiveId === t.id
+                                        ? "..."
+                                        : t.is_active
+                                          ? "Pausar"
+                                          : "Ativar"}
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={() => requestDuplicateTopic(t)}
-                                      className="rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800 hover:bg-amber-100"
+                                      className="rounded-lg bg-amber-50 px-2 py-1.5 text-center text-xs font-bold text-amber-800 hover:bg-amber-100"
                                       title="Duplicar este assunto com confirmação"
                                     >
                                       Duplicar
@@ -6971,109 +7331,59 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                     <button
                                       type="button"
                                       onClick={() => handleDeleteTopic(t.id)}
-                                      className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                                      className="rounded-lg bg-rose-50 px-2 py-1.5 text-center text-xs font-bold text-rose-700 hover:bg-rose-100"
                                     >
                                       Excluir
                                     </button>
                                   </div>
                                 </div>
 
-                                {/* Kit Visual / Upload múltiplo de fotos para esse assunto */}
-                                <div className="mt-3 border-t border-slate-100 pt-3">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="text-[11px] font-bold text-slate-600">
-                                        Kit Visual do Assunto (até 6 ativas juntas na IA):
-                                      </span>
-                                      {topicPhotos.filter(
-                                        (p) => p.include_in_ai !== false
-                                      ).length > 6 && (
-                                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                                          Até 6 fotos ativas são escolhidas em rodízio aleatório por post
-                                        </span>
-                                      )}
-                                    </div>
-                                    <label className="cursor-pointer rounded-lg bg-cyan-50 px-2.5 py-1 text-[11px] font-bold text-cyan-800 hover:bg-cyan-100">
-                                      {uploadingPhotoTopicId === t.id
-                                        ? uploadingPhotoProgress ||
-                                          "Enviando ao R2..."
-                                        : "+ Subir Foto(s) Original(is)"}
-                                      <input
-                                        type="file"
-                                        accept="image/jpeg,image/png,image/webp,image/*"
-                                        multiple
-                                        className="hidden"
-                                        onChange={(e) => {
-                                          const files = e.target.files;
-                                          if (files && files.length > 0) {
-                                            void handleUploadTopicPhoto(
-                                              t.id,
-                                              Array.from(files)
-                                            );
-                                          }
-                                          e.target.value = "";
-                                        }}
-                                      />
-                                    </label>
-                                  </div>
-                                  <p className="mt-1.5 rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600">
-                                    <strong>Especificação recomendada:</strong>{" "}
-                                    {PHOTO_UPLOAD_SPEC_TEXT}
-                                  </p>
-                                  {topicPhotos.length > 0 && (() => {
-                                    const orderedPhotos = [...topicPhotos].sort(
-                                      (a, b) =>
-                                        new Date(a.created_at).getTime() -
-                                        new Date(b.created_at).getTime()
-                                    );
-                                    const activePhotoOrder = new Map<string, number>();
-                                    orderedPhotos
-                                      .filter((p) => p.include_in_ai !== false)
-                                      .forEach((p, i) =>
-                                        activePhotoOrder.set(p.id, i + 1)
-                                      );
-                                    return (
-                                      <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
-                                        {orderedPhotos.map((ph, phIdx) => {
-                                          const isActiveForAi =
-                                            ph.include_in_ai !== false;
-                                          const aiNum = activePhotoOrder.get(ph.id);
-                                          const roleShortLabel =
-                                            ph.role === "PRODUCT"
-                                              ? "Produto"
-                                              : ph.role === "BACKGROUND"
-                                                ? "Cenário"
-                                                : ph.role === "MODEL"
-                                                  ? "Pessoa"
-                                                  : "Ref.";
-                                          const openTopicPhotoLightbox = () =>
-                                            setLightboxState({
-                                              images: orderedPhotos.map(
-                                                (item) =>
-                                                  item.enhanced_url ||
-                                                  item.original_url
-                                              ),
-                                              title: `${t.title} — ${
-                                                ph.label ||
-                                                `Foto ${phIdx + 1}/${orderedPhotos.length} (${roleShortLabel})`
-                                              }`,
-                                              initialIndex: phIdx,
-                                            });
-                                          return (
-                                            <div
-                                              key={ph.id}
-                                              className={`flex flex-col overflow-hidden rounded-lg border bg-white p-1.5 transition ${
-                                                isActiveForAi
-                                                  ? "border-slate-200"
-                                                  : "border-slate-200/70 opacity-60"
-                                              }`}
-                                            >
-                                              <div className="group relative h-20 w-full overflow-hidden rounded bg-slate-100">
+                                {/* Kit Visual / Acordeão compacto para não alongar a lista */}
+                                {(() => {
+                                  const orderedPhotos = [...topicPhotos].sort(
+                                    (a, b) =>
+                                      new Date(a.created_at).getTime() -
+                                      new Date(b.created_at).getTime()
+                                  );
+                                  const isPhotosExpanded =
+                                    expandedPhotoTopicIds.includes(t.id);
+                                  const previewPhotos = orderedPhotos.slice(
+                                    0,
+                                    4
+                                  );
+                                  const extraPhotosCount = Math.max(
+                                    0,
+                                    orderedPhotos.length - previewPhotos.length
+                                  );
+                                  return (
+                                    <div className="mt-2.5 border-t border-slate-100 pt-2.5">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                          {previewPhotos.length > 0 && (
+                                            <div className="flex items-center gap-1">
+                                              {previewPhotos.map((ph, idx) => (
                                                 <button
+                                                  key={ph.id}
                                                   type="button"
-                                                  onClick={openTopicPhotoLightbox}
-                                                  title="Clique para ampliar a foto"
-                                                  className="block h-full w-full cursor-zoom-in"
+                                                  onClick={() =>
+                                                    setLightboxState({
+                                                      images: orderedPhotos.map(
+                                                        (item) =>
+                                                          item.enhanced_url ||
+                                                          item.original_url
+                                                      ),
+                                                      title: `${t.title} — Foto ${
+                                                        idx + 1
+                                                      }/${orderedPhotos.length}`,
+                                                      initialIndex: idx,
+                                                    })
+                                                  }
+                                                  title="Ampliar foto"
+                                                  className={`h-7 w-7 overflow-hidden rounded border bg-slate-100 ${
+                                                    ph.include_in_ai !== false
+                                                      ? "border-slate-200"
+                                                      : "border-slate-200 opacity-50"
+                                                  }`}
                                                 >
                                                   {/* eslint-disable-next-line @next/next/no-img-element */}
                                                   <img
@@ -7081,158 +7391,348 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                                       ph.enhanced_url ||
                                                       ph.original_url
                                                     }
-                                                    alt={ph.label || "Foto do assunto"}
-                                                    className="h-full w-full object-cover transition group-hover:scale-105"
+                                                    alt={
+                                                      ph.label ||
+                                                      "Miniatura do assunto"
+                                                    }
+                                                    className="h-full w-full object-cover"
                                                   />
                                                 </button>
-                                                <span className="pointer-events-none absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-bold text-white">
-                                                  {aiNum ? `#${aiNum} • ` : ""}
-                                                  {roleShortLabel}
-                                                </span>
-                                                <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-slate-900/75 px-1 text-[9px] text-white">
-                                                  {ph.times_used}x
-                                                </span>
-                                                <button
-                                                  type="button"
-                                                  onClick={openTopicPhotoLightbox}
-                                                  title="Ampliar foto"
-                                                  aria-label="Ampliar foto"
-                                                  className="absolute bottom-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/80 text-white shadow-sm transition hover:bg-indigo-600"
-                                                >
-                                                  <svg
-                                                    xmlns="http://www.w3.org/2000/svg"
-                                                    viewBox="0 0 24 24"
-                                                    fill="none"
-                                                    stroke="currentColor"
-                                                    strokeWidth="2.4"
-                                                    strokeLinecap="round"
-                                                    strokeLinejoin="round"
-                                                    className="h-3 w-3"
-                                                  >
-                                                    <circle cx="11" cy="11" r="7" />
-                                                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                                                  </svg>
-                                                </button>
+                                              ))}
+                                              {extraPhotosCount > 0 && (
                                                 <button
                                                   type="button"
                                                   onClick={() =>
-                                                    handleDeleteTopicPhoto(ph.id)
-                                                  }
-                                                  title="Excluir foto"
-                                                  className="absolute right-1 top-1 rounded bg-rose-600 px-1.5 py-0.5 text-[9px] font-bold text-white hover:bg-rose-700"
-                                                >
-                                                  ×
-                                                </button>
-                                              </div>
-                                              {ph.label && (
-                                                <p
-                                                  className="mt-1 truncate text-[10px] font-semibold text-slate-700"
-                                                  title={ph.label}
-                                                >
-                                                  {ph.label}
-                                                </p>
-                                              )}
-                                              <div className="mt-1 flex items-center justify-between gap-1">
-                                                <button
-                                                  type="button"
-                                                  disabled={savingPhotoMeta}
-                                                  onClick={() =>
-                                                    void handleUpdateTopicPhoto(
-                                                      ph.id,
-                                                      { includeInAi: !isActiveForAi }
+                                                    toggleTopicPhotosAccordion(
+                                                      t.id
                                                     )
                                                   }
-                                                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
-                                                    isActiveForAi
-                                                      ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                                                      : "bg-slate-100 text-slate-500 hover:bg-slate-200"
-                                                  }`}
+                                                  className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-200"
                                                 >
-                                                  {isActiveForAi
-                                                    ? "Ativa na IA"
-                                                    : "Pausada"}
+                                                  +{extraPhotosCount}
                                                 </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() =>
-                                                    editingPhotoId === ph.id
-                                                      ? setEditingPhotoId(null)
-                                                      : handleStartEditTopicPhoto(
-                                                          ph
-                                                        )
-                                                  }
-                                                  className="rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 hover:bg-indigo-100"
-                                                >
-                                                  {editingPhotoId === ph.id
-                                                    ? "Fechar"
-                                                    : "Etiqueta"}
-                                                </button>
-                                              </div>
-                                              {editingPhotoId === ph.id && (
-                                                <div className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5">
-                                                  <select
-                                                    value={editingPhotoRole}
-                                                    onChange={(e) =>
-                                                      setEditingPhotoRole(
-                                                        e.target
-                                                          .value as TopicPhotoRole
-                                                      )
-                                                    }
-                                                    className="w-full rounded border border-slate-200 px-1.5 py-1 text-[10px] font-semibold"
-                                                  >
-                                                    <option value="PRODUCT">
-                                                      Produto
-                                                    </option>
-                                                    <option value="MODEL">
-                                                      Pessoa / Modelo
-                                                    </option>
-                                                    <option value="BACKGROUND">
-                                                      Fundo / Cenário
-                                                    </option>
-                                                    <option value="REFERENCE">
-                                                      Referência Geral
-                                                    </option>
-                                                  </select>
-                                                  <input
-                                                    type="text"
-                                                    value={editingPhotoLabel}
-                                                    onChange={(e) =>
-                                                      setEditingPhotoLabel(
-                                                        e.target.value
-                                                      )
-                                                    }
-                                                    placeholder="Ex: no pé, lateral, vitrine..."
-                                                    maxLength={60}
-                                                    className="w-full rounded border border-slate-200 px-1.5 py-1 text-[10px]"
-                                                  />
-                                                  <button
-                                                    type="button"
-                                                    disabled={savingPhotoMeta}
-                                                    onClick={() =>
-                                                      void handleUpdateTopicPhoto(
-                                                        ph.id,
-                                                        {
-                                                          role: editingPhotoRole,
-                                                          label:
-                                                            editingPhotoLabel,
-                                                        }
-                                                      )
-                                                    }
-                                                    className="w-full rounded bg-indigo-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
-                                                  >
-                                                    {savingPhotoMeta
-                                                      ? "Salvando..."
-                                                      : "Salvar"}
-                                                  </button>
-                                                </div>
                                               )}
                                             </div>
-                                          );
-                                        })}
+                                          )}
+
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              toggleTopicPhotosAccordion(t.id)
+                                            }
+                                            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                                          >
+                                            {orderedPhotos.length === 0
+                                              ? isPhotosExpanded
+                                                ? "Ocultar detalhes ▲"
+                                                : "Sem fotos (Detalhes ▼)"
+                                              : isPhotosExpanded
+                                                ? `Ocultar Fotos (${orderedPhotos.length}) ▲`
+                                                : `Gerenciar Fotos (${orderedPhotos.length}) ▼`}
+                                          </button>
+                                        </div>
+
+                                        <label className="cursor-pointer rounded-lg bg-cyan-50 px-2.5 py-1 text-[11px] font-bold text-cyan-800 hover:bg-cyan-100">
+                                          {uploadingPhotoTopicId === t.id
+                                            ? uploadingPhotoProgress ||
+                                              "Enviando ao R2..."
+                                            : "+ Subir Foto(s)"}
+                                          <input
+                                            type="file"
+                                            accept="image/jpeg,image/png,image/webp,image/*"
+                                            multiple
+                                            className="hidden"
+                                            onChange={(e) => {
+                                              const files = e.target.files;
+                                              if (files && files.length > 0) {
+                                                void handleUploadTopicPhoto(
+                                                  t.id,
+                                                  Array.from(files)
+                                                );
+                                              }
+                                              e.target.value = "";
+                                            }}
+                                          />
+                                        </label>
                                       </div>
-                                    );
-                                  })()}
-                                </div>
+
+                                      {isPhotosExpanded && (
+                                        <div className="mt-2.5 space-y-2 border-t border-slate-100 pt-2">
+                                          {orderedPhotos.filter(
+                                            (p) => p.include_in_ai !== false
+                                          ).length > 6 && (
+                                            <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                              Até 6 fotos ativas são escolhidas
+                                              em rodízio aleatório por post
+                                            </span>
+                                          )}
+                                          <p className="rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600">
+                                            <strong>
+                                              Especificação recomendada:
+                                            </strong>{" "}
+                                            {PHOTO_UPLOAD_SPEC_TEXT}
+                                          </p>
+                                          {orderedPhotos.length > 0 && (() => {
+                                            const activePhotoOrder = new Map<
+                                              string,
+                                              number
+                                            >();
+                                            orderedPhotos
+                                              .filter(
+                                                (p) => p.include_in_ai !== false
+                                              )
+                                              .forEach((p, i) =>
+                                                activePhotoOrder.set(p.id, i + 1)
+                                              );
+                                            return (
+                                              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
+                                                {orderedPhotos.map(
+                                                  (ph, phIdx) => {
+                                                    const isActiveForAi =
+                                                      ph.include_in_ai !== false;
+                                                    const aiNum =
+                                                      activePhotoOrder.get(ph.id);
+                                                    const roleShortLabel =
+                                                      ph.role === "PRODUCT"
+                                                        ? "Produto"
+                                                        : ph.role ===
+                                                            "BACKGROUND"
+                                                          ? "Cenário"
+                                                          : ph.role === "MODEL"
+                                                            ? "Pessoa"
+                                                            : "Ref.";
+                                                    const openTopicPhotoLightbox =
+                                                      () =>
+                                                        setLightboxState({
+                                                          images:
+                                                            orderedPhotos.map(
+                                                              (item) =>
+                                                                item.enhanced_url ||
+                                                                item.original_url
+                                                            ),
+                                                          title: `${t.title} — ${
+                                                            ph.label ||
+                                                            `Foto ${phIdx + 1}/${
+                                                              orderedPhotos.length
+                                                            } (${roleShortLabel})`
+                                                          }`,
+                                                          initialIndex: phIdx,
+                                                        });
+                                                    return (
+                                                      <div
+                                                        key={ph.id}
+                                                        className={`flex flex-col overflow-hidden rounded-lg border bg-white p-1.5 transition ${
+                                                          isActiveForAi
+                                                            ? "border-slate-200"
+                                                            : "border-slate-200/70 opacity-60"
+                                                        }`}
+                                                      >
+                                                        <div className="group relative h-20 w-full overflow-hidden rounded bg-slate-100">
+                                                          <button
+                                                            type="button"
+                                                            onClick={
+                                                              openTopicPhotoLightbox
+                                                            }
+                                                            title="Clique para ampliar a foto"
+                                                            className="block h-full w-full cursor-zoom-in"
+                                                          >
+                                                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                            <img
+                                                              src={
+                                                                ph.enhanced_url ||
+                                                                ph.original_url
+                                                              }
+                                                              alt={
+                                                                ph.label ||
+                                                                "Foto do assunto"
+                                                              }
+                                                              className="h-full w-full object-cover transition group-hover:scale-105"
+                                                            />
+                                                          </button>
+                                                          <span className="pointer-events-none absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                                            {aiNum
+                                                              ? `#${aiNum} • `
+                                                              : ""}
+                                                            {roleShortLabel}
+                                                          </span>
+                                                          <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-slate-900/75 px-1 text-[9px] text-white">
+                                                            {ph.times_used}x
+                                                          </span>
+                                                          <button
+                                                            type="button"
+                                                            onClick={
+                                                              openTopicPhotoLightbox
+                                                            }
+                                                            title="Ampliar foto"
+                                                            aria-label="Ampliar foto"
+                                                            className="absolute bottom-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/80 text-white shadow-sm transition hover:bg-indigo-600"
+                                                          >
+                                                            <svg
+                                                              xmlns="http://www.w3.org/2000/svg"
+                                                              viewBox="0 0 24 24"
+                                                              fill="none"
+                                                              stroke="currentColor"
+                                                              strokeWidth="2.4"
+                                                              strokeLinecap="round"
+                                                              strokeLinejoin="round"
+                                                              className="h-3 w-3"
+                                                            >
+                                                              <circle
+                                                                cx="11"
+                                                                cy="11"
+                                                                r="7"
+                                                              />
+                                                              <line
+                                                                x1="21"
+                                                                y1="21"
+                                                                x2="16.65"
+                                                                y2="16.65"
+                                                              />
+                                                            </svg>
+                                                          </button>
+                                                          <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                              handleDeleteTopicPhoto(
+                                                                ph.id
+                                                              )
+                                                            }
+                                                            title="Excluir foto"
+                                                            className="absolute right-1 top-1 rounded bg-rose-600 px-1.5 py-0.5 text-[9px] font-bold text-white hover:bg-rose-700"
+                                                          >
+                                                            ×
+                                                          </button>
+                                                        </div>
+                                                        {ph.label && (
+                                                          <p
+                                                            className="mt-1 truncate text-[10px] font-semibold text-slate-700"
+                                                            title={ph.label}
+                                                          >
+                                                            {ph.label}
+                                                          </p>
+                                                        )}
+                                                        <div className="mt-1 flex items-center justify-between gap-1">
+                                                          <button
+                                                            type="button"
+                                                            disabled={
+                                                              savingPhotoMeta
+                                                            }
+                                                            onClick={() =>
+                                                              void handleUpdateTopicPhoto(
+                                                                ph.id,
+                                                                {
+                                                                  includeInAi:
+                                                                    !isActiveForAi,
+                                                                }
+                                                              )
+                                                            }
+                                                            className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                                              isActiveForAi
+                                                                ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                                                : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                                                            }`}
+                                                          >
+                                                            {isActiveForAi
+                                                              ? "Ativa na IA"
+                                                              : "Pausada"}
+                                                          </button>
+                                                          <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                              editingPhotoId ===
+                                                              ph.id
+                                                                ? setEditingPhotoId(
+                                                                    null
+                                                                  )
+                                                                : handleStartEditTopicPhoto(
+                                                                    ph
+                                                                  )
+                                                            }
+                                                            className="rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 hover:bg-indigo-100"
+                                                          >
+                                                            {editingPhotoId ===
+                                                            ph.id
+                                                              ? "Fechar"
+                                                              : "Etiqueta"}
+                                                          </button>
+                                                        </div>
+                                                        {editingPhotoId ===
+                                                          ph.id && (
+                                                          <div className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5">
+                                                            <select
+                                                              value={
+                                                                editingPhotoRole
+                                                              }
+                                                              onChange={(e) =>
+                                                                setEditingPhotoRole(
+                                                                  e.target
+                                                                    .value as TopicPhotoRole
+                                                                )
+                                                              }
+                                                              className="w-full rounded border border-slate-200 px-1.5 py-1 text-[10px] font-semibold"
+                                                            >
+                                                              <option value="PRODUCT">
+                                                                Produto
+                                                              </option>
+                                                              <option value="MODEL">
+                                                                Pessoa / Modelo
+                                                              </option>
+                                                              <option value="BACKGROUND">
+                                                                Fundo / Cenário
+                                                              </option>
+                                                              <option value="REFERENCE">
+                                                                Referência Geral
+                                                              </option>
+                                                            </select>
+                                                            <input
+                                                              type="text"
+                                                              value={
+                                                                editingPhotoLabel
+                                                              }
+                                                              onChange={(e) =>
+                                                                setEditingPhotoLabel(
+                                                                  e.target.value
+                                                                )
+                                                              }
+                                                              placeholder="Ex: no pé, lateral, vitrine..."
+                                                              maxLength={60}
+                                                              className="w-full rounded border border-slate-200 px-1.5 py-1 text-[10px]"
+                                                            />
+                                                            <button
+                                                              type="button"
+                                                              disabled={
+                                                                savingPhotoMeta
+                                                              }
+                                                              onClick={() =>
+                                                                void handleUpdateTopicPhoto(
+                                                                  ph.id,
+                                                                  {
+                                                                    role: editingPhotoRole,
+                                                                    label:
+                                                                      editingPhotoLabel,
+                                                                  }
+                                                                )
+                                                              }
+                                                              className="w-full rounded bg-indigo-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                                            >
+                                                              {savingPhotoMeta
+                                                                ? "Salvando..."
+                                                                : "Salvar"}
+                                                            </button>
+                                                          </div>
+                                                        )}
+                                                      </div>
+                                                    );
+                                                  }
+                                                )}
+                                              </div>
+                                            );
+                                          })()}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             );
                           })
@@ -7264,6 +7764,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               )}
                             </div>
                           )}
+                        </div>
                       </>
                     );
                   })()}
@@ -7271,9 +7772,31 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
 
                 {/* Editor de Assunto */}
                 <form
+                  ref={topicEditorRef}
                   onSubmit={handleSaveTopic}
-                  className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6 lg:col-span-7"
+                  className={`${
+                    mobileTopicsPane === "list" ? "hidden lg:block" : "block"
+                  } min-w-0 max-w-full space-y-4 overflow-x-clip rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6 lg:col-span-7`}
                 >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5 lg:hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileTopicsPane("list");
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      ← Voltar para Lista
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingTopic || !hasAllMandatoryIntegrations}
+                      className="rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-extrabold text-white disabled:opacity-50"
+                    >
+                      {savingTopic ? "Salvando..." : "Salvar"}
+                    </button>
+                  </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-extrabold text-slate-900">
                       {editingTopicId
@@ -7297,7 +7820,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                    <div>
+                    <div className="min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <label className="block text-xs font-bold text-slate-600">
                           Categoria (Obrigatório)
@@ -7370,7 +7893,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         />
                       )}
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-slate-600">
                         Assunto / Produto para a IA
                       </label>
@@ -7379,10 +7902,10 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         onChange={(e) => setTopicTitle(e.target.value)}
                         required
                         placeholder="Ex: Sapato Social de Couro ou Landing Pages"
-                        className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
+                        className="mt-1 w-full min-w-0 rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
                       />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-slate-600">
                         Preço / Condição na Arte (Opcional)
                       </label>
@@ -7390,7 +7913,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         value={topicPrice}
                         onChange={(e) => setTopicPrice(e.target.value)}
                         placeholder="Ex: 12x de R$149,90 ou A partir de R$99"
-                        className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
+                        className="mt-1 w-full min-w-0 rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
                       />
                     </div>
                   </div>
@@ -7518,7 +8041,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
 
                   {/* Formato e Automação */}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-slate-600">
                         Formato
                       </label>
@@ -7527,7 +8050,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         onChange={(e) =>
                           setTopicFormat(e.target.value as PostFormat)
                         }
-                        className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold"
+                        className="mt-1 w-full min-w-0 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold"
                       >
                         <option value="SINGLE">Imagem Única</option>
                         <option value="CAROUSEL">Carrossel</option>
@@ -7535,7 +8058,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </div>
 
                     {topicFormat === "CAROUSEL" && (
-                      <div>
+                      <div className="min-w-0">
                         <label className="block text-xs font-bold text-slate-600">
                           Qtd. Slides (2-8)
                         </label>
@@ -7547,12 +8070,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           onChange={(e) =>
                             setTopicSlides(Number(e.target.value))
                           }
-                          className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold"
+                          className="mt-1 w-full min-w-0 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold"
                         />
                       </div>
                     )}
 
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-slate-600">
                         Automação
                       </label>
@@ -7561,7 +8084,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         onChange={(e) =>
                           setTopicApproval(e.target.value as ApprovalMode)
                         }
-                        className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold"
+                        className="mt-1 w-full min-w-0 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold"
                       >
                         <option value="AUTO">100% Automático</option>
                         <option value="DRAFT">Aprovar Antes (Rascunho)</option>
@@ -7604,7 +8127,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         onChange={(e) =>
                           setTopicPhotoMode(e.target.value as AIPhotoMode)
                         }
-                        className="w-full max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 sm:w-auto"
+                        className="w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
                       >
                         <option value="RAW_ART">
                           1 - Arte Pronta Enviada (Publicar imagem limpa sem textos)
@@ -7640,7 +8163,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       )}
                     </p>
                     {topicPhotoMode === "AI_FULL_CREATIVE" && (
-                      <div className="rounded-lg border border-cyan-200/80 bg-white/80 p-2.5">
+                      <div className="min-w-0 max-w-full rounded-lg border border-cyan-200/80 bg-white/80 p-2.5">
                         <label className="block text-[11px] font-bold text-cyan-900">
                           Uso das Fotos do Assunto na IA
                         </label>
@@ -7651,16 +8174,16 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               e.target.value as TopicPhotoUsageMode
                             )
                           }
-                          className="mt-1 w-full rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                          className="mt-1 w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
                         >
                           <option value="MULTI_REFERENCE">
-                            Multi-Referência para IA — Enviar até 6 fotos ativas juntas (ou gerar do zero se não houver foto)
+                            Multi-Referência (até 6 fotos ativas ou do zero)
                           </option>
                           <option value="SINGLE_QUEUE">
-                            Fila sem Repetição — Usar apenas 1 foto diferente do assunto por postagem
+                            Fila sem Repetição (1 foto diferente por post)
                           </option>
                           <option value="NO_PHOTO">
-                            Sem anexar foto — Gerar toda a imagem 100% do zero apenas pelo Prompt
+                            Sem anexar foto (gerar 100% pelo Prompt)
                           </option>
                         </select>
                       </div>
@@ -7749,6 +8272,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </button>
                   </div>
                 </form>
+              </div>
               </div>
             )}
 
@@ -10826,7 +11350,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                 >
                                   {p.status === "PENDING_APPROVAL"
                                     ? "Visualizar & Editar Rascunho"
-                                    : "Visualizar / Reabrir no Estúdio"}
+                                    : "Visualizar"}
                                 </button>
                                 {p.status === "PUBLISHED" &&
                                   (p.ig_post_id || p.fb_post_id) && (
@@ -10835,7 +11359,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       onClick={() => void handleOpenBoostModal(p)}
                                       className="rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs hover:opacity-95"
                                     >
-                                      Impulsionar / Criar Campanha
+                                      Criar Campanha
                                     </button>
                                   )}
                                 {p.status === "PUBLISHED" && (
@@ -10852,27 +11376,27 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                   />
                                 )}
                                 {p.status === "PENDING_APPROVAL" && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={approvingPostId === p.id}
-                                      onClick={() => handleApproveDraft(p.id)}
-                                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
-                                    >
-                                      {approvingPostId === p.id
-                                        ? "Publicando..."
-                                        : "Aprovar e Publicar"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={deletingPostId === p.id}
-                                      onClick={() => handleDeleteDraft(p.id)}
-                                      className="ml-auto rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
-                                    >
-                                      Excluir
-                                    </button>
-                                  </>
+                                  <button
+                                    type="button"
+                                    disabled={approvingPostId === p.id}
+                                    onClick={() => handleApproveDraft(p.id)}
+                                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                  >
+                                    {approvingPostId === p.id
+                                      ? "Publicando..."
+                                      : "Aprovar e Publicar"}
+                                  </button>
                                 )}
+                                <button
+                                  type="button"
+                                  disabled={deletingPostId === p.id}
+                                  onClick={() => openDeletePostModal(p)}
+                                  className="ml-auto rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                                >
+                                  {deletingPostId === p.id
+                                    ? "Excluindo..."
+                                    : "Excluir"}
+                                </button>
                               </div>
                             </div>
                           ))}
@@ -11535,6 +12059,341 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
           </div>
         </div>
       )}
+
+      {deletePostModalState && (() => {
+        const {
+          post,
+          deleteFacebook,
+          deleteInstagram,
+          deleteR2,
+          deleteOwnUnusedMedia,
+          confirmed,
+        } = deletePostModalState;
+        const isBusy = deletingPostId === post.id;
+        const hasRealIg = Boolean(
+          post.ig_post_id?.trim() &&
+            !/^(?:MANUAL_|FAKE_|LOCAL_|MOCK_)/i.test(post.ig_post_id.trim())
+        );
+        const hasRealFb = Boolean(
+          post.fb_post_id?.trim() &&
+            !/^(?:MANUAL_|FAKE_|LOCAL_|MOCK_)/i.test(post.fb_post_id.trim())
+        );
+        const hasRealTikTok = Boolean(
+          post.tiktok_post_id?.trim() &&
+            !/^(?:MANUAL_|FAKE_|LOCAL_|MOCK_)/i.test(post.tiktok_post_id.trim())
+        );
+        const canDeleteInMeta = hasRealIg || hasRealFb;
+        const socialMasterChecked =
+          (hasRealFb && deleteFacebook) || (hasRealIg && deleteInstagram);
+        const hasAnyMedia = Boolean(
+          (post.image_urls_json && post.image_urls_json.length > 0) ||
+            (post.story_image_urls_json &&
+              post.story_image_urls_json.length > 0) ||
+            (post.content_json?.story_image_urls &&
+              post.content_json.story_image_urls.length > 0) ||
+            post.content_json?.video_url ||
+            post.content_json?.enhanced_photo_url ||
+            post.content_json?.original_photo_url
+        );
+
+        return (
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Excluir publicação permanentemente"
+            onClick={() => {
+              if (!isBusy) setDeletePostModalState(null);
+            }}
+          >
+            <div
+              className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-rose-200 bg-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Cabeçalho idêntico ao DoubleConfirmDeleteModal */}
+              <div className="shrink-0 border-b border-rose-100 bg-rose-50/80 px-5 py-4">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-base text-rose-700">
+                    ⚠️
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-block rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-rose-800">
+                      Dupla Confirmação Obrigatória
+                    </span>
+                    <h3 className="mt-1 text-sm font-extrabold text-slate-900">
+                      Excluir publicação permanentemente
+                    </h3>
+                  </div>
+                </div>
+              </div>
+
+              {/* Conteúdo rolável no padrão do sistema */}
+              <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-5 text-xs leading-relaxed text-slate-700">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Item selecionado
+                    </p>
+                    <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                      {post.status === "PENDING_APPROVAL"
+                        ? "RASCUNHO PENDENTE"
+                        : post.status}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 break-words font-extrabold text-slate-900">
+                    {post.headline || "Publicação do histórico"}
+                  </p>
+                  <p className="mt-1 break-all font-mono text-[10px] text-slate-500">
+                    IG: {post.ig_post_id || "—"} | FB: {post.fb_post_id || "—"} | TikTok:{" "}
+                    {post.tiktok_post_id || "—"}
+                  </p>
+                </div>
+
+                <p className="text-slate-600">
+                  A publicação será removida permanentemente do seu{" "}
+                  <strong>Histórico de Posts</strong> no PilotFlow. Marque abaixo
+                  o que deseja excluir também nas redes sociais e no Cloudflare R2:
+                </p>
+
+                {/* Seletor 1: Redes Sociais (sempre visível) */}
+                <div
+                  className={`rounded-xl border p-3 transition ${
+                    canDeleteInMeta
+                      ? "border-slate-200 bg-slate-50/80"
+                      : "border-slate-200/80 bg-slate-50/50 opacity-80"
+                  }`}
+                >
+                  <label
+                    className={`flex items-start gap-2.5 ${
+                      canDeleteInMeta ? "cursor-pointer" : "cursor-not-allowed"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={socialMasterChecked}
+                      disabled={isBusy || !canDeleteInMeta}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setDeletePostModalState((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                deleteFacebook: hasRealFb ? checked : false,
+                                deleteInstagram: hasRealIg ? checked : false,
+                              }
+                            : prev
+                        );
+                      }}
+                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-indigo-600 disabled:cursor-not-allowed"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <strong className="text-slate-900">
+                          1. Excluir também nas redes sociais
+                        </strong>
+                        {!canDeleteInMeta && !hasRealTikTok && (
+                          <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                            Não publicada externamente
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-slate-600">
+                        {canDeleteInMeta
+                          ? "Selecione em quais redes deseja tentar a remoção automática via Meta Graph API:"
+                          : hasRealTikTok
+                            ? "Publicação enviada apenas para o TikTok."
+                            : "Este registro ainda não foi publicado no Facebook/Instagram (rascunho ou erro)."}
+                      </p>
+
+                      {canDeleteInMeta && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {hasRealFb && (
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800">
+                              <input
+                                type="checkbox"
+                                checked={deleteFacebook}
+                                disabled={isBusy}
+                                onChange={(e) =>
+                                  setDeletePostModalState((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          deleteFacebook: e.target.checked,
+                                        }
+                                      : prev
+                                  )
+                                }
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                              />
+                              Facebook (DELETE API)
+                            </label>
+                          )}
+                          {hasRealIg && (
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800">
+                              <input
+                                type="checkbox"
+                                checked={deleteInstagram}
+                                disabled={isBusy}
+                                onChange={(e) =>
+                                  setDeletePostModalState((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          deleteInstagram: e.target.checked,
+                                        }
+                                      : prev
+                                  )
+                                }
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                              />
+                              Instagram (Graph API*)
+                            </label>
+                          )}
+                        </div>
+                      )}
+
+                      {hasRealTikTok && (
+                        <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-semibold text-amber-900">
+                          TikTok: a API oficial pública não permite excluir
+                          publicações por terceiros — remova manualmente no app
+                          do TikTok.
+                        </p>
+                      )}
+                    </div>
+                  </label>
+                </div>
+
+                {/* Seletor 2: Cloudflare R2 padrão (sempre visível) */}
+                <label
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 transition ${
+                    hasAnyMedia
+                      ? "cursor-pointer border-slate-200 bg-slate-50/80 hover:border-indigo-200"
+                      : "cursor-not-allowed border-slate-200/80 bg-slate-50/50 opacity-75"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={deleteR2}
+                    disabled={isBusy || !hasAnyMedia}
+                    onChange={(e) =>
+                      setDeletePostModalState((prev) =>
+                        prev ? { ...prev, deleteR2: e.target.checked } : prev
+                      )
+                    }
+                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-indigo-600 disabled:cursor-not-allowed"
+                  />
+                  <span className="min-w-0 flex-1 space-y-1">
+                    <span className="flex flex-wrap items-center justify-between gap-1.5">
+                      <strong className="text-slate-900">
+                        2. Excluir mídias deste post no Cloudflare R2
+                      </strong>
+                      {!hasAnyMedia && (
+                        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                          Sem mídias no R2
+                        </span>
+                      )}
+                    </span>
+                    <span className="block text-[11px] leading-relaxed text-slate-600">
+                      Apaga imagens, stories e vídeos que não estejam vinculados
+                      a assuntos ativos — e também remove fotos cujo{" "}
+                      <strong>assunto esteja pausado</strong> (protege fotos em
+                      assuntos ativos, logos e campanhas em veiculação).
+                    </span>
+                  </span>
+                </label>
+
+                {/* Seletor 3: Imagem própria sem veiculação (sempre visível) */}
+                <label
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 transition ${
+                    hasAnyMedia
+                      ? "cursor-pointer border-slate-200 bg-slate-50/80 hover:border-amber-300"
+                      : "cursor-not-allowed border-slate-200/80 bg-slate-50/50 opacity-75"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={deleteOwnUnusedMedia}
+                    disabled={isBusy || !hasAnyMedia}
+                    onChange={(e) =>
+                      setDeletePostModalState((prev) =>
+                        prev
+                          ? { ...prev, deleteOwnUnusedMedia: e.target.checked }
+                          : prev
+                      )
+                    }
+                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-amber-600 disabled:cursor-not-allowed"
+                  />
+                  <span className="min-w-0 flex-1 space-y-1">
+                    <span className="flex flex-wrap items-center justify-between gap-1.5">
+                      <strong className="text-slate-900">
+                        3. Excluir também imagem própria sem veiculação no R2
+                      </strong>
+                      {!hasAnyMedia && (
+                        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                          Sem mídias no R2
+                        </span>
+                      )}
+                    </span>
+                    <span className="block text-[11px] leading-relaxed text-slate-600">
+                      Exclui do R2 a foto própria/original deste post caso ela{" "}
+                      <strong>não esteja vinculada a nenhum assunto ativo</strong>{" "}
+                      e <strong>não esteja em veiculação de campanha</strong>.
+                      Se pertencer a um assunto ativo, ela será preservada
+                      intacta para não quebrar (404); se o assunto estiver
+                      pausado, poderá ser removida.
+                    </span>
+                  </span>
+                </label>
+
+                {deletePostModalState.modalError && (
+                  <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs font-bold text-rose-900">
+                    {deletePostModalState.modalError}
+                  </div>
+                )}
+
+                {/* Dupla confirmação no padrão exato do DoubleConfirmDeleteModal */}
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50/60 p-3 text-xs font-bold text-rose-950">
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    disabled={isBusy}
+                    onChange={(e) =>
+                      setDeletePostModalState((prev) =>
+                        prev ? { ...prev, confirmed: e.target.checked } : prev
+                      )
+                    }
+                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-rose-300 text-rose-600 focus:ring-rose-500 disabled:cursor-not-allowed"
+                  />
+                  <span>
+                    Sim, tenho certeza e desejo confirmar esta exclusão
+                    permanente conforme as opções marcadas acima.
+                  </span>
+                </label>
+              </div>
+
+              {/* Rodapé idêntico ao DoubleConfirmDeleteModal */}
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/80 px-5 py-3.5">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setDeletePostModalState(null)}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy || !confirmed}
+                  onClick={() => void confirmDeletePostFromModal()}
+                  className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:bg-rose-200 disabled:text-rose-500"
+                >
+                  {isBusy ? "Excluindo..." : "Excluir Publicação"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <DoubleConfirmDeleteModal
         request={deleteConfirmRequest}

@@ -8,6 +8,8 @@ import {
 import { validateProviderApiKey } from "@/lib/ai-key-validator";
 import {
   buildVertical916FromFeedUrl,
+  deleteMetaPublishedPosts,
+  deleteR2AssetsByUrls,
   inspectMetaTokenValidity,
   MAX_ORIGINAL_PHOTO_UPLOAD_BYTES,
   optimizeOriginalPhotoForR2,
@@ -35,12 +37,16 @@ import {
   deleteTopicCategory,
   deleteTopicPhoto,
   EmailNotConfirmedError,
+  getBrandSettings,
   getCompanyById,
   getCompanySecrets,
   getCompanyWorkspace,
   getDatabaseMode,
+  getPostRecordById,
   getSuperAdminSnapshot,
   incrementCompanyPostUsage,
+  listAdCampaignAdsByCompany,
+  listAdCampaignsByCompany,
   listPhotosByCompany,
   listPostsHistory,
   listTopicCategories,
@@ -1077,6 +1083,61 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    if (action === "toggle_topic_active") {
+      const topicId = String(body.topicId || "").trim();
+      if (!topicId) {
+        return NextResponse.json(
+          { error: "Informe topicId para alterar o status." },
+          { status: 400 }
+        );
+      }
+      const topics = await listTopicsByCompany(targetCompanyId);
+      const source = topics.find((t) => t.id === topicId);
+      if (!source) {
+        return NextResponse.json(
+          { error: "Assunto não encontrado." },
+          { status: 404 }
+        );
+      }
+      const nextActive =
+        typeof body.isActive === "boolean" ? body.isActive : !source.is_active;
+      const updatedTopic = await upsertTopic(
+        targetCompanyId,
+        {
+          id: source.id,
+          category_name: source.category_name?.trim() || "Geral",
+          title: source.title,
+          niche_template: source.niche_template || "custom",
+          prompt_instructions: source.prompt_instructions || "",
+          offer_price: source.offer_price ?? null,
+          benefits_json: Array.isArray(source.benefits_json)
+            ? source.benefits_json
+            : [],
+          post_format: source.post_format === "CAROUSEL" ? "CAROUSEL" : "SINGLE",
+          slides_count: source.slides_count || 1,
+          aspect_ratio: source.aspect_ratio || "1:1",
+          approval_mode: source.approval_mode === "DRAFT" ? "DRAFT" : "AUTO",
+          ai_photo_mode: source.ai_photo_mode || "NONE",
+          ai_photo_prompt: source.ai_photo_prompt ?? null,
+          photo_usage_mode: source.photo_usage_mode ?? undefined,
+          preferred_text_ai: source.preferred_text_ai ?? null,
+          preferred_text_model: source.preferred_text_model ?? null,
+          preferred_image_ai: source.preferred_image_ai ?? null,
+          preferred_image_model: source.preferred_image_model ?? null,
+          publish_to_stories: Boolean(source.publish_to_stories),
+          publish_targets: source.publish_targets,
+          schedule_days: Array.isArray(source.schedule_days)
+            ? source.schedule_days
+            : [1, 3, 5],
+          schedule_times: source.schedule_times,
+          schedule_time: source.schedule_time || "10:00",
+          is_active: nextActive,
+        },
+        session.userId
+      );
+      return NextResponse.json({ topic: updatedTopic });
+    }
+
     if (action === "upload_topic_photo") {
       const topicId = String(body.topicId || "");
       const aiPromptUsed =
@@ -1465,16 +1526,296 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ post: savedDraft });
     }
 
-    if (action === "delete_draft_post") {
-      const postId = String(body.postId || "");
+    if (action === "delete_draft_post" || action === "delete_post") {
+      const postId = String(body.postId || "").trim();
       if (!postId) {
         return NextResponse.json(
-          { error: "ID do rascunho não informado." },
+          { error: "ID da publicação não informado." },
           { status: 400 }
         );
       }
+
+      const deleteSocial = Boolean(body.deleteSocial);
+      const deleteFacebook =
+        typeof body.deleteFacebook === "boolean"
+          ? body.deleteFacebook
+          : deleteSocial;
+      const deleteInstagram =
+        typeof body.deleteInstagram === "boolean"
+          ? body.deleteInstagram
+          : deleteSocial;
+      const deleteR2 = Boolean(body.deleteR2);
+      const deleteOwnUnusedMedia = Boolean(body.deleteOwnUnusedMedia);
+
+      const post = await getPostRecordById(targetCompanyId, postId);
+      if (!post) {
+        await deletePostRecord(targetCompanyId, postId, session.userId);
+        return NextResponse.json({ ok: true });
+      }
+
+      const [adCampaigns, adAds] = await Promise.all([
+        listAdCampaignsByCompany(targetCompanyId),
+        listAdCampaignAdsByCompany(targetCompanyId),
+      ]);
+
+      const postCandidateUrls = Array.from(
+        new Set(
+          [
+            ...(post.image_urls_json || []),
+            ...(post.story_image_urls_json || []),
+            ...(post.content_json?.story_image_urls || []),
+            post.content_json?.video_url,
+            post.content_json?.enhanced_photo_url,
+            post.content_json?.original_photo_url,
+          ]
+            .map((u) => (typeof u === "string" ? u.trim() : ""))
+            .filter(Boolean)
+        )
+      );
+      const postCandidateUrlSet = new Set(postCandidateUrls);
+
+      // Bloqueio total se a publicação ou alguma de suas imagens estiver em veiculação ativa (Tráfego Pago)
+      const activeAdCampaignIds = new Set(
+        adCampaigns.filter((c) => c.status === "ACTIVE").map((c) => c.id)
+      );
+      for (const ad of adAds) {
+        if (ad.status === "ACTIVE") activeAdCampaignIds.add(ad.campaign_id);
+      }
+
+      const blockingCampaignNames = new Set<string>();
+      for (const camp of adCampaigns) {
+        if (!activeAdCampaignIds.has(camp.id)) continue;
+        const matchesPost =
+          camp.post_id === post.id ||
+          (post.ig_post_id && camp.source_story_id === post.ig_post_id) ||
+          (post.fb_post_id && camp.source_story_id === post.fb_post_id);
+        if (matchesPost) {
+          blockingCampaignNames.add(camp.name || "Campanha Ativa");
+        }
+      }
+      for (const ad of adAds) {
+        const adDelivering =
+          ad.status === "ACTIVE" || activeAdCampaignIds.has(ad.campaign_id);
+        if (!adDelivering) continue;
+        const matchesAd =
+          (post.ig_post_id && ad.source_story_id === post.ig_post_id) ||
+          (post.fb_post_id && ad.source_story_id === post.fb_post_id) ||
+          Boolean(ad.image_url && postCandidateUrlSet.has(ad.image_url.trim())) ||
+          Boolean(
+            ad.story_image_url &&
+              postCandidateUrlSet.has(ad.story_image_url.trim())
+          );
+        if (matchesAd) {
+          const parentCamp = adCampaigns.find((c) => c.id === ad.campaign_id);
+          blockingCampaignNames.add(
+            parentCamp?.name || ad.headline || "Anúncio em Veiculação"
+          );
+        }
+      }
+
+      if (blockingCampaignNames.size > 0) {
+        const namesList = Array.from(blockingCampaignNames).join(", ");
+        return NextResponse.json(
+          {
+            error: `Esta publicação (e suas imagens) está em veiculação ativa em campanha (${namesList}) e não pode ser excluída. Pause ou encerre a campanha antes de excluir.`,
+          },
+          { status: 409 }
+        );
+      }
+
+      const warnings: string[] = [];
+      let socialDeletedChannels: Array<"INSTAGRAM" | "FACEBOOK"> = [];
+      let r2DeletedCount = 0;
+      let r2ProtectedActiveTopicCount = 0;
+      let r2ProtectedDeliveringCount = 0;
+      let removedTopicPhotosCount = 0;
+
+      // 1. Exclusão nas redes sociais (Meta: Facebook / Instagram; aviso TikTok)
+      if (deleteSocial || deleteFacebook || deleteInstagram) {
+        const secrets = await getCompanySecrets(targetCompanyId);
+        const socialRes = await deleteMetaPublishedPosts({
+          metaAccessToken: secrets.meta_access_token,
+          fbPageId: secrets.fb_page_id,
+          igPostId: deleteInstagram ? post.ig_post_id : null,
+          fbPostId: deleteFacebook ? post.fb_post_id : null,
+        });
+        socialDeletedChannels = socialRes.deletedChannels;
+        warnings.push(...socialRes.warnings);
+
+        if (
+          deleteSocial &&
+          post.tiktok_post_id?.trim() &&
+          !/^(?:MANUAL_|FAKE_|LOCAL_|MOCK_)/i.test(post.tiktok_post_id.trim())
+        ) {
+          warnings.push(
+            "TikTok: a API oficial pública não permite excluir publicações — apague manualmente no app/site do TikTok."
+          );
+        }
+      }
+
+      // 2. Exclusão de mídias no Cloudflare R2 (com proteção absoluta para assuntos ativos e veiculação)
+      if (deleteR2 || deleteOwnUnusedMedia) {
+        const [secrets, topics, topicPhotos, allPosts, brand] =
+          await Promise.all([
+            getCompanySecrets(targetCompanyId),
+            listTopicsByCompany(targetCompanyId),
+            listPhotosByCompany(targetCompanyId),
+            listPostsHistory(targetCompanyId, 500),
+            getBrandSettings(targetCompanyId),
+          ]);
+
+        if (postCandidateUrls.length > 0) {
+          const brandLogoUrls = new Set(
+            [brand.logo_url, brand.logo_dark_url]
+              .map((u) => (typeof u === "string" ? u.trim() : ""))
+              .filter(Boolean)
+          );
+
+          const otherPostUrls = new Set<string>();
+          const otherPendingDraftUrls = new Set<string>();
+          for (const other of allPosts) {
+            if (other.id === post.id) continue;
+            const otherMedia = [
+              ...(other.image_urls_json || []),
+              ...(other.story_image_urls_json || []),
+              ...(other.content_json?.story_image_urls || []),
+              other.content_json?.video_url,
+              other.content_json?.enhanced_photo_url,
+              other.content_json?.original_photo_url,
+            ]
+              .map((u) => (typeof u === "string" ? u.trim() : ""))
+              .filter(Boolean);
+            for (const u of otherMedia) {
+              otherPostUrls.add(u);
+              if (other.status === "PENDING_APPROVAL") {
+                otherPendingDraftUrls.add(u);
+              }
+            }
+          }
+
+          const topicById = new Map(topics.map((t) => [t.id, t]));
+          const photosByUrl = new Map<string, typeof topicPhotos>();
+          for (const ph of topicPhotos) {
+            const urlsOfPhoto = [ph.original_url, ph.enhanced_url]
+              .map((u) => (typeof u === "string" ? u.trim() : ""))
+              .filter(Boolean);
+            for (const u of urlsOfPhoto) {
+              const arr = photosByUrl.get(u) || [];
+              arr.push(ph);
+              photosByUrl.set(u, arr);
+            }
+          }
+
+          const ownOriginalUrl =
+            post.content_json?.original_photo_url?.trim() || "";
+          const urlsToDelete: string[] = [];
+          const photoIdsToRemove = new Set<string>();
+          const protectedActiveTopicNames = new Set<string>();
+
+          for (const url of postCandidateUrls) {
+            if (brandLogoUrls.has(url)) {
+              continue;
+            }
+
+            const linkedPhotos = photosByUrl.get(url) || [];
+            const activeOwnerTopics = linkedPhotos
+              .map((ph) => topicById.get(ph.topic_id))
+              .filter(
+                (ownerTopic): ownerTopic is NonNullable<typeof ownerTopic> =>
+                  Boolean(ownerTopic && ownerTopic.is_active)
+              );
+
+            // REGRA CRÍTICA: se estiver vinculada a assunto ATIVO, NUNCA excluir (nem do assunto nem do R2)
+            if (activeOwnerTopics.length > 0) {
+              r2ProtectedActiveTopicCount += 1;
+              for (const t of activeOwnerTopics) {
+                protectedActiveTopicNames.add(t.title);
+              }
+              continue;
+            }
+
+            // Se estiver vinculada apenas a assunto(s) PAUSADO(s) / inativo(s), pode excluir do R2 e remover do assunto pausado
+            if (linkedPhotos.length > 0) {
+              if (otherPendingDraftUrls.has(url)) {
+                r2ProtectedDeliveringCount += 1;
+                continue;
+              }
+              urlsToDelete.push(url);
+              for (const ph of linkedPhotos) {
+                photoIdsToRemove.add(ph.id);
+              }
+              continue;
+            }
+
+            // Não vinculada a nenhum assunto
+            const isOwnPhoto =
+              url === ownOriginalUrl || url.includes("/originals/");
+            if (isOwnPhoto && !deleteOwnUnusedMedia) {
+              continue;
+            }
+            if (!isOwnPhoto && !deleteR2) {
+              continue;
+            }
+            if (otherPostUrls.has(url) || otherPendingDraftUrls.has(url)) {
+              continue;
+            }
+            urlsToDelete.push(url);
+          }
+
+          if (protectedActiveTopicNames.size > 0) {
+            warnings.push(
+              `A imagem vinculada ao(s) assunto(s) ativo(s) (${Array.from(
+                protectedActiveTopicNames
+              ).join(
+                ", "
+              )}) não foi excluída do R2 nem do Kit Visual para manter a vinculação ativa intacta.`
+            );
+          }
+
+          if (urlsToDelete.length > 0) {
+            try {
+              const r2Res = await deleteR2AssetsByUrls({
+                urls: urlsToDelete,
+                r2Config: secrets.r2_config,
+                companyId: targetCompanyId,
+              });
+              r2DeletedCount = r2Res.deletedUrls.length;
+              if (r2Res.failed.length > 0) {
+                warnings.push(
+                  `${r2Res.failed.length} arquivo(s) não puderam ser removidos do Cloudflare R2.`
+                );
+              }
+
+              const deletedSet = new Set(r2Res.deletedUrls);
+              for (const phId of photoIdsToRemove) {
+                const ph = topicPhotos.find((item) => item.id === phId);
+                if (!ph) continue;
+                if (deletedSet.has(ph.original_url?.trim() || "")) {
+                  await deleteTopicPhoto(targetCompanyId, phId);
+                  removedTopicPhotosCount += 1;
+                }
+              }
+            } catch (err) {
+              warnings.push(
+                `Cloudflare R2: ${
+                  err instanceof Error ? err.message : "falha ao excluir mídias"
+                }`
+              );
+            }
+          }
+        }
+      }
+
       await deletePostRecord(targetCompanyId, postId, session.userId);
-      return NextResponse.json({ ok: true });
+      return NextResponse.json({
+        ok: true,
+        socialDeletedChannels,
+        r2DeletedCount,
+        r2ProtectedActiveTopicCount,
+        r2ProtectedDeliveringCount,
+        removedTopicPhotosCount,
+        warnings,
+      });
     }
 
     if (action === "admin_save_company") {

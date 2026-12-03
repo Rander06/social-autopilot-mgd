@@ -93,7 +93,7 @@ export function SearchableSelect({
   }
 
   return (
-    <div ref={containerRef} className={`relative ${className}`}>
+    <div ref={containerRef} className={`relative min-w-0 w-full ${className}`}>
       <button
         type="button"
         disabled={disabled}
