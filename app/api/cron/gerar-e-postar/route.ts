@@ -15,8 +15,10 @@ import {
   enhanceProductPhotoWithAI,
   generateContentWithMultiAI,
   generateFullCreativeWithAI,
+  optimizeOriginalPhotoForR2,
   publishToMetaChannels,
   publishToTikTok,
+  ReferencePhotoInput,
   uploadBufferToR2,
 } from "@/lib/ai-engine";
 import { renderArtSlidesBuffers } from "@/lib/art-renderer";
@@ -39,6 +41,8 @@ import {
   normalizePublishTargets,
   pickNextTopicForCompany,
   pickNextTopicPhoto,
+  pickNextTopicPhotosBatch,
+  pickTopicReferencePhotos,
   recordGeneratedPost,
   refreshTikTokTokenIfNeeded,
   updatePostRecord,
@@ -50,6 +54,7 @@ import {
   PostFormat,
   PublishTargets,
   Topic,
+  TopicPhotoUsageMode,
 } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -100,6 +105,7 @@ async function runPostPipeline(params: {
   aspectRatio?: AspectRatio;
   aiPhotoMode?: AIPhotoMode;
   aiPhotoPrompt?: string | null;
+  photoUsageMode?: TopicPhotoUsageMode | null;
   preferredTextAI?: "GEMINI" | "OPENAI" | "CLAUDE" | null;
   preferredTextModel?: string | null;
   preferredImageAI?: "GEMINI" | "OPENAI" | "OPENAI_MINI" | null;
@@ -131,28 +137,57 @@ async function runPostPipeline(params: {
   }
 
   const topic = params.topic || null;
-  const shouldPickQueuedPhoto =
-    !params.manualPhotoUrl?.trim() &&
-    !params.manualPhotoBase64 &&
-    !params.editedContent?.original_photo_url &&
-    Boolean(topic);
-
-  const [brand, secrets, prefetchedPhoto, prefetchedHeadlines] = await Promise.all([
-    getBrandSettings(params.companyId),
-    getCompanySecrets(params.companyId),
-    shouldPickQueuedPhoto && topic
-      ? pickNextTopicPhoto(params.companyId, topic.id)
-      : Promise.resolve(null),
-    !params.editedContent && topic
-      ? getLastTopicHeadlines(params.companyId, topic.id, 10)
-      : Promise.resolve([] as string[]),
-  ]);
   const format: PostFormat =
     params.format || topic?.post_format || "SINGLE";
   const slidesCount =
     format === "CAROUSEL"
       ? Math.min(8, Math.max(2, params.slidesCount || topic?.slides_count || 3))
       : 1;
+  const rawAiPhotoMode: AIPhotoMode =
+    params.aiPhotoMode || topic?.ai_photo_mode || "NONE";
+  const aiPhotoMode: AIPhotoMode =
+    rawAiPhotoMode === "EDITORIAL_MOCKUP" ? "AI_FULL_CREATIVE" : rawAiPhotoMode;
+  const resolvedPhotoUsageMode: TopicPhotoUsageMode =
+    params.photoUsageMode ||
+    topic?.photo_usage_mode ||
+    (aiPhotoMode === "AI_FULL_CREATIVE" ? "MULTI_REFERENCE" : "SINGLE_QUEUE");
+  const skipAllTopicPhotos =
+    aiPhotoMode === "AI_FULL_CREATIVE" && resolvedPhotoUsageMode === "NO_PHOTO";
+  const shouldUseMultiRef =
+    aiPhotoMode === "AI_FULL_CREATIVE" &&
+    resolvedPhotoUsageMode === "MULTI_REFERENCE";
+  const isSequentialMultiSlideMode =
+    (aiPhotoMode === "RAW_ART" || aiPhotoMode === "NONE") && slidesCount > 1;
+  const shouldPickQueuedPhoto =
+    !skipAllTopicPhotos &&
+    !params.manualPhotoUrl?.trim() &&
+    !params.manualPhotoBase64 &&
+    !params.editedContent?.original_photo_url &&
+    Boolean(topic);
+
+  const [
+    brand,
+    secrets,
+    prefetchedPhotoBatch,
+    prefetchedRefPhotos,
+    prefetchedHeadlines,
+  ] = await Promise.all([
+    getBrandSettings(params.companyId),
+    getCompanySecrets(params.companyId),
+    shouldPickQueuedPhoto && topic && !shouldUseMultiRef
+      ? isSequentialMultiSlideMode
+        ? pickNextTopicPhotosBatch(params.companyId, topic.id, slidesCount)
+        : pickNextTopicPhoto(params.companyId, topic.id).then((p) =>
+            p ? [p] : []
+          )
+      : Promise.resolve([]),
+    shouldPickQueuedPhoto && topic && shouldUseMultiRef
+      ? pickTopicReferencePhotos(params.companyId, topic.id, 6)
+      : Promise.resolve([]),
+    !params.editedContent && topic
+      ? getLastTopicHeadlines(params.companyId, topic.id, 10)
+      : Promise.resolve([] as string[]),
+  ]);
   const publishTargets = normalizePublishTargets(
     params.publishTargets || topic?.publish_targets,
     params.publishToStories ?? topic?.publish_to_stories
@@ -247,8 +282,6 @@ async function runPostPipeline(params: {
     params.benefits && params.benefits.length > 0
       ? params.benefits
       : topic?.benefits_json || [];
-  const aiPhotoMode: AIPhotoMode =
-    params.aiPhotoMode || topic?.ai_photo_mode || "NONE";
   const aiPhotoPrompt =
     params.aiPhotoPrompt !== undefined
       ? params.aiPhotoPrompt
@@ -302,16 +335,17 @@ async function runPostPipeline(params: {
     ? resolvedOverride.model
     : aiPrefs.creative_image.model;
   const shouldAllowFallback =
-    Boolean(params.allowImageFallback) ||
-    (!params.forcePublish && Boolean(secrets.allow_image_ai_fallback));
+    Boolean(params.allowImageFallback) || Boolean(secrets.allow_image_ai_fallback);
 
   log(
     `Iniciando pipeline para "${quota.company.name}" | Assunto: "${topicTitle}" | ${format} (${slidesCount}x ${aspectRatio})`
   );
 
-  // 1. Resolver Foto Original do Produto (Manual ou Fila sem Repetição)
+  // 1. Resolver Foto(s) Original(is) do Produto (Manual, Kit Multi-Referência, Fila Sequencial ou Sem Foto)
   let originalPhotoUrl = params.manualPhotoUrl?.trim() || null;
   let queuedPhoto = null as Awaited<ReturnType<typeof pickNextTopicPhoto>>;
+  let queuedPhotoBatch = [] as Awaited<ReturnType<typeof pickNextTopicPhotosBatch>>;
+  let queuedRefPhotos = [] as Awaited<ReturnType<typeof pickTopicReferencePhotos>>;
 
   if (!originalPhotoUrl && params.manualPhotoBase64) {
     const cleanB64 = params.manualPhotoBase64.replace(
@@ -319,21 +353,39 @@ async function runPostPipeline(params: {
       ""
     );
     const mime = params.manualPhotoContentType || "image/jpeg";
-    const ext = mime.includes("png") ? "png" : "jpg";
-    originalPhotoUrl = await uploadBufferToR2(
+    const optimized = await optimizeOriginalPhotoForR2(
       Buffer.from(cleanB64, "base64"),
-      `companies/${params.companyId}/originals/${Date.now()}.${ext}`,
-      mime,
+      mime
+    );
+    originalPhotoUrl = await uploadBufferToR2(
+      optimized.buffer,
+      `companies/${params.companyId}/originals/${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 7)}.${optimized.ext}`,
+      optimized.contentType,
       secrets.r2_config
     );
-    log(`Foto original enviada ao R2: ${originalPhotoUrl}`);
+    log(`Foto original otimizada e enviada ao R2: ${originalPhotoUrl}`);
   } else if (!originalPhotoUrl && params.editedContent?.original_photo_url) {
     originalPhotoUrl = params.editedContent.original_photo_url.trim();
-  } else if (!originalPhotoUrl && prefetchedPhoto) {
-    queuedPhoto = prefetchedPhoto;
-    originalPhotoUrl = prefetchedPhoto.original_url;
+  } else if (skipAllTopicPhotos) {
     log(
-      `Fila de fotos sem repetição selecionou foto ${prefetchedPhoto.id} (usada ${prefetchedPhoto.times_used}x).`
+      "Modo 100% IA sem foto anexada: gerando toda a cena diretamente a partir do prompt."
+    );
+  } else if (!originalPhotoUrl && prefetchedRefPhotos.length > 0) {
+    queuedRefPhotos = prefetchedRefPhotos;
+    originalPhotoUrl = prefetchedRefPhotos[0].original_url;
+    log(
+      `Kit Multi-Referência selecionou ${prefetchedRefPhotos.length} foto(s) ativas do assunto para a IA combinar.`
+    );
+  } else if (!originalPhotoUrl && prefetchedPhotoBatch.length > 0) {
+    queuedPhotoBatch = prefetchedPhotoBatch;
+    queuedPhoto = prefetchedPhotoBatch[0];
+    originalPhotoUrl = prefetchedPhotoBatch[0].original_url;
+    log(
+      prefetchedPhotoBatch.length > 1
+        ? `Fila sequencial selecionou ${prefetchedPhotoBatch.length} foto(s) do assunto para os slides.`
+        : `Fila de fotos sem repetição selecionou foto ${prefetchedPhotoBatch[0].id} (usada ${prefetchedPhotoBatch[0].times_used}x).`
     );
   }
 
@@ -364,11 +416,49 @@ async function runPostPipeline(params: {
     });
   }
 
-  if (queuedPhoto && !params.previewOnly) {
-    await markTopicPhotoUsed(queuedPhoto, enhancedPhotoUrl, aiPhotoPrompt);
+  if (!params.previewOnly) {
+    if (queuedRefPhotos.length > 0) {
+      await Promise.all(
+        queuedRefPhotos.map((p) => markTopicPhotoUsed(p, null))
+      );
+    } else if (queuedPhotoBatch.length > 0) {
+      const seenBatchIds = new Set<string>();
+      const uniqueBatch = queuedPhotoBatch.filter((p) => {
+        if (seenBatchIds.has(p.id)) return false;
+        seenBatchIds.add(p.id);
+        return true;
+      });
+      await Promise.all(
+        uniqueBatch.map((p, idx) =>
+          markTopicPhotoUsed(
+            p,
+            idx === 0 ? enhancedPhotoUrl : null,
+            aiPhotoPrompt
+          )
+        )
+      );
+    } else if (queuedPhoto) {
+      await markTopicPhotoUsed(queuedPhoto, enhancedPhotoUrl, aiPhotoPrompt);
+    }
   }
 
   const photoToRender = enhancedPhotoUrl || originalPhotoUrl;
+  const referencePhotosForAI: ReferencePhotoInput[] =
+    queuedRefPhotos.length > 0 && aiPhotoMode === "AI_FULL_CREATIVE"
+      ? queuedRefPhotos.map((p) => ({
+          url: p.original_url,
+          role: p.role,
+          label: p.label,
+        }))
+      : photoToRender
+        ? [
+            {
+              url: photoToRender,
+              role: queuedPhoto?.role || "REFERENCE",
+              label: queuedPhoto?.label || null,
+            },
+          ]
+        : [];
 
   // 3. Gerar Copy com Multi-IA + Memória Anti-Repetição (ou usar texto editado do preview)
   let content: GeneratedContentPayload;
@@ -441,246 +531,87 @@ async function runPostPipeline(params: {
       `Reutilizando ${params.existingImageUrls.length} arte(s) já gerada(s) na prévia (sem gerar nova imagem).`
     );
     imageUrls.push(...params.existingImageUrls);
-  } else if (aiPhotoMode === "RAW_ART" && photoToRender) {
-    log("Modo Arte Pronta: usando imagem enviada diretamente sem sobrepor textos.");
+  } else if (aiPhotoMode === "RAW_ART" && (queuedPhotoBatch.length > 0 || photoToRender)) {
+    log(
+      queuedPhotoBatch.length > 1
+        ? `Modo Arte Pronta: usando ${slidesCount} arte(s) da sequência enviada sem sobrepor textos.`
+        : "Modo Arte Pronta: usando imagem enviada diretamente sem sobrepor textos."
+    );
     for (let i = 0; i < slidesCount; i++) {
-      imageUrls.push(photoToRender);
+      const slideUrl =
+        queuedPhotoBatch.length > 0
+          ? queuedPhotoBatch[i % queuedPhotoBatch.length].original_url
+          : (photoToRender as string);
+      imageUrls.push(slideUrl);
     }
   } else if (aiPhotoMode === "AI_FULL_CREATIVE") {
-    const basePrompt =
-      cleanedVisualPrompt || `${content.headline_arte} - ${promptInstructions}`;
-
-    const CREATIVE_LAYOUT_DIRECTIONS = [
-      {
-        id: "CINEMATIC_FULL_BLEED_HERO",
-        description:
-          "Fotografia publicitária ultrarrealista 100% full-bleed do produto, serviço ou ambiente real do anúncio (câmera DSLR 35mm, iluminação natural ou de estúdio cinematográfica, texturas reais e profundidade autêntica — jamais ilustração ou cartão cinza/branco cobrindo a foto). Título principal forte no topo em branco com palavra-chave em destaque vibrante e faixa translúcida elegante com o preço em dourado; metade inferior com degradê escuro atmosférico suave sobre a própria foto exibindo os 4 diferenciais em grade 2x2 com ícones modernos nítidos, selo de destaque acima e botão CTA em destaque centralizado (55% de largura) mantendo o canto inferior esquerdo livre.",
-      },
-      {
-        id: "GOLDEN_HOUR_GLASS_OVERLAY",
-        description:
-          "Fotografia editorial ultrarrealista 100% full-bleed adaptada ao segmento (luz quente natural ou iluminação premium de estúdio destacando o produto ou serviço principal, sem molduras ou caixas opacas tampando a cena). Título forte no topo e faixa de valor dourada de alto contraste; metade inferior com degradê escuro suave e 4 faixas translúcidas sutis em vidro fosco bem espaçadas com ícones modernos refinados à esquerda de cada diferencial, selo de destaque e botão CTA centralizado (55% de largura) com canto inferior esquerdo livre.",
-      },
-      {
-        id: "PREMIUM_SHOWCASE_EDITORIAL",
-        description:
-          "Fotografia comercial ultrarrealista de alto padrão preenchendo 100% da arte (enquadramento hero do produto físico em destaque ou do ambiente/serviço com mockup limpo SOMENTE quando o anúncio for sobre site, aplicativo ou sistema). Título de agência impactante e faixa de preço dourada no topo sobre área limpa da foto; metade inferior escurecida em degradê suave exibindo os 4 diferenciais com ícones limpos, selo de destaque e botão CTA centralizado (55% de largura) com canto inferior esquerdo livre.",
-      },
-      {
-        id: "HIGH_CONTRAST_AGENCY_FLYER",
-        description:
-          "Fotografia publicitária panorâmica ultrarrealista full-bleed em iluminação vibrante de revista (qualidade fotográfica real fiel ao produto ou serviço anunciado, jamais desenho ou bloco cinza chapado). Topo limpo com tipografia publicitária grande em branco e cor de destaque + faixa translúcida com o valor em dourado; base com vinheta escura cinematográfica integrando os 4 diferenciais em 2 linhas espaçosas com ícones modernos nítidos, linha de selo/condição e botão CTA centralizado (55% de largura) com canto inferior esquerdo livre.",
-      },
-    ];
-
-    const layoutIndex =
-      (previousHeadlines.length +
-        Math.floor(Math.random() * CREATIVE_LAYOUT_DIRECTIONS.length)) %
-      CREATIVE_LAYOUT_DIRECTIONS.length;
-    const chosenLayout = CREATIVE_LAYOUT_DIRECTIONS[layoutIndex];
-    log(`Direção de arte selecionada: ${chosenLayout.id}`);
-
-    const userHasCustomLayout = hasVisualDirectives(cleanedVisualPrompt);
-    const userWantsNoText =
-      /\bsem\s+(?:textos?|escrita|palavras|legendas?\s+na\s+imagem)\b/i.test(
-        cleanedVisualPrompt
-      );
-    const userWantsNoLogo =
-      /\bsem\s+(?:logos?|logotipos?|logomarcas?|assinaturas?)\b/i.test(
-        cleanedVisualPrompt
-      );
-    const hasDetailedPhotoScene =
-      /\b(?:imagem\s+de\s+refer[êe]ncia|fidelidade|[âa]ngulo\s+(?:baixo|alto|aberto|fechado)|enquadramento|lente\s+\d+mm|full-?frame|bokeh|desfoque|fotografia\s+(?:publicit[áa]ria|editorial|de\s+est[úu]dio|ultra-?realista)|ilumina[çc][ãa]o\s+natural|piso\s+de|cal[çc]ada|cen[áa]rio\s+de)\b/i.test(
-        cleanedVisualPrompt
-      );
-    const layoutDirectiveBlock = userHasCustomLayout
-      ? `Estilo visual: respeite as instruções do briefing mantendo composição limpa (${chosenLayout.id}).`
-      : `Estilo visual (${chosenLayout.id}): ${chosenLayout.description}`;
-
-    const buildVisualSubjectCue = (
-      rawTopicTitle: string,
-      rawPrompt: string,
-      temaVisual: string
-    ): string => {
-      const cleanTopic = cleanCreativePrompt(rawTopicTitle);
-      const hasSpecificTopic =
-        Boolean(cleanTopic) &&
-        !/^(?:campanha especial|post especial|novo assunto)$/i.test(cleanTopic);
-
-      const filteredLines = (rawPrompt || "")
-        .split(/\r?\n/)
-        .map((line) =>
-          line
-            .replace(/\([^)]*(?:n[íi]tido|arte|legenda|mensalidade)[^)]*\)/gi, "")
-            .replace(/^(?:[-•*]\s*)?(?:objetivo\s+do\s+an[úu]ncio|t[íi]tulo\s+no\s+topo(?:\s+da\s+arte)?|valor\s+do(?:\s+\w+)*|principais\s+diferenciais|destaque\s+os\s+principais(?:\s+\w+)*|reforce\s+sempre(?:\s+\w+)*)\s*:?\s*/i, "")
-            .trim()
-        )
-        .filter(
-          (line) =>
-            line.length > 2 &&
-            !/^(?:n[ãa]o\s+use|nunca\s+(?:cite|fale)|regra\s+de\s+texto)/i.test(line)
-        );
-
-      const rawSnippet = cleanCreativePrompt(filteredLines.join(" "));
-      const clippedSnippet =
-        rawSnippet.length > 160
-          ? rawSnippet.slice(0, 160).replace(/\s+\S*$/, "").trim()
-          : rawSnippet;
-
-      const parts: string[] = [];
-      if (hasSpecificTopic) parts.push(cleanTopic);
-      if (temaVisual && !cleanTopic.toLowerCase().includes(temaVisual.toLowerCase())) {
-        parts.push(temaVisual);
-      }
-      if (
-        clippedSnippet &&
-        clippedSnippet.toLowerCase() !== cleanTopic.toLowerCase()
-      ) {
-        parts.push(clippedSnippet);
-      }
-
-      return parts.join(" — ") || cleanTopic || temaVisual || "Produto ou serviço em destaque";
-    };
-
-    const visualSubjectCue = buildVisualSubjectCue(
-      topicTitle,
-      cleanedVisualPrompt || promptInstructions,
-      content.tema_visual
+    const freePromptBase =
+      cleanedVisualPrompt ||
+      cleanCreativePrompt(promptInstructions) ||
+      cleanCreativePrompt(topicTitle) ||
+      "Crie uma arte publicitária visual de alta qualidade fiel ao tema do assunto.";
+    const noRefNote =
+      skipAllTopicPhotos || referencePhotosForAI.length === 0
+        ? '\n\nNão há foto anexada: crie toda a cena, produto/ambiente e composição visual diretamente a partir do prompt acima e adicione a frase "Imagem gerada por IA" bem pequena no centro inferior do criativo.'
+        : "";
+    const variationSlot = (previousHeadlines.length % 4) + 1;
+    const recentHeadlinesNote =
+      previousHeadlines.length > 0
+        ? ` Evite repetir o conceito visual ou títulos já publicados recentemente (${previousHeadlines
+            .slice(0, 5)
+            .map((h) => `"${h}"`)
+            .join(", ")}).`
+        : "";
+    const variationDirective = `\n\nREGRA DE ORIGINALIDADE E NÃO REPETIÇÃO DESTA EXECUÇÃO:
+- Tema/gancho inédito definido para este post: "${content.headline_arte}" (${content.tema_visual}).
+- Caso o prompt acima descreva múltiplas opções de layout (ex.: 1, 2, 3, 4 ou A, B, C, D), aplique prioritariamente a opção de índice #${variationSlot} nesta geração para alternar os formatos entre postagens.
+- Crie uma composição visual, ângulo e distribuição das fotos anexadas diferentes das gerações anteriores.${recentHeadlinesNote}`;
+    log(
+      `Modo 2 (100% IA Livre): enviando prompt direto com variação anti-repetição (#${variationSlot} | "${content.headline_arte}").`
     );
-
-    const structuredBenefits = (content.beneficios || [])
-      .map((b) =>
-        b
-          .replace(/^[-•*]\s*/, "")
-          .trim()
-          .split(/\s+/)
-          .slice(0, 8)
-          .join(" ")
-      )
-      .filter(Boolean)
-      .slice(0, 4);
 
     let aiResults: Array<string | null> = [];
     try {
       if (slidesCount === 1) {
-        const sceneContextBlock =
-          userHasCustomLayout || hasDetailedPhotoScene
-            ? basePrompt
-            : `Cenário fotográfico ultrarrealista para a empresa "${quota.company.name}" sobre: ${visualSubjectCue}. Mostre fielmente o produto, serviço ou ambiente real descrito acima (ex.: foto real de estúdio/lifestyle do produto quando for item físico, ou do ambiente/serviço quando for negócio local/digital), sem inventar cenários fora do contexto.`;
-
-        const benefitsLinesBlock =
-          structuredBenefits.length > 0
-            ? `\n- Diferenciais com ícones modernos (renderize exatamente estes itens curtos):\n${structuredBenefits
-                .map((b) => `  • "${b}"`)
-                .join("\n")}`
-            : "";
-
-        const singleStructuredPrompt = userWantsNoText
-          ? `${basePrompt}\n\nREGRA ABSOLUTA: Siga 100% fielmente a cena fotográfica e o produto de referência descritos acima, em composição 100% full-bleed. NÃO escreva nenhum texto, título, preço, botão ou ícone sobre a imagem.`
-          : `${sceneContextBlock}
-
-${layoutDirectiveBlock}
-
-Textos exatos para renderizar na arte:
-- Título principal no topo: "${content.headline_arte}"${
-              offerPrice
-                ? `\n- Faixa de valor logo abaixo do título: "Por apenas ${offerPrice}"`
-                : ""
-            }${benefitsLinesBlock}${
-              content.destaque_selo
-                ? `\n- Linha de destaque acima do botão: "${content.destaque_selo}"`
-                : ""
-            }
-- Botão CTA centralizado (55% de largura, deixando canto inferior esquerdo livre para a logo): "${brand.cta_default}"
-Escreva na imagem APENAS esses textos em português do Brasil com ortografia e acentos perfeitos; nunca imprima instruções internas de briefing.`;
-
         const singleUrl = await generateFullCreativeWithAI({
           companyId: params.companyId,
-          promptText: singleStructuredPrompt,
+          promptText: `${freePromptBase}${noRefNote}${variationDirective}`,
           aspectRatio,
           preferredImageAI: effectiveImageAI,
           preferredImageModel: effectiveImageModel,
           allowFallback: shouldAllowFallback,
-          referencePhotoUrl: photoToRender,
-          brandLogoUrl: userWantsNoLogo ? null : brand.logo_url,
-          brandLogoDarkUrl: userWantsNoLogo ? null : brand.logo_dark_url,
+          referencePhotoUrl: skipAllTopicPhotos ? null : photoToRender,
+          referencePhotos: skipAllTopicPhotos ? [] : referencePhotosForAI,
+          brandLogoUrl: null,
+          brandLogoDarkUrl: null,
           keys: {
             gemini: secrets.gemini_api_key,
             openai: secrets.openai_api_key,
           },
           r2Config: secrets.r2_config,
-          maxWaitMs: Math.max(20_000, 45_000 - (Date.now() - pipelineStartedAt)),
+          maxWaitMs: Math.max(45_000, 80_000 - (Date.now() - pipelineStartedAt)),
           logs,
         });
         aiResults = [singleUrl];
       } else {
         const remainingAiBudgetMs = Math.max(
-          18_000,
-          44_000 - (Date.now() - pipelineStartedAt)
+          35_000,
+          75_000 - (Date.now() - pipelineStartedAt)
         );
-        const paletteSummary = `Paleta da marca consistente em TODOS os slides: cor primária ${brand.primary_color} e destaque ${brand.accent_color} com alto contraste sobre fotografia/cenário publicitário moderno.`;
-        const carouselVisualDna = `Tema visual e produto/serviço da empresa "${quota.company.name}": ${visualSubjectCue}.
-
-${layoutDirectiveBlock}
-${paletteSummary}
-
-IMPORTANTE: Crie arte publicitária visual rica estilo agência mostrando fielmente o produto, serviço ou ambiente real descrito acima (ex.: foto real de estúdio/lifestyle para produto físico, ou ambiente/serviço real para negócio local/digital — PROIBIDO fundo chapado vazio só com texto ou cenário fora do contexto). Escreva NA IMAGEM EXCLUSIVAMENTE os textos entre aspas listados abaixo, respeitando cada acento em PT-BR.`;
-        const footerSigRule =
-          brand.logo_url || brand.logo_dark_url
-            ? `deixe o canto inferior esquerdo livre para a logomarca oficial PNG`
-            : `assinatura tipográfica limpa "${brand.footer_name}"`;
 
         aiResults = await Promise.all(
           Array.from({ length: slidesCount }, (_, idx) => {
-            const isFirstSlide = idx === 0;
-            const isLastSlide = idx === slidesCount - 1;
             const sl = content.slides[idx] || {
-              badge: isFirstSlide
-                ? content.tema_visual
-                : isLastSlide
-                ? "OFERTA"
-                : `PASSO ${idx + 1}`,
+              badge: `SLIDE ${idx + 1}`,
               title: content.headline_arte,
               body: content.subtitulo_arte,
-              highlight: offerPrice || content.destaque_selo,
+              highlight: "",
             };
-            const slideBody = (sl.body || content.subtitulo_arte)
+            const slideBody = (sl.body || content.subtitulo_arte || "")
               .split(/\s+/)
-              .slice(0, 14)
+              .slice(0, 16)
               .join(" ");
-            const offerHighlight =
-              offerPrice || sl.highlight || content.destaque_selo;
-
-            let slidePrompt: string;
-            if (isFirstSlide) {
-              slidePrompt = `${carouselVisualDna}
-
-DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE 1/${slidesCount} — CAPA):
-- Tag Superior: "${sl.badge || content.tema_visual}"
-- Título Principal: "${sl.title || content.headline_arte}"
-- Subtítulo Curto: "${slideBody}"
-- Indicador no Canto Inferior Direito: "Arraste → 1/${slidesCount}"`;
-            } else if (isLastSlide) {
-              slidePrompt = `${carouselVisualDna}
-
-DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — FECHAMENTO):
-- Mantenha EXATAMENTE a mesma identidade visual, fotografia/cenário, tipografia e estilo gráfico da capa (sem bordas brancas externas).
-- Tag Superior: "${sl.badge || "OFERTA"}"
-- Título Grande: "${sl.title}"
-- Texto Nítido: "${slideBody}"
-- Destaque em pílula/selo: "${offerHighlight}"
-- Botão CTA: "${brand.cta_default}" e ${footerSigRule}.
-- Canto inferior direito: "${idx + 1}/${slidesCount}" (sem seta).`;
-            } else {
-              slidePrompt = `${carouselVisualDna}
-
-DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇÃO):
-- Mantenha EXATAMENTE a mesma identidade visual, fotografia/cenário, tipografia e estilo gráfico da capa (sem bordas brancas externas).
-- Tag Superior: "${sl.badge}"
-- Título Grande: "${sl.title}"
-- Texto Explicativo Nítido: "${slideBody}"
-- Indicador no Canto Inferior Direito: "Arraste → ${idx + 1}/${slidesCount}"`;
-            }
+            const slidePrompt = `${freePromptBase}${noRefNote}${variationDirective}\n\nContexto deste slide (${idx + 1}/${slidesCount} do carrossel): "${sl.title}"${slideBody ? ` — ${slideBody}` : ""}. Mantenha identidade visual coesa entre os slides seguindo livremente as instruções do prompt acima.`;
 
             return generateFullCreativeWithAI({
               companyId: params.companyId,
@@ -689,9 +620,10 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
               preferredImageAI: effectiveImageAI,
               preferredImageModel: effectiveImageModel,
               allowFallback: shouldAllowFallback,
-              referencePhotoUrl: photoToRender,
-              brandLogoUrl: userWantsNoLogo ? null : brand.logo_url,
-              brandLogoDarkUrl: userWantsNoLogo ? null : brand.logo_dark_url,
+              referencePhotoUrl: skipAllTopicPhotos ? null : photoToRender,
+              referencePhotos: skipAllTopicPhotos ? [] : referencePhotosForAI,
+              brandLogoUrl: null,
+              brandLogoDarkUrl: null,
               keys: {
                 gemini: secrets.gemini_api_key,
                 openai: secrets.openai_api_key,
@@ -726,49 +658,38 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
             logs_json: [err.message, ...logs],
           });
         }
+        (err as AICreditError & { logs?: string[] }).logs = logs;
         throw err;
       }
       throw err;
     }
 
     const anyFailed = aiResults.some((u) => !u);
-    if (!anyFailed) {
-      for (const u of aiResults) {
-        if (u) imageUrls.push(u);
-      }
-    } else {
-      log(
-        "Parte das imagens 100% IA ficou indisponível; aplicando Fallback Estilo Agência nos slides restantes."
-      );
-      const fallbackBuffers = await renderArtSlidesBuffers({
-        brand,
-        content,
-        format,
-        slidesCount,
-        aspectRatio,
-        offerPrice,
-        productPhotoUrl: photoToRender,
-        aiPhotoMode: "EDITORIAL_MOCKUP",
-        customPrompt: cleanedVisualPrompt || promptInstructions,
-      });
-      const stamp = Date.now();
-      for (let i = 0; i < slidesCount; i++) {
-        const aiUrl = aiResults[i];
-        if (aiUrl) {
-          imageUrls.push(aiUrl);
-        } else {
-          const key = `companies/${params.companyId}/posts/${stamp}-slide-${i + 1}.png`;
-          const url = await uploadBufferToR2(
-            fallbackBuffers[i],
-            key,
-            "image/png",
-            secrets.r2_config
-          );
-          imageUrls.push(url);
-        }
-      }
+    if (anyFailed) {
+      const diagDetails = logs
+        .filter((l) =>
+          /(?:indisponível|erro:|não retornou|ausente|falhou)/i.test(l)
+        )
+        .slice(-3)
+        .join(" | ");
+      const err = new Error(
+        diagDetails
+          ? `Falha ao gerar imagem na IA: ${diagDetails}`
+          : "Não foi possível gerar a imagem com a IA de imagem (Gemini/OpenAI). Verifique os logs para detalhes."
+      ) as Error & { logs?: string[] };
+      err.logs = logs;
+      throw err;
+    }
+    for (const u of aiResults) {
+      if (u) imageUrls.push(u);
     }
   } else {
+    const batchUrls =
+      queuedPhotoBatch.length > 0
+        ? queuedPhotoBatch.map((p) => p.enhanced_url || p.original_url)
+        : photoToRender
+          ? [photoToRender]
+          : [];
     log(
       `Renderizando ${slidesCount} arte(s) PNG (${aiPhotoMode}) em ${aspectRatio}...`
     );
@@ -780,6 +701,7 @@ DIRETRIZ DE CARROSSEL CONTÍNUO (SLIDE ${idx + 1}/${slidesCount} — CONTINUAÇ�
       aspectRatio,
       offerPrice,
       productPhotoUrl: photoToRender,
+      productPhotoUrls: batchUrls,
       aiPhotoMode,
       customPrompt: cleanedVisualPrompt || promptInstructions,
     });
@@ -1393,6 +1315,12 @@ export async function POST(request: NextRequest) {
         typeof body.aiPhotoPrompt === "string"
           ? body.aiPhotoPrompt
           : undefined,
+      photoUsageMode:
+        body.photoUsageMode === "MULTI_REFERENCE" ||
+        body.photoUsageMode === "SINGLE_QUEUE" ||
+        body.photoUsageMode === "NO_PHOTO"
+          ? body.photoUsageMode
+          : undefined,
       preferredTextAI: (() => {
         if (
           typeof body.preferredTextModel === "string" &&
@@ -1488,13 +1416,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(result, { status: 200 });
   } catch (error) {
     if (error instanceof AICreditError) {
+      const attachedLogs = (error as Error & { logs?: string[] }).logs;
       return NextResponse.json(
         {
           error: error.message,
           code: "AI_CREDIT_EXHAUSTED",
           failedProvider: error.failedProvider,
           alternativeProvider: error.alternativeProvider,
-          logs: [error.message],
+          logs:
+            Array.isArray(attachedLogs) && attachedLogs.length > 0
+              ? attachedLogs
+              : [error.message],
         },
         { status: 402 }
       );
@@ -1503,8 +1435,15 @@ export async function POST(request: NextRequest) {
       error instanceof Error
         ? error.message
         : "Erro ao processar criação/publicação do post.";
+    const attachedLogs = (error as Error & { logs?: string[] }).logs;
     return NextResponse.json(
-      { error: message, logs: [message] },
+      {
+        error: message,
+        logs:
+          Array.isArray(attachedLogs) && attachedLogs.length > 0
+            ? attachedLogs
+            : [message],
+      },
       { status: 500 }
     );
   }

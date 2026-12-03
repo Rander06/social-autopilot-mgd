@@ -1,6 +1,10 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextRequest, NextResponse } from "next/server";
-import { toLegacyTextProvider } from "@/lib/ai-catalog";
+import {
+  defaultModelForTextProvider,
+  normalizeLegacyTextPreference,
+  toLegacyTextProvider,
+} from "@/lib/ai-catalog";
 import {
   AssistantMode,
   AssistantNavigationTarget,
@@ -114,7 +118,7 @@ function buildNormalizedConversationTurns(
       const role =
         obj.role === "user" || obj.role === "assistant" ? obj.role : null;
       const content =
-        typeof obj.content === "string" ? obj.content.trim().slice(0, 1600) : "";
+        typeof obj.content === "string" ? obj.content.trim().slice(0, 6000) : "";
       if (!role || !content) continue;
       rawTurns.push({ role, content });
     }
@@ -147,12 +151,16 @@ async function runGeminiAssistant(params: {
 }): Promise<{ text: string; modelUsed: string }> {
   const ai = new GoogleGenAI({ apiKey: params.apiKey });
   const explicit = params.preferredModel?.trim();
+  const normalizedExplicit = explicit
+    ? normalizeLegacyTextPreference("GEMINI", explicit)?.model || explicit
+    : null;
   const models = Array.from(
     new Set([
-      ...(explicit && explicit.startsWith("gemini-") ? [explicit] : []),
-      "gemini-3.5-flash",
+      ...(normalizedExplicit && normalizedExplicit.startsWith("gemini-")
+        ? [normalizedExplicit]
+        : []),
+      defaultModelForTextProvider("GEMINI"),
       "gemini-3.5-flash-lite",
-      "gemini-3.8-flash",
     ])
   );
   const geminiContents = params.turns.map((t) => ({
@@ -195,7 +203,13 @@ async function runOpenAIAssistant(params: {
   turns: ConversationTurn[];
 }): Promise<{ text: string; modelUsed: string }> {
   const explicit = params.preferredModel?.trim();
-  const model = explicit && explicit.startsWith("gpt-") ? explicit : "gpt-4.1-mini";
+  const normalizedExplicit = explicit
+    ? normalizeLegacyTextPreference("OPENAI", explicit)?.model || explicit
+    : null;
+  const model =
+    normalizedExplicit && normalizedExplicit.startsWith("gpt-")
+      ? normalizedExplicit
+      : defaultModelForTextProvider("OPENAI");
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -233,10 +247,13 @@ async function runClaudeAssistant(params: {
   turns: ConversationTurn[];
 }): Promise<{ text: string; modelUsed: string }> {
   const explicit = params.preferredModel?.trim();
+  const normalizedExplicit = explicit
+    ? normalizeLegacyTextPreference("CLAUDE", explicit)?.model || explicit
+    : null;
   const model =
-    explicit && explicit.startsWith("claude-")
-      ? explicit
-      : "claude-haiku-4-5-20251001";
+    normalizedExplicit && normalizedExplicit.startsWith("claude-")
+      ? normalizedExplicit
+      : defaultModelForTextProvider("CLAUDE");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -246,7 +263,7 @@ async function runClaudeAssistant(params: {
     },
     body: JSON.stringify({
       model,
-      max_tokens: 1200,
+      max_tokens: 4096,
       temperature: 0.45,
       system: params.systemPrompt,
       messages: params.turns.map((t) => ({ role: t.role, content: t.content })),
@@ -302,9 +319,9 @@ export async function POST(request: NextRequest) {
       { status: 400 }
     );
   }
-  if (message.length > 1500) {
+  if (message.length > 12000) {
     return NextResponse.json(
-      { error: "Mensagem muito longa. Resuma sua pergunta em até 1.500 caracteres." },
+      { error: "Mensagem muito longa. Resuma sua pergunta ou prompt em até 12.000 caracteres." },
       { status: 400 }
     );
   }

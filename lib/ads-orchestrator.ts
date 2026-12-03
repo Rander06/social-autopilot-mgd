@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import {
+  normalizeLegacyTextPreference,
   resolveCompanyAIServicePreferences,
   toLegacyTextProvider,
 } from "./ai-catalog";
@@ -225,16 +226,18 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         continue;
       }
       const ai = new GoogleGenAI({ apiKey: params.geminiKey.trim() });
+      const migratedGemini = params.preferredModel
+        ? normalizeLegacyTextPreference("GEMINI", params.preferredModel)
+        : null;
       const explicitGemini =
-        params.preferredModel && params.preferredModel.startsWith("gemini-")
-          ? params.preferredModel.trim()
+        migratedGemini?.model && migratedGemini.model.startsWith("gemini-")
+          ? migratedGemini.model.trim()
           : null;
       const geminiModels = Array.from(
         new Set([
           ...(explicitGemini ? [explicitGemini] : []),
-          "gemini-3.5-flash",
-          "gemini-3.5-flash-lite",
           "gemini-3.8-flash",
+          "gemini-3.5-flash-lite",
         ])
       );
       for (const model of geminiModels) {
@@ -275,12 +278,19 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         providerErrors.OPENAI = "missing_key";
         continue;
       }
+      const migratedOpenAi = params.preferredModel
+        ? normalizeLegacyTextPreference("OPENAI", params.preferredModel)
+        : null;
       const explicitOpenAi =
-        params.preferredModel && /^(?:gpt-|o[1-9])/i.test(params.preferredModel)
-          ? params.preferredModel.trim()
+        migratedOpenAi?.model && /^(?:gpt-|o[1-9])/i.test(migratedOpenAi.model)
+          ? migratedOpenAi.model.trim()
           : null;
       const openAiModels = Array.from(
-        new Set([...(explicitOpenAi ? [explicitOpenAi] : []), "gpt-4.1-mini"])
+        new Set([
+          ...(explicitOpenAi ? [explicitOpenAi] : []),
+          "gpt-6-luna",
+          "gpt-5.4-mini",
+        ])
       );
       for (const model of openAiModels) {
         try {
@@ -299,7 +309,7 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
               { role: "user", content: params.userPrompt },
             ],
           };
-          if (!model.startsWith("gpt-5")) {
+          if (!/^(?:gpt-5|gpt-6)/i.test(model)) {
             payload.temperature = 0.2;
           }
           const res = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -346,17 +356,18 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         providerErrors.CLAUDE = "missing_key";
         continue;
       }
+      const migratedClaude = params.preferredModel
+        ? normalizeLegacyTextPreference("CLAUDE", params.preferredModel)
+        : null;
       const explicitClaude =
-        params.preferredModel && params.preferredModel.startsWith("claude-")
-          ? params.preferredModel.trim()
+        migratedClaude?.model && migratedClaude.model.startsWith("claude-")
+          ? migratedClaude.model.trim()
           : null;
       const claudeModels = Array.from(
         new Set([
           ...(explicitClaude ? [explicitClaude] : []),
-          "claude-sonnet-5-5",
           "claude-haiku-5-5",
-          "claude-sonnet-4-5-20250929",
-          "claude-haiku-4-5-20251001",
+          "claude-sonnet-5-5",
         ])
       );
       for (const model of claudeModels) {

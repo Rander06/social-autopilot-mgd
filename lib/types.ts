@@ -141,6 +141,9 @@ export interface TopicCategory {
   created_at: string;
 }
 
+export type TopicPhotoUsageMode = "MULTI_REFERENCE" | "SINGLE_QUEUE" | "NO_PHOTO";
+export type TopicPhotoRole = "PRODUCT" | "BACKGROUND" | "MODEL" | "REFERENCE";
+
 export interface Topic {
   id: string;
   company_id: string;
@@ -156,6 +159,7 @@ export interface Topic {
   approval_mode: ApprovalMode;
   ai_photo_mode: AIPhotoMode;
   ai_photo_prompt?: string | null;
+  photo_usage_mode?: TopicPhotoUsageMode | null;
   preferred_text_ai?: AIProvider | null;
   preferred_text_model?: string | null;
   preferred_image_ai?: ImageAIProvider | null;
@@ -177,6 +181,9 @@ export interface TopicPhoto {
   original_url: string;
   enhanced_url?: string | null;
   ai_prompt_used?: string | null;
+  role?: TopicPhotoRole;
+  label?: string | null;
+  include_in_ai?: boolean;
   times_used: number;
   last_used_at?: string | null;
   created_at: string;

@@ -24,7 +24,7 @@ export async function validateProviderApiKey(
 
   if (provider === "GEMINI") {
     const ai = new GoogleGenAI({ apiKey });
-    const models = ["gemini-3.5-flash-lite", "gemini-3.5-flash"];
+    const models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
     let lastError = "Chave Gemini inválida ou sem permissão.";
 
     for (const model of models) {

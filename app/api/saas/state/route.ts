@@ -9,6 +9,8 @@ import { validateProviderApiKey } from "@/lib/ai-key-validator";
 import {
   buildVertical916FromFeedUrl,
   inspectMetaTokenValidity,
+  MAX_ORIGINAL_PHOTO_UPLOAD_BYTES,
+  optimizeOriginalPhotoForR2,
   publishToMetaChannels,
   publishToTikTok,
   testR2Connection,
@@ -39,6 +41,7 @@ import {
   getDatabaseMode,
   getSuperAdminSnapshot,
   incrementCompanyPostUsage,
+  listPhotosByCompany,
   listPostsHistory,
   listTopicCategories,
   listTopicsByCompany,
@@ -57,6 +60,7 @@ import {
   updateImprovementTipStatus,
   updatePlanByAdmin,
   updatePostRecord,
+  updateTopicPhotoMetadata,
   upsertTopic,
 } from "@/lib/store";
 import {
@@ -65,6 +69,8 @@ import {
   GeneratedContentPayload,
   PostFormat,
   PublishTargets,
+  TopicPhotoRole,
+  TopicPhotoUsageMode,
   UserAccount,
 } from "@/lib/types";
 
@@ -906,6 +912,14 @@ export async function POST(request: NextRequest) {
             typeof topicPayload.ai_photo_prompt === "string"
               ? topicPayload.ai_photo_prompt
               : null,
+          photo_usage_mode:
+            topicPayload.photo_usage_mode === "MULTI_REFERENCE" ||
+            topicPayload.photo_usage_mode === "SINGLE_QUEUE" ||
+            topicPayload.photo_usage_mode === "NO_PHOTO"
+              ? (topicPayload.photo_usage_mode as TopicPhotoUsageMode)
+              : topicPayload.photo_usage_mode === null
+                ? null
+                : undefined,
           preferred_text_ai: (() => {
             if (
               typeof topicPayload.preferred_text_model === "string" &&
@@ -975,10 +989,110 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
+    if (action === "duplicate_topic") {
+      const sourceTopicId = String(body.topicId || "").trim();
+      if (!sourceTopicId) {
+        return NextResponse.json(
+          { error: "Informe topicId do assunto a duplicar." },
+          { status: 400 }
+        );
+      }
+
+      const topics = await listTopicsByCompany(targetCompanyId);
+      const source = topics.find((t) => t.id === sourceTopicId);
+      if (!source) {
+        return NextResponse.json(
+          { error: "Assunto original não encontrado para esta empresa." },
+          { status: 404 }
+        );
+      }
+
+      const requestedTitle =
+        typeof body.newTitle === "string" ? body.newTitle.trim() : "";
+      const duplicateTitle = requestedTitle || `${source.title} (Cópia)`;
+      const copyPhotos = body.copyPhotos !== false;
+
+      const duplicatedTopic = await upsertTopic(
+        targetCompanyId,
+        {
+          category_name: source.category_name?.trim() || "Geral",
+          title: duplicateTitle,
+          niche_template: source.niche_template || "custom",
+          prompt_instructions: source.prompt_instructions || "",
+          offer_price: source.offer_price ?? null,
+          benefits_json: Array.isArray(source.benefits_json)
+            ? [...source.benefits_json]
+            : [],
+          post_format: source.post_format === "CAROUSEL" ? "CAROUSEL" : "SINGLE",
+          slides_count: source.slides_count || 1,
+          aspect_ratio: source.aspect_ratio || "1:1",
+          approval_mode: source.approval_mode === "DRAFT" ? "DRAFT" : "AUTO",
+          ai_photo_mode: source.ai_photo_mode || "NONE",
+          ai_photo_prompt: source.ai_photo_prompt ?? null,
+          photo_usage_mode: source.photo_usage_mode ?? undefined,
+          preferred_text_ai: source.preferred_text_ai ?? null,
+          preferred_text_model: source.preferred_text_model ?? null,
+          preferred_image_ai: source.preferred_image_ai ?? null,
+          preferred_image_model: source.preferred_image_model ?? null,
+          publish_to_stories: Boolean(source.publish_to_stories),
+          publish_targets: source.publish_targets
+            ? { ...source.publish_targets }
+            : undefined,
+          schedule_days: Array.isArray(source.schedule_days)
+            ? [...source.schedule_days]
+            : [1, 3, 5],
+          schedule_times: Array.isArray(source.schedule_times)
+            ? [...source.schedule_times]
+            : undefined,
+          schedule_time: source.schedule_time || "10:00",
+          is_active: source.is_active,
+        },
+        session.userId
+      );
+
+      let copiedPhotosCount = 0;
+      if (copyPhotos) {
+        const allPhotos = await listPhotosByCompany(targetCompanyId);
+        const sourcePhotos = allPhotos
+          .filter((p) => p.topic_id === source.id)
+          .reverse();
+        for (const photo of sourcePhotos) {
+          await addTopicPhoto({
+            company_id: targetCompanyId,
+            topic_id: duplicatedTopic.id,
+            original_url: photo.original_url,
+            ai_prompt_used: photo.ai_prompt_used ?? null,
+            role: photo.role,
+            label: photo.label ?? null,
+            include_in_ai: photo.include_in_ai !== false,
+            user_id: session.userId,
+          });
+          copiedPhotosCount += 1;
+        }
+      }
+
+      return NextResponse.json({
+        topic: duplicatedTopic,
+        copiedPhotosCount,
+      });
+    }
+
     if (action === "upload_topic_photo") {
       const topicId = String(body.topicId || "");
       const aiPromptUsed =
         typeof body.aiPromptUsed === "string" ? body.aiPromptUsed : null;
+      const role =
+        typeof body.role === "string"
+          ? (body.role as TopicPhotoRole)
+          : undefined;
+      const label =
+        typeof body.label === "string" ? body.label.trim() || null : null;
+      const includeInAi =
+        typeof body.includeInAi === "boolean"
+          ? body.includeInAi
+          : typeof body.include_in_ai === "boolean"
+            ? body.include_in_ai
+            : true;
       let originalUrl =
         typeof body.imageUrl === "string" ? body.imageUrl.trim() : "";
 
@@ -991,13 +1105,25 @@ export async function POST(request: NextRequest) {
           typeof body.contentType === "string"
             ? body.contentType
             : "image/jpeg";
-        const ext = contentType.includes("png") ? "png" : "jpg";
-        const buffer = Buffer.from(base64Clean, "base64");
+        const rawBuffer = Buffer.from(base64Clean, "base64");
+        if (rawBuffer.byteLength > MAX_ORIGINAL_PHOTO_UPLOAD_BYTES) {
+          return NextResponse.json(
+            {
+              error:
+                "Imagem excede o limite máximo de 10 MB por foto. Reduza o tamanho ou envie outra imagem.",
+            },
+            { status: 400 }
+          );
+        }
+        const optimized = await optimizeOriginalPhotoForR2(rawBuffer, contentType);
         const secrets = await getCompanySecrets(targetCompanyId);
+        const uniqueSuffix = `${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 7)}`;
         originalUrl = await uploadBufferToR2(
-          buffer,
-          `companies/${targetCompanyId}/originals/${Date.now()}.${ext}`,
-          contentType,
+          optimized.buffer,
+          `companies/${targetCompanyId}/originals/${uniqueSuffix}.${optimized.ext}`,
+          optimized.contentType,
           secrets.r2_config
         );
       }
@@ -1014,10 +1140,50 @@ export async function POST(request: NextRequest) {
         topic_id: topicId,
         original_url: originalUrl,
         ai_prompt_used: aiPromptUsed,
+        role,
+        label,
+        include_in_ai: includeInAi,
         user_id: session.userId,
       });
 
       return NextResponse.json({ photo });
+    }
+
+    if (action === "update_topic_photo") {
+      const photoId = String(body.photoId || "");
+      if (!photoId) {
+        return NextResponse.json(
+          { error: "Informe photoId." },
+          { status: 400 }
+        );
+      }
+      const updated = await updateTopicPhotoMetadata({
+        companyId: targetCompanyId,
+        photoId,
+        role:
+          typeof body.role === "string"
+            ? (body.role as TopicPhotoRole)
+            : undefined,
+        label:
+          body.label !== undefined
+            ? typeof body.label === "string"
+              ? body.label.trim() || null
+              : null
+            : undefined,
+        include_in_ai:
+          typeof body.includeInAi === "boolean"
+            ? body.includeInAi
+            : typeof body.include_in_ai === "boolean"
+              ? body.include_in_ai
+              : undefined,
+      });
+      if (!updated) {
+        return NextResponse.json(
+          { error: "Foto não encontrada." },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({ photo: updated });
     }
 
     if (action === "delete_topic_photo") {

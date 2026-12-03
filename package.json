@@ -12,6 +12,7 @@
     "@aws-sdk/client-s3": "^3.750.0",
     "@google/genai": "^3.6.1",
     "@vercel/og": "^1.0.3",
+    "heic-convert": "^2.1.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "next": "^15.2.0",

@@ -39,6 +39,8 @@ import {
   Topic,
   TopicCategory,
   TopicPhoto,
+  TopicPhotoRole,
+  TopicPhotoUsageMode,
   UserAccount,
 } from "./types";
 import {
@@ -1681,6 +1683,7 @@ function unpackTopicRow(t: Topic): Topic {
   let imgModelPref = t.preferred_image_model?.trim() || null;
   let textPref = t.preferred_text_ai ?? null;
   let textModelPref = t.preferred_text_model?.trim() || null;
+  let photoUsageMode: TopicPhotoUsageMode | null = t.photo_usage_mode ?? null;
   let categoryName = t.category_name?.trim() || null;
   let publishToStories = Boolean(t.publish_to_stories);
   let parsedTargets: PublishTargets | null = t.publish_targets
@@ -1746,6 +1749,15 @@ function unpackTopicRow(t: Topic): Topic {
     textModelPref = rawTextModel;
   }
 
+  const rawPhotoUsage = extractMarkerValue("__photousage:");
+  if (rawPhotoUsage === "multi") {
+    photoUsageMode = photoUsageMode || "MULTI_REFERENCE";
+  } else if (rawPhotoUsage === "queue") {
+    photoUsageMode = photoUsageMode || "SINGLE_QUEUE";
+  } else if (rawPhotoUsage === "none") {
+    photoUsageMode = photoUsageMode || "NO_PHOTO";
+  }
+
   const storiesMarker = "__stories:1";
   if (cleanNiche.includes(storiesMarker)) {
     publishToStories = true;
@@ -1783,6 +1795,7 @@ function unpackTopicRow(t: Topic): Topic {
     category_name: categoryName,
     niche_template: cleanNiche,
     ai_photo_mode: mode,
+    photo_usage_mode: photoUsageMode,
     preferred_text_ai: textPref,
     preferred_text_model: textModelPref,
     preferred_image_ai: imgPref,
@@ -2073,20 +2086,102 @@ export async function listTopicsByCompany(companyId: string): Promise<Topic[]> {
   return getMemDb().topics.filter((t) => t.company_id === companyId).map(unpackTopicRow);
 }
 
+const VALID_PHOTO_ROLES: TopicPhotoRole[] = [
+  "PRODUCT",
+  "BACKGROUND",
+  "MODEL",
+  "REFERENCE",
+];
+
+function normalizeTopicPhotoRole(raw?: unknown): TopicPhotoRole {
+  return VALID_PHOTO_ROLES.includes(raw as TopicPhotoRole)
+    ? (raw as TopicPhotoRole)
+    : "REFERENCE";
+}
+
+function packTopicPhotoPromptField(params: {
+  prompt?: string | null;
+  role?: TopicPhotoRole | null;
+  label?: string | null;
+  include_in_ai?: boolean;
+}): string | null {
+  const cleanPrompt = params.prompt?.trim() || null;
+  const role = normalizeTopicPhotoRole(params.role);
+  const label = params.label?.trim() || null;
+  const includeInAi = params.include_in_ai !== false;
+
+  if (role === "REFERENCE" && !label && includeInAi) {
+    return cleanPrompt;
+  }
+
+  const metaHex = Buffer.from(
+    JSON.stringify({
+      role,
+      label,
+      include_in_ai: includeInAi,
+    }),
+    "utf8"
+  ).toString("hex");
+  return `__pmeta:${metaHex}${cleanPrompt ? `__prompt:${cleanPrompt}` : ""}`;
+}
+
+function unpackTopicPhotoRow(p: TopicPhoto): TopicPhoto {
+  let role: TopicPhotoRole = normalizeTopicPhotoRole(p.role);
+  let label: string | null = p.label?.trim() || null;
+  let includeInAi = p.include_in_ai !== false;
+  let cleanPrompt = p.ai_prompt_used ?? null;
+
+  if (typeof cleanPrompt === "string" && cleanPrompt.startsWith("__pmeta:")) {
+    const withoutPrefix = cleanPrompt.slice("__pmeta:".length);
+    const sepIdx = withoutPrefix.indexOf("__prompt:");
+    const rawHex = sepIdx >= 0 ? withoutPrefix.slice(0, sepIdx) : withoutPrefix;
+    const extractedPrompt =
+      sepIdx >= 0 ? withoutPrefix.slice(sepIdx + "__prompt:".length) : null;
+    if (/^[0-9a-f]+$/i.test(rawHex)) {
+      try {
+        const parsed = JSON.parse(
+          Buffer.from(rawHex, "hex").toString("utf8")
+        ) as {
+          role?: TopicPhotoRole;
+          label?: string | null;
+          include_in_ai?: boolean;
+        };
+        role = normalizeTopicPhotoRole(parsed.role);
+        label = typeof parsed.label === "string" ? parsed.label.trim() || null : null;
+        includeInAi = parsed.include_in_ai !== false;
+        cleanPrompt = extractedPrompt;
+      } catch {
+        // mantém ai_prompt_used original se hex inválido
+      }
+    }
+  }
+
+  return {
+    ...p,
+    ai_prompt_used: cleanPrompt,
+    role,
+    label,
+    include_in_ai: includeInAi,
+  };
+}
+
 export async function listPhotosByCompany(
   companyId: string
 ): Promise<TopicPhoto[]> {
   await ensureSeededInSupabase();
   if (isSupabaseConfigured()) {
     try {
-      return await sbRequest<TopicPhoto[]>(
+      const rows = await sbRequest<TopicPhoto[]>(
         `topic_photos?company_id=eq.${encodeURIComponent(companyId)}&order=created_at.desc`
       );
+      return rows.map(unpackTopicPhotoRow);
     } catch {
       // Fallback
     }
   }
-  return getMemDb().photos.filter((p) => p.company_id === companyId);
+  return getMemDb()
+    .photos.filter((p) => p.company_id === companyId)
+    .map(unpackTopicPhotoRow);
 }
 
 function unpackPostHistoryRow(p: PostHistoryItem): PostHistoryItem {
@@ -2655,6 +2750,10 @@ export async function upsertTopic(
       input.ai_photo_prompt !== undefined
         ? input.ai_photo_prompt
         : existing?.ai_photo_prompt || null,
+    photo_usage_mode:
+      input.photo_usage_mode !== undefined
+        ? input.photo_usage_mode
+        : existing?.photo_usage_mode ?? null,
     preferred_text_ai: preferredTextAI,
     preferred_text_model: preferredTextModel,
     preferred_image_ai: preferredImageAI,
@@ -2677,6 +2776,14 @@ export async function upsertTopic(
       topic.preferred_text_ai ? `__txtp:${topic.preferred_text_ai}` : ""
     }${
       topic.preferred_text_model ? `__txtm:${topic.preferred_text_model}` : ""
+    }${
+      topic.photo_usage_mode === "MULTI_REFERENCE"
+        ? "__photousage:multi"
+        : topic.photo_usage_mode === "SINGLE_QUEUE"
+          ? "__photousage:queue"
+          : topic.photo_usage_mode === "NO_PHOTO"
+            ? "__photousage:none"
+            : ""
     }`;
     const packedNiche = `${topic.niche_template || "custom"}__targets:${serializePublishTargets(
       publishTargets
@@ -2685,6 +2792,7 @@ export async function upsertTopic(
       ...topic,
       niche_template: packedNiche,
     };
+    delete dbTopic.photo_usage_mode;
     delete dbTopic.schedule_times;
     delete dbTopic.publish_targets;
     delete dbTopic.publish_to_stories;
@@ -2797,15 +2905,28 @@ export async function addTopicPhoto(params: {
   topic_id: string;
   original_url: string;
   ai_prompt_used?: string | null;
+  role?: TopicPhotoRole;
+  label?: string | null;
+  include_in_ai?: boolean;
   user_id?: string;
 }): Promise<TopicPhoto> {
-  const photo: TopicPhoto = {
+  const role = normalizeTopicPhotoRole(params.role);
+  const label = params.label?.trim() || null;
+  const include_in_ai = params.include_in_ai !== false;
+  const packedPrompt = packTopicPhotoPromptField({
+    prompt: params.ai_prompt_used || null,
+    role,
+    label,
+    include_in_ai,
+  });
+
+  const dbPhoto: TopicPhoto = {
     id: generateId("pho"),
     topic_id: params.topic_id,
     company_id: params.company_id,
     original_url: params.original_url,
     enhanced_url: null,
-    ai_prompt_used: params.ai_prompt_used || null,
+    ai_prompt_used: packedPrompt,
     times_used: 0,
     last_used_at: null,
     created_at: new Date().toISOString(),
@@ -2814,20 +2935,80 @@ export async function addTopicPhoto(params: {
   if (isSupabaseConfigured()) {
     await sbRequest("topic_photos", {
       method: "POST",
-      body: JSON.stringify(photo),
+      body: JSON.stringify(dbPhoto),
     });
   } else {
-    getMemDb().photos.unshift(photo);
+    getMemDb().photos.unshift(dbPhoto);
   }
 
   await appendAuditLog({
     company_id: params.company_id,
     user_id: params.user_id,
     action: "TOPIC_PHOTO_UPLOADED",
-    details_json: { topic_id: params.topic_id, photo_id: photo.id },
+    details_json: {
+      topic_id: params.topic_id,
+      photo_id: dbPhoto.id,
+      role,
+      label,
+    },
   });
 
-  return photo;
+  return unpackTopicPhotoRow(dbPhoto);
+}
+
+export async function updateTopicPhotoMetadata(params: {
+  companyId: string;
+  photoId: string;
+  role?: TopicPhotoRole;
+  label?: string | null;
+  include_in_ai?: boolean;
+  ai_prompt_used?: string | null;
+}): Promise<TopicPhoto | null> {
+  const all = await listPhotosByCompany(params.companyId);
+  const existing = all.find((p) => p.id === params.photoId);
+  if (!existing) return null;
+
+  const nextRole =
+    params.role !== undefined
+      ? normalizeTopicPhotoRole(params.role)
+      : normalizeTopicPhotoRole(existing.role);
+  const nextLabel =
+    params.label !== undefined ? params.label?.trim() || null : existing.label ?? null;
+  const nextIncludeInAi =
+    params.include_in_ai !== undefined
+      ? params.include_in_ai
+      : existing.include_in_ai !== false;
+  const nextPrompt =
+    params.ai_prompt_used !== undefined
+      ? params.ai_prompt_used?.trim() || null
+      : existing.ai_prompt_used ?? null;
+
+  const packedPrompt = packTopicPhotoPromptField({
+    prompt: nextPrompt,
+    role: nextRole,
+    label: nextLabel,
+    include_in_ai: nextIncludeInAi,
+  });
+
+  if (isSupabaseConfigured()) {
+    await sbRequest(
+      `topic_photos?id=eq.${encodeURIComponent(params.photoId)}&company_id=eq.${encodeURIComponent(params.companyId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ ai_prompt_used: packedPrompt }),
+      }
+    );
+  } else {
+    const found = getMemDb().photos.find(
+      (p) => p.id === params.photoId && p.company_id === params.companyId
+    );
+    if (found) found.ai_prompt_used = packedPrompt;
+  }
+
+  return unpackTopicPhotoRow({
+    ...existing,
+    ai_prompt_used: packedPrompt,
+  });
 }
 
 export async function deleteTopicPhoto(
@@ -2852,17 +3033,90 @@ export async function pickNextTopicPhoto(
   topicId: string
 ): Promise<TopicPhoto | null> {
   const all = await listPhotosByCompany(companyId);
-  const candidates = all.filter((p) => p.topic_id === topicId);
+  const candidates = all.filter(
+    (p) => p.topic_id === topicId && p.include_in_ai !== false
+  );
   if (candidates.length === 0) return null;
 
   candidates.sort((a, b) => {
     if (a.times_used !== b.times_used) return a.times_used - b.times_used;
     const aTime = a.last_used_at ? new Date(a.last_used_at).getTime() : 0;
     const bTime = b.last_used_at ? new Date(b.last_used_at).getTime() : 0;
-    return aTime - bTime;
+    if (aTime !== bTime) return aTime - bTime;
+    return (
+      new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
   });
 
   return candidates[0];
+}
+
+export async function pickNextTopicPhotosBatch(
+  companyId: string,
+  topicId: string,
+  count: number
+): Promise<TopicPhoto[]> {
+  const all = await listPhotosByCompany(companyId);
+  const candidates = all.filter(
+    (p) => p.topic_id === topicId && p.include_in_ai !== false
+  );
+  if (candidates.length === 0 || count <= 0) return [];
+
+  candidates.sort((a, b) => {
+    if (a.times_used !== b.times_used) return a.times_used - b.times_used;
+    const aTime = a.last_used_at ? new Date(a.last_used_at).getTime() : 0;
+    const bTime = b.last_used_at ? new Date(b.last_used_at).getTime() : 0;
+    if (aTime !== bTime) return aTime - bTime;
+    return (
+      new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
+  });
+
+  const picked: TopicPhoto[] = [];
+  for (let i = 0; i < count; i += 1) {
+    picked.push(candidates[i % candidates.length]);
+  }
+  return picked;
+}
+
+export async function pickTopicReferencePhotos(
+  companyId: string,
+  topicId: string,
+  limit = 6
+): Promise<TopicPhoto[]> {
+  const all = await listPhotosByCompany(companyId);
+  const active = all.filter(
+    (p) => p.topic_id === topicId && p.include_in_ai !== false
+  );
+  if (active.length === 0) return [];
+
+  // Agrupa por menor número de usos (times_used) e embaralha aleatoriamente dentro de cada nível
+  // para sortear até 6 fotos sem ficar preso sempre nas mesmas quando há 10–20+ fotos no assunto.
+  const tiers = new Map<number, TopicPhoto[]>();
+  for (const photo of active) {
+    const bucket = tiers.get(photo.times_used) || [];
+    bucket.push(photo);
+    tiers.set(photo.times_used, bucket);
+  }
+
+  const orderedTiers = Array.from(tiers.entries()).sort((a, b) => a[0] - b[0]);
+  const selected: TopicPhoto[] = [];
+  for (const [, bucket] of orderedTiers) {
+    for (let i = bucket.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = bucket[i];
+      bucket[i] = bucket[j];
+      bucket[j] = tmp;
+    }
+    for (const photo of bucket) {
+      selected.push(photo);
+      if (selected.length >= Math.max(1, limit)) {
+        return selected;
+      }
+    }
+  }
+
+  return selected;
 }
 
 export async function markTopicPhotoUsed(
@@ -2871,11 +3125,17 @@ export async function markTopicPhotoUsed(
   aiPromptUsed?: string | null
 ): Promise<void> {
   const nowIso = new Date().toISOString();
+  const packedPrompt = packTopicPhotoPromptField({
+    prompt: aiPromptUsed !== undefined ? aiPromptUsed : photo.ai_prompt_used,
+    role: photo.role,
+    label: photo.label,
+    include_in_ai: photo.include_in_ai,
+  });
   const patch = {
     times_used: photo.times_used + 1,
     last_used_at: nowIso,
     enhanced_url: enhancedUrl || photo.enhanced_url || null,
-    ai_prompt_used: aiPromptUsed || photo.ai_prompt_used || null,
+    ai_prompt_used: packedPrompt,
   };
 
   if (isSupabaseConfigured()) {

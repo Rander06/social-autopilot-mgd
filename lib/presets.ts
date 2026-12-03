@@ -77,33 +77,24 @@ export const AI_PHOTO_PROMPT_EXAMPLES: Array<{
   prompt: string;
 }> = [
   {
-    label: "Estilo Agência (Creme + Terracota + Mockups)",
+    label: "Hero Fotográfico + Celular (Site / Reservas / Produto)",
     prompt:
-      'Arte promocional em fundo creme quente (#F5EFE6) com detalhes em terracota (#B84A27) nos cantos. No topo, título em negrito (#222222): "CONTROLE TUDO + ATENDIMENTO COM IA". À esquerda: foto em quadro vertical arredondado. À direita: painel financeiro com gráfico e smartphone exibindo conversa WhatsApp AI Assistant. Faixa inferior terracota (#B84A27) com pílula verde (#1E7E53) e nome da marca.',
+      "Foto real do ambiente/produto ocupando a arte com transição limpa para título em destaque, 3 ícones curtos de diferenciais, botão CTA e smartphone moderno exibindo o site oficial com fotos reais na tela.",
   },
   {
-    label: "Estilo Notebook + Celular 3D (Oferta)",
+    label: "Full Bleed Editorial (Limpo e Impactante)",
     prompt:
-      'Arte promocional em fundo creme quente (#F5EFE6) com detalhes terracota (#B84A27), título forte no topo, etiqueta "12x de R$149,90", mockup de smartphone à esquerda e notebook à direita exibindo sistema moderno de reservas.',
+      "Fotografia publicitária 100% tela inteira em iluminação luminosa natural, com contraste suave apenas na área do título principal e chamada curta no rodapé.",
   },
   {
-    label: "Estilo Oferta Gigante + Preço",
+    label: "Na mão / em uso real",
     prompt:
-      'Card promocional em fundo terracota (#B84A27) com card central creme (#F5EFE6), preço gigante em destaque "12x de R$149,90", miniaturas laterais e botão "GARANTIR ESSA OFERTA".',
+      "Mostrar o produto sendo usado por uma pessoa em ambiente real moderno e bem iluminado, preservando fielmente cores e detalhes das fotos enviadas.",
   },
   {
-    label: "Na mão de uma pessoa",
+    label: "Vitrine Multi-Ângulos (1 Destaque + 2 Cards)",
     prompt:
-      "Colocar o produto na mão de uma pessoa em ambiente moderno e iluminado",
-  },
-  {
-    label: "Modelo em estúdio",
-    prompt: "Modelo usando o produto em cenário elegante de estúdio",
-  },
-  {
-    label: "Foto original + moldura",
-    prompt:
-      "Usar foto original apenas aplicando moldura e layout publicitário da marca",
+      "Foto principal ampla ao fundo com 2 mini-cards arredondados mostrando outros ângulos reais enviados, título limpo e chamada direta.",
   },
 ];
 

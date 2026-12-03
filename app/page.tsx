@@ -96,6 +96,8 @@ import {
   Topic,
   TopicCategory,
   TopicPhoto,
+  TopicPhotoRole,
+  TopicPhotoUsageMode,
   UserRole,
 } from "@/lib/types";
 
@@ -185,6 +187,10 @@ type ClientTab =
 
 type AdminTab = "overview" | "companies" | "plans" | "audit" | "tips";
 
+const MAX_UPLOAD_PHOTO_BYTES = 10 * 1024 * 1024; // 10 MB
+const PHOTO_UPLOAD_SPEC_TEXT =
+  "Dimensão ideal: 1080×1080 px (Feed 1:1), 1080×1350 px (4:5) ou 1080×1920 px (Stories 9:16) • Máx. 10 MB por foto (JPG, PNG, WebP ou HEIC de iPhone — o sistema converte, redimensiona até 1280 px e comprime automaticamente para economizar espaço no Cloudflare R2).";
+
 function fileToBase64(file: File): Promise<{ base64: string; contentType: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -204,7 +210,11 @@ function fileToBase64(file: File): Promise<{ base64: string; contentType: string
         const largest = Math.max(img.width || 1, img.height || 1);
         const scale = Math.min(1, maxSide / largest);
 
-        if (scale >= 1 && file.size <= 700_000) {
+        if (
+          scale >= 1 &&
+          file.size <= 450_000 &&
+          file.type !== "image/webp"
+        ) {
           resolve({
             base64: rawDataUrl,
             contentType: file.type || "image/jpeg",
@@ -224,12 +234,32 @@ function fileToBase64(file: File): Promise<{ base64: string; contentType: string
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const outputMime =
-          file.type === "image/png" || file.type === "image/webp"
-            ? "image/png"
-            : "image/jpeg";
+        let outputMime =
+          file.type === "image/png" ? "image/png" : "image/jpeg";
+        if (outputMime === "image/png") {
+          try {
+            const pixels = ctx.getImageData(
+              0,
+              0,
+              canvas.width,
+              canvas.height
+            ).data;
+            let hasTransparency = false;
+            for (let p = 3; p < pixels.length; p += 16) {
+              if (pixels[p] < 250) {
+                hasTransparency = true;
+                break;
+              }
+            }
+            if (!hasTransparency) {
+              outputMime = "image/jpeg";
+            }
+          } catch {
+            // segue com PNG se não conseguir inspecionar pixels
+          }
+        }
         resolve({
-          base64: canvas.toDataURL(outputMime, 0.92),
+          base64: canvas.toDataURL(outputMime, 0.85),
           contentType: outputMime,
         });
       };
@@ -613,6 +643,7 @@ const GUIDED_PROMPT_TEMPLATE = `Título no topo da arte (opcional — apague est
 - Tom da legenda: [Ex: direto e persuasivo / acolhedor e consultivo]
 
 4. REGRAS E O QUE EVITAR
+- Quando não houver fotos anexadas, adicionar a frase "Imagem gerada por IA" bem pequena no centro inferior do criativo.
 - [Ex: nunca citar preços errados, nunca falar em mensalidade, não usar termos como X]`;
 
 const EXTERNAL_AI_META_PROMPT = `Você vai criar um BRIEFING DINÂMICO DE CAMPANHA para eu colar no meu sistema de automação de posts (PilotFlow), que vai gerar vários criativos e legendas DIFERENTES ao longo da semana com base nesse mesmo texto.
@@ -642,6 +673,7 @@ UNIVERSO VISUAL E TOM:
 - Tom de voz: [ex.: direto, confiável e persuasivo].
 
 REGRAS E O QUE EVITAR:
+- Quando não houver fotos anexadas, adicionar a frase "Imagem gerada por IA" bem pequena no centro inferior do criativo.
 - [Restrições importantes do negócio, termos proibidos e cuidados].
 ---
 
@@ -726,8 +758,10 @@ function PromptGuidePanel({
         <>
           <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-slate-600">
             <li>
-              <strong>Formato, preço, logo e CTA:</strong> o sistema já aplica
-              pelos campos da tela — não precisa repetir no texto.
+              <strong>Modo 2 (100% IA Livre):</strong> a IA obedece integralmente
+              ao prompt — se quiser texto, preço, site ou botão dentro da imagem,
+              especifique aqui. Os campos <em>Preço</em> e <em>CTA da marca</em>{" "}
+              continuam alimentando a legenda e o Modo 3 (Cards Luminosos).
             </li>
             <li>
               <strong>Título fixo (opcional):</strong> a linha{" "}
@@ -1498,6 +1532,13 @@ export default function SaasAppPage() {
   const [showAdminReelsGuide, setShowAdminReelsGuide] = useState(false);
   const [deleteConfirmRequest, setDeleteConfirmRequest] =
     useState<DoubleConfirmRequest | null>(null);
+  const [duplicateConfirmTarget, setDuplicateConfirmTarget] = useState<{
+    topic: Topic;
+    newTitle: string;
+    copyPhotos: boolean;
+    photosCount: number;
+  } | null>(null);
+  const [duplicatingTopic, setDuplicatingTopic] = useState(false);
 
   // Auth screen states (Entrar / Criar Conta / Recuperar Senha)
   const [authScreen, setAuthScreen] = useState<"login" | "register" | "recovery">(
@@ -1542,6 +1583,7 @@ export default function SaasAppPage() {
   const [lightboxState, setLightboxState] = useState<{
     images: string[];
     title: string;
+    initialIndex?: number;
   } | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantMessages, setAssistantMessages] = useState<
@@ -1735,6 +1777,8 @@ export default function SaasAppPage() {
   const [topicRatio, setTopicRatio] = useState<AspectRatio>("1:1");
   const [topicApproval, setTopicApproval] = useState<ApprovalMode>("AUTO");
   const [topicPhotoMode, setTopicPhotoMode] = useState<AIPhotoMode>("NONE");
+  const [topicPhotoUsageMode, setTopicPhotoUsageMode] =
+    useState<TopicPhotoUsageMode>("MULTI_REFERENCE");
   const [topicPhotoPrompt, setTopicPhotoPrompt] = useState("");
   const [topicTextAi, setTopicTextAi] = useState<string>("");
   const [topicImageAi, setTopicImageAi] = useState<string>("");
@@ -1756,6 +1800,14 @@ export default function SaasAppPage() {
   const [uploadingPhotoTopicId, setUploadingPhotoTopicId] = useState<
     string | null
   >(null);
+  const [uploadingPhotoProgress, setUploadingPhotoProgress] = useState<
+    string | null
+  >(null);
+  const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
+  const [editingPhotoRole, setEditingPhotoRole] =
+    useState<TopicPhotoRole>("REFERENCE");
+  const [editingPhotoLabel, setEditingPhotoLabel] = useState("");
+  const [savingPhotoMeta, setSavingPhotoMeta] = useState(false);
 
   // Paid Campaigns (Meta Ads)
   const [boostModalPost, setBoostModalPost] = useState<PostHistoryItem | null>(
@@ -1875,6 +1927,8 @@ export default function SaasAppPage() {
   const [studioSlides, setStudioSlides] = useState(3);
   const [studioRatio, setStudioRatio] = useState<AspectRatio>("1:1");
   const [studioPhotoMode, setStudioPhotoMode] = useState<AIPhotoMode>("NONE");
+  const [studioPhotoUsageMode, setStudioPhotoUsageMode] =
+    useState<TopicPhotoUsageMode>("MULTI_REFERENCE");
   const [studioTextAi, setStudioTextAi] = useState<string>("");
   const [studioImageAi, setStudioImageAi] = useState<string>("");
   const [studioPublishToStories, setStudioPublishToStories] = useState(false);
@@ -2674,8 +2728,10 @@ export default function SaasAppPage() {
 
           const fallbackTextPref: AIServicePreference =
             nextPreferred === "OPENAI"
-              ? { provider: "OPENAI", model: "gpt-4.1-mini" }
-              : { provider: "GEMINI", model: "gemini-3.8-flash" };
+              ? { provider: "OPENAI", model: "gpt-6-luna" }
+              : nextPreferred === "CLAUDE"
+                ? { provider: "CLAUDE", model: "claude-haiku-5-5" }
+                : { provider: "GEMINI", model: "gemini-3.8-flash" };
 
           const fallbackImgProvider: "GEMINI" | "OPENAI_MINI" =
             provider === "GEMINI"
@@ -2696,7 +2752,7 @@ export default function SaasAppPage() {
             if (def.category === "image") {
               updatedServicePrefs[def.key] =
                 fallbackImgProvider === "OPENAI_MINI"
-                  ? { provider: "OPENAI_MINI", model: "gpt-image-1-mini" }
+                  ? { provider: "OPENAI_MINI", model: "gpt-image-2.6-flare" }
                   : {
                       provider: "GEMINI",
                       model:
@@ -2837,6 +2893,7 @@ export default function SaasAppPage() {
     setTopicRatio("1:1");
     setTopicApproval("AUTO");
     setTopicPhotoMode("NONE");
+    setTopicPhotoUsageMode("MULTI_REFERENCE");
     setTopicTextAi("");
     setTopicImageAi("");
     setTopicPhotoPrompt("");
@@ -2864,7 +2921,12 @@ export default function SaasAppPage() {
     setTopicPublishTargets(targets);
     setTopicRatio(deriveRatioFromTargets(targets));
     setTopicApproval(t.approval_mode || "AUTO");
-    setTopicPhotoMode(normalizeVisualMode(t.ai_photo_mode));
+    const normalizedMode = normalizeVisualMode(t.ai_photo_mode);
+    setTopicPhotoMode(normalizedMode);
+    setTopicPhotoUsageMode(
+      t.photo_usage_mode ||
+        (normalizedMode === "RAW_ART" ? "SINGLE_QUEUE" : "MULTI_REFERENCE")
+    );
     setTopicTextAi(
       encodeTextSelectionOverride(t.preferred_text_ai, t.preferred_text_model)
     );
@@ -3094,6 +3156,7 @@ export default function SaasAppPage() {
             approval_mode: topicApproval,
             ai_photo_mode: topicPhotoMode,
             ai_photo_prompt: topicPhotoPrompt,
+            photo_usage_mode: topicPhotoUsageMode,
             ...(() => {
               const txtOv = resolveTextOverrideForSave(
                 topicTextAi,
@@ -3171,37 +3234,214 @@ export default function SaasAppPage() {
     });
   }
 
-  async function handleUploadTopicPhoto(topicId: string, file: File) {
+  function requestDuplicateTopic(topic: Topic) {
     if (!workspace) return;
-    setUploadingPhotoTopicId(topicId);
+    const photosCount = workspace.photos.filter(
+      (p) => p.topic_id === topic.id
+    ).length;
+    setDuplicateConfirmTarget({
+      topic,
+      newTitle: `${topic.title} (Cópia)`,
+      copyPhotos: photosCount > 0,
+      photosCount,
+    });
+  }
+
+  async function confirmDuplicateTopic() {
+    if (!workspace || !duplicateConfirmTarget || duplicatingTopic) return;
+    const target = duplicateConfirmTarget;
+    const trimmedTitle =
+      target.newTitle.trim() || `${target.topic.title} (Cópia)`;
+    setDuplicatingTopic(true);
+    setGlobalNotice(null);
     try {
-      const { base64, contentType } = await fileToBase64(file);
       const res = await fetch("/api/saas/state", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "upload_topic_photo",
+          action: "duplicate_topic",
           companyId: workspace.company.id,
-          topicId,
-          fileBase64: base64,
-          contentType,
-          aiPromptUsed: topicPhotoPrompt,
+          topicId: target.topic.id,
+          newTitle: trimmedTitle,
+          copyPhotos: target.copyPhotos,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = (await res.json()) as {
+        topic?: Topic;
+        copiedPhotosCount?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.topic) {
+        throw new Error(data.error || "Não foi possível duplicar o assunto.");
+      }
+
       await loadState(workspace.company.id);
+      loadTopicIntoEditor(data.topic);
+      setDuplicateConfirmTarget(null);
+      const photoSuffix =
+        data.copiedPhotosCount && data.copiedPhotosCount > 0
+          ? ` com ${data.copiedPhotosCount} foto(s) do Kit Visual`
+          : "";
       setGlobalNotice({
         type: "success",
-        text: "Foto adicionada à fila de rodízio do produto no Cloudflare R2!",
+        text: `Assunto "${data.topic.title}" duplicado${photoSuffix} e carregado no editor!`,
       });
     } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text:
+          err instanceof Error ? err.message : "Erro ao duplicar assunto.",
+      });
+    } finally {
+      setDuplicatingTopic(false);
+    }
+  }
+
+  async function handleUploadTopicPhoto(
+    topicId: string,
+    fileInput: File | File[] | FileList
+  ) {
+    if (!workspace) return;
+    const files = Array.isArray(fileInput)
+      ? fileInput
+      : fileInput instanceof File
+        ? [fileInput]
+        : Array.from(fileInput);
+    if (files.length === 0) return;
+
+    const oversized = files.filter((f) => f.size > MAX_UPLOAD_PHOTO_BYTES);
+    const validFiles = files.filter((f) => f.size <= MAX_UPLOAD_PHOTO_BYTES);
+    if (oversized.length > 0 && validFiles.length === 0) {
+      setGlobalNotice({
+        type: "error",
+        text: `Arquivo(s) acima do limite máximo de 10 MB por foto (${oversized
+          .map((f) => f.name)
+          .slice(0, 2)
+          .join(", ")}). Reduza para até 10 MB antes de enviar.`,
+      });
+      return;
+    }
+
+    setUploadingPhotoTopicId(topicId);
+    setUploadingPhotoProgress(
+      validFiles.length > 1
+        ? `Comprimindo e enviando 1/${validFiles.length} ao R2...`
+        : "Comprimindo e enviando ao R2..."
+    );
+    let uploadedCount = 0;
+    try {
+      for (let i = 0; i < validFiles.length; i += 1) {
+        const f = validFiles[i];
+        if (validFiles.length > 1) {
+          setUploadingPhotoProgress(
+            `Comprimindo e enviando ${i + 1}/${validFiles.length} ao R2...`
+          );
+        }
+        const { base64, contentType } = await fileToBase64(f);
+        const res = await fetch("/api/saas/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "upload_topic_photo",
+            companyId: workspace.company.id,
+            topicId,
+            fileBase64: base64,
+            contentType,
+            aiPromptUsed: topicPhotoPrompt,
+            role: "REFERENCE" as TopicPhotoRole,
+            includeInAi: true,
+          }),
+        });
+        const rawText = await res.text();
+        let data: { error?: string } = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as { error?: string }) : {};
+        } catch {
+          if (res.status === 413) {
+            throw new Error(
+              `Arquivo "${f.name}" excedeu o limite de envio da nuvem (~4,5 MB após codificação). Converta para JPG ou reduza antes de enviar.`
+            );
+          }
+        }
+        if (!res.ok) {
+          throw new Error(
+            data.error ||
+              (res.status === 413
+                ? `Arquivo "${f.name}" muito grande para envio na nuvem (HTTP 413).`
+                : `Erro ao enviar "${f.name}" (HTTP ${res.status}).`)
+          );
+        }
+        uploadedCount += 1;
+      }
+      await loadState(workspace.company.id);
+      const skippedNotice =
+        oversized.length > 0
+          ? ` (${oversized.length} arquivo(s) ignorado(s) por passar de 10 MB)`
+          : "";
+      setGlobalNotice({
+        type: "success",
+        text:
+          (uploadedCount > 1
+            ? `${uploadedCount} fotos otimizadas e adicionadas ao Kit Visual no Cloudflare R2!`
+            : "Foto otimizada e adicionada ao Kit Visual no Cloudflare R2!") +
+          skippedNotice,
+      });
+    } catch (err) {
+      if (uploadedCount > 0) {
+        await loadState(workspace.company.id);
+      }
       setGlobalNotice({
         type: "error",
         text: err instanceof Error ? err.message : "Erro ao enviar foto.",
       });
     } finally {
       setUploadingPhotoTopicId(null);
+      setUploadingPhotoProgress(null);
+    }
+  }
+
+  function handleStartEditTopicPhoto(ph: TopicPhoto) {
+    setEditingPhotoId(ph.id);
+    setEditingPhotoRole(ph.role || "REFERENCE");
+    setEditingPhotoLabel(ph.label || "");
+  }
+
+  async function handleUpdateTopicPhoto(
+    photoId: string,
+    patch: {
+      role?: TopicPhotoRole;
+      label?: string | null;
+      includeInAi?: boolean;
+    }
+  ) {
+    if (!workspace) return;
+    setSavingPhotoMeta(true);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_topic_photo",
+          companyId: workspace.company.id,
+          photoId,
+          role: patch.role,
+          label: patch.label,
+          includeInAi: patch.includeInAi,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao atualizar foto.");
+      if (editingPhotoId === photoId && patch.role !== undefined) {
+        setEditingPhotoId(null);
+      }
+      await loadState(workspace.company.id);
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Erro ao atualizar foto.",
+      });
+    } finally {
+      setSavingPhotoMeta(false);
     }
   }
 
@@ -3240,6 +3480,7 @@ export default function SaasAppPage() {
       setStudioPrompt("");
       setStudioPrice("");
       setStudioPhotoPrompt("");
+      setStudioPhotoUsageMode("MULTI_REFERENCE");
       return;
     }
     const found = workspace?.topics.find((t) => t.id === topicId);
@@ -3260,7 +3501,14 @@ export default function SaasAppPage() {
     setStudioSlides(found.slides_count);
     setStudioPublishTargets(targets);
     setStudioRatio(deriveRatioFromTargets(targets));
-    setStudioPhotoMode(normalizeVisualMode(found.ai_photo_mode));
+    const normalizedStudioPhotoMode = normalizeVisualMode(found.ai_photo_mode);
+    setStudioPhotoMode(normalizedStudioPhotoMode);
+    setStudioPhotoUsageMode(
+      found.photo_usage_mode ||
+        (normalizedStudioPhotoMode === "AI_FULL_CREATIVE"
+          ? "MULTI_REFERENCE"
+          : "SINGLE_QUEUE")
+    );
     setStudioTextAi(
       encodeTextSelectionOverride(
         found.preferred_text_ai,
@@ -3329,6 +3577,10 @@ export default function SaasAppPage() {
         slidesCount: studioFormat === "CAROUSEL" ? studioSlides : 1,
         aspectRatio: deriveRatioFromTargets(studioPublishTargets),
         aiPhotoMode: options.aiPhotoModeOverride || studioPhotoMode,
+        photoUsageMode:
+          (options.aiPhotoModeOverride || studioPhotoMode) === "AI_FULL_CREATIVE"
+            ? studioPhotoUsageMode
+            : undefined,
         ...resolveTextOverrideForSave(studioTextAi, workspace.integrations),
         ...resolveImageOverrideForSave(studioImageAi, workspace.integrations),
         allowImageFallback: Boolean(options.allowImageFallback),
@@ -3379,7 +3631,7 @@ export default function SaasAppPage() {
       const includesReels = Boolean(
         studioPublishTargets.ig_reels || studioPublishTargets.fb_reels
       );
-      const requestTimeoutMs = includesReels ? 180_000 : 85_000;
+      const requestTimeoutMs = includesReels ? 180_000 : 125_000;
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), requestTimeoutMs);
       let res: Response;
@@ -6680,10 +6932,27 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       {t.approval_mode === "DRAFT"
                                         ? "Aprovação Manual"
                                         : "100% Automático"}{" "}
-                                      • Fotos na fila: {topicPhotos.length}
+                                      • Kit Visual:{" "}
+                                      {
+                                        topicPhotos.filter(
+                                          (p) => p.include_in_ai !== false
+                                        ).length
+                                      }
+                                      /{topicPhotos.length} foto(s) ativas
+                                      {normalizeVisualMode(t.ai_photo_mode) ===
+                                      "AI_FULL_CREATIVE"
+                                        ? (t.photo_usage_mode ||
+                                            "MULTI_REFERENCE") === "NO_PHOTO"
+                                          ? " (Sem foto — 100% Prompt)"
+                                          : (t.photo_usage_mode ||
+                                                "MULTI_REFERENCE") ===
+                                              "MULTI_REFERENCE"
+                                            ? " (Multi-Referência IA)"
+                                            : " (Fila 1 por post)"
+                                        : " (Fila sequencial em todas as fotos)"}
                                     </p>
                                   </div>
-                                  <div className="flex gap-1.5">
+                                  <div className="flex flex-wrap gap-1.5">
                                     <button
                                       type="button"
                                       onClick={() => loadTopicIntoEditor(t)}
@@ -6693,70 +6962,276 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                     </button>
                                     <button
                                       type="button"
+                                      onClick={() => requestDuplicateTopic(t)}
+                                      className="rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800 hover:bg-amber-100"
+                                      title="Duplicar este assunto com confirmação"
+                                    >
+                                      Duplicar
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={() => handleDeleteTopic(t.id)}
-                                      className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700"
+                                      className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100"
                                     >
                                       Excluir
                                     </button>
                                   </div>
                                 </div>
 
-                                {/* Upload rápido de foto do produto para esse assunto */}
+                                {/* Kit Visual / Upload múltiplo de fotos para esse assunto */}
                                 <div className="mt-3 border-t border-slate-100 pt-3">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-[11px] font-bold text-slate-600">
-                                      Fotos do Produto (Fila sem Repetição):
-                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-[11px] font-bold text-slate-600">
+                                        Kit Visual do Assunto (até 6 ativas juntas na IA):
+                                      </span>
+                                      {topicPhotos.filter(
+                                        (p) => p.include_in_ai !== false
+                                      ).length > 6 && (
+                                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                          Até 6 fotos ativas são escolhidas em rodízio aleatório por post
+                                        </span>
+                                      )}
+                                    </div>
                                     <label className="cursor-pointer rounded-lg bg-cyan-50 px-2.5 py-1 text-[11px] font-bold text-cyan-800 hover:bg-cyan-100">
                                       {uploadingPhotoTopicId === t.id
-                                        ? "Enviando ao R2..."
-                                        : "+ Subir Foto Original"}
+                                        ? uploadingPhotoProgress ||
+                                          "Enviando ao R2..."
+                                        : "+ Subir Foto(s) Original(is)"}
                                       <input
                                         type="file"
-                                        accept="image/*"
+                                        accept="image/jpeg,image/png,image/webp,image/*"
+                                        multiple
                                         className="hidden"
                                         onChange={(e) => {
-                                          const f = e.target.files?.[0];
-                                          if (f)
+                                          const files = e.target.files;
+                                          if (files && files.length > 0) {
                                             void handleUploadTopicPhoto(
                                               t.id,
-                                              f
+                                              Array.from(files)
                                             );
+                                          }
+                                          e.target.value = "";
                                         }}
                                       />
                                     </label>
                                   </div>
-                                  {topicPhotos.length > 0 && (
-                                    <div className="mt-2 flex flex-wrap gap-2">
-                                      {topicPhotos.map((ph) => (
-                                        <div
-                                          key={ph.id}
-                                          className="relative h-14 w-14 overflow-hidden rounded-lg border border-slate-200"
-                                        >
-                                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                                          <img
-                                            src={
-                                              ph.enhanced_url || ph.original_url
-                                            }
-                                            alt="Produto"
-                                            className="h-full w-full object-cover"
-                                          />
-                                          <span className="absolute bottom-0 left-0 bg-slate-900/75 px-1 text-[9px] text-white">
-                                            {ph.times_used}x
-                                          </span>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              handleDeleteTopicPhoto(ph.id)
-                                            }
-                                            className="absolute right-0 top-0 bg-rose-600 px-1 text-[9px] font-bold text-white"
-                                          >
-                                            ×
-                                          </button>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
+                                  <p className="mt-1.5 rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600">
+                                    <strong>Especificação recomendada:</strong>{" "}
+                                    {PHOTO_UPLOAD_SPEC_TEXT}
+                                  </p>
+                                  {topicPhotos.length > 0 && (() => {
+                                    const orderedPhotos = [...topicPhotos].sort(
+                                      (a, b) =>
+                                        new Date(a.created_at).getTime() -
+                                        new Date(b.created_at).getTime()
+                                    );
+                                    const activePhotoOrder = new Map<string, number>();
+                                    orderedPhotos
+                                      .filter((p) => p.include_in_ai !== false)
+                                      .forEach((p, i) =>
+                                        activePhotoOrder.set(p.id, i + 1)
+                                      );
+                                    return (
+                                      <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
+                                        {orderedPhotos.map((ph, phIdx) => {
+                                          const isActiveForAi =
+                                            ph.include_in_ai !== false;
+                                          const aiNum = activePhotoOrder.get(ph.id);
+                                          const roleShortLabel =
+                                            ph.role === "PRODUCT"
+                                              ? "Produto"
+                                              : ph.role === "BACKGROUND"
+                                                ? "Cenário"
+                                                : ph.role === "MODEL"
+                                                  ? "Pessoa"
+                                                  : "Ref.";
+                                          const openTopicPhotoLightbox = () =>
+                                            setLightboxState({
+                                              images: orderedPhotos.map(
+                                                (item) =>
+                                                  item.enhanced_url ||
+                                                  item.original_url
+                                              ),
+                                              title: `${t.title} — ${
+                                                ph.label ||
+                                                `Foto ${phIdx + 1}/${orderedPhotos.length} (${roleShortLabel})`
+                                              }`,
+                                              initialIndex: phIdx,
+                                            });
+                                          return (
+                                            <div
+                                              key={ph.id}
+                                              className={`flex flex-col overflow-hidden rounded-lg border bg-white p-1.5 transition ${
+                                                isActiveForAi
+                                                  ? "border-slate-200"
+                                                  : "border-slate-200/70 opacity-60"
+                                              }`}
+                                            >
+                                              <div className="group relative h-20 w-full overflow-hidden rounded bg-slate-100">
+                                                <button
+                                                  type="button"
+                                                  onClick={openTopicPhotoLightbox}
+                                                  title="Clique para ampliar a foto"
+                                                  className="block h-full w-full cursor-zoom-in"
+                                                >
+                                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                  <img
+                                                    src={
+                                                      ph.enhanced_url ||
+                                                      ph.original_url
+                                                    }
+                                                    alt={ph.label || "Foto do assunto"}
+                                                    className="h-full w-full object-cover transition group-hover:scale-105"
+                                                  />
+                                                </button>
+                                                <span className="pointer-events-none absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                                  {aiNum ? `#${aiNum} • ` : ""}
+                                                  {roleShortLabel}
+                                                </span>
+                                                <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-slate-900/75 px-1 text-[9px] text-white">
+                                                  {ph.times_used}x
+                                                </span>
+                                                <button
+                                                  type="button"
+                                                  onClick={openTopicPhotoLightbox}
+                                                  title="Ampliar foto"
+                                                  aria-label="Ampliar foto"
+                                                  className="absolute bottom-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/80 text-white shadow-sm transition hover:bg-indigo-600"
+                                                >
+                                                  <svg
+                                                    xmlns="http://www.w3.org/2000/svg"
+                                                    viewBox="0 0 24 24"
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    strokeWidth="2.4"
+                                                    strokeLinecap="round"
+                                                    strokeLinejoin="round"
+                                                    className="h-3 w-3"
+                                                  >
+                                                    <circle cx="11" cy="11" r="7" />
+                                                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                                  </svg>
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    handleDeleteTopicPhoto(ph.id)
+                                                  }
+                                                  title="Excluir foto"
+                                                  className="absolute right-1 top-1 rounded bg-rose-600 px-1.5 py-0.5 text-[9px] font-bold text-white hover:bg-rose-700"
+                                                >
+                                                  ×
+                                                </button>
+                                              </div>
+                                              {ph.label && (
+                                                <p
+                                                  className="mt-1 truncate text-[10px] font-semibold text-slate-700"
+                                                  title={ph.label}
+                                                >
+                                                  {ph.label}
+                                                </p>
+                                              )}
+                                              <div className="mt-1 flex items-center justify-between gap-1">
+                                                <button
+                                                  type="button"
+                                                  disabled={savingPhotoMeta}
+                                                  onClick={() =>
+                                                    void handleUpdateTopicPhoto(
+                                                      ph.id,
+                                                      { includeInAi: !isActiveForAi }
+                                                    )
+                                                  }
+                                                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                                    isActiveForAi
+                                                      ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                                      : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                                                  }`}
+                                                >
+                                                  {isActiveForAi
+                                                    ? "Ativa na IA"
+                                                    : "Pausada"}
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    editingPhotoId === ph.id
+                                                      ? setEditingPhotoId(null)
+                                                      : handleStartEditTopicPhoto(
+                                                          ph
+                                                        )
+                                                  }
+                                                  className="rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 hover:bg-indigo-100"
+                                                >
+                                                  {editingPhotoId === ph.id
+                                                    ? "Fechar"
+                                                    : "Etiqueta"}
+                                                </button>
+                                              </div>
+                                              {editingPhotoId === ph.id && (
+                                                <div className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5">
+                                                  <select
+                                                    value={editingPhotoRole}
+                                                    onChange={(e) =>
+                                                      setEditingPhotoRole(
+                                                        e.target
+                                                          .value as TopicPhotoRole
+                                                      )
+                                                    }
+                                                    className="w-full rounded border border-slate-200 px-1.5 py-1 text-[10px] font-semibold"
+                                                  >
+                                                    <option value="PRODUCT">
+                                                      Produto
+                                                    </option>
+                                                    <option value="MODEL">
+                                                      Pessoa / Modelo
+                                                    </option>
+                                                    <option value="BACKGROUND">
+                                                      Fundo / Cenário
+                                                    </option>
+                                                    <option value="REFERENCE">
+                                                      Referência Geral
+                                                    </option>
+                                                  </select>
+                                                  <input
+                                                    type="text"
+                                                    value={editingPhotoLabel}
+                                                    onChange={(e) =>
+                                                      setEditingPhotoLabel(
+                                                        e.target.value
+                                                      )
+                                                    }
+                                                    placeholder="Ex: no pé, lateral, vitrine..."
+                                                    maxLength={60}
+                                                    className="w-full rounded border border-slate-200 px-1.5 py-1 text-[10px]"
+                                                  />
+                                                  <button
+                                                    type="button"
+                                                    disabled={savingPhotoMeta}
+                                                    onClick={() =>
+                                                      void handleUpdateTopicPhoto(
+                                                        ph.id,
+                                                        {
+                                                          role: editingPhotoRole,
+                                                          label:
+                                                            editingPhotoLabel,
+                                                        }
+                                                      )
+                                                    }
+                                                    className="w-full rounded bg-indigo-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                                  >
+                                                    {savingPhotoMeta
+                                                      ? "Salvando..."
+                                                      : "Salvar"}
+                                                  </button>
+                                                </div>
+                                              )}
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
                               </div>
                             );
@@ -7135,16 +7610,61 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           1 - Arte Pronta Enviada (Publicar imagem limpa sem textos)
                         </option>
                         <option value="AI_FULL_CREATIVE">
-                          2 - Gerar Imagem 100% por IA via Prompt (Com Fallback Agência)
+                          2 - Gerar Imagem 100% por IA via Prompt (Prompt Livre)
                         </option>
                         <option value="NONE">
-                          3 - Padrão Original do App (Cards Luminosos — Sem Foto)
+                          3 - Padrão Original do App (Cards Luminosos + Foto da Fila)
                         </option>
                       </select>
                     </div>
                     <p className="text-[11px] text-cyan-900/80">
-                      O campo <strong>Prompt / Briefing para a IA</strong> acima é usado diretamente para gerar a arte e a legenda. Se houver fotos na fila deste assunto, elas serão usadas como arte pronta (modo 1) ou referência visual para a IA (modo 2).
+                      {topicPhotoMode === "AI_FULL_CREATIVE" ? (
+                        <>
+                          <strong>Modo 100% IA Livre:</strong> o campo{" "}
+                          <strong>Prompt / Briefing</strong> comanda toda a arte
+                          (sem layout fixo, preço ou logo forçados — se quiser texto,
+                          preço ou botão na imagem, peça no próprio prompt).
+                        </>
+                      ) : topicPhotoMode === "RAW_ART" ? (
+                        <>
+                          <strong>Arte Pronta:</strong> publica suas fotos/artes na
+                          sequência exata sem alterações (em carrossel, usa a
+                          sequência de slides disponíveis).
+                        </>
+                      ) : (
+                        <>
+                          <strong>Cards Luminosos:</strong> mantém o card original da
+                          marca e insere a foto da fila em coluna ao lado dos benefícios
+                          percorrendo todas as fotos enviadas.
+                        </>
+                      )}
                     </p>
+                    {topicPhotoMode === "AI_FULL_CREATIVE" && (
+                      <div className="rounded-lg border border-cyan-200/80 bg-white/80 p-2.5">
+                        <label className="block text-[11px] font-bold text-cyan-900">
+                          Uso das Fotos do Assunto na IA
+                        </label>
+                        <select
+                          value={topicPhotoUsageMode}
+                          onChange={(e) =>
+                            setTopicPhotoUsageMode(
+                              e.target.value as TopicPhotoUsageMode
+                            )
+                          }
+                          className="mt-1 w-full rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                        >
+                          <option value="MULTI_REFERENCE">
+                            Multi-Referência para IA — Enviar até 6 fotos ativas juntas (ou gerar do zero se não houver foto)
+                          </option>
+                          <option value="SINGLE_QUEUE">
+                            Fila sem Repetição — Usar apenas 1 foto diferente do assunto por postagem
+                          </option>
+                          <option value="NO_PHOTO">
+                            Sem anexar foto — Gerar toda a imagem 100% do zero apenas pelo Prompt
+                          </option>
+                        </select>
+                      </div>
+                    )}
                     <ServiceOverrideModelGuide
                       serviceKey="post_copy"
                       value={topicTextAi}
@@ -7515,11 +8035,19 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           Selecionar Imagem
                           <input
                             type="file"
-                            accept="image/*"
+                            accept="image/jpeg,image/png,image/webp,image/*"
                             className="hidden"
                             onChange={async (e) => {
                               const f = e.target.files?.[0];
+                              e.target.value = "";
                               if (!f) return;
+                              if (f.size > MAX_UPLOAD_PHOTO_BYTES) {
+                                setGlobalNotice({
+                                  type: "error",
+                                  text: "Imagem acima do limite máximo de 10 MB por foto. Reduza o arquivo antes de enviar.",
+                                });
+                                return;
+                              }
                               const { base64, contentType } = await fileToBase64(
                                 f
                               );
@@ -7533,11 +8061,98 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         </label>
                       </div>
                     </div>
+                    <p className="text-[10px] leading-relaxed text-slate-500">
+                      {PHOTO_UPLOAD_SPEC_TEXT}
+                    </p>
                     {studioPhotoBase64 && (
                       <p className="text-[11px] font-semibold text-emerald-700">
-                        Imagem carregada pronta para envio ao R2!
+                        Imagem manual carregada pronta para envio ao R2 (substitui o kit do assunto neste post)!
                       </p>
                     )}
+                    {!studioPhotoBase64 &&
+                      studioTopicId !== "__free__" &&
+                      !(
+                        studioPhotoMode === "AI_FULL_CREATIVE" &&
+                        studioPhotoUsageMode === "NO_PHOTO"
+                      ) &&
+                      (() => {
+                        const activeTopicKit = (workspace?.photos || [])
+                          .filter(
+                            (p) =>
+                              p.topic_id === studioTopicId &&
+                              p.include_in_ai !== false
+                          )
+                          .sort(
+                            (a, b) =>
+                              new Date(a.created_at).getTime() -
+                              new Date(b.created_at).getTime()
+                          );
+                        if (activeTopicKit.length === 0) return null;
+                        return (
+                          <div className="rounded-lg border border-cyan-200 bg-cyan-50/70 p-2">
+                            <p className="text-[11px] font-semibold text-cyan-900">
+                              Kit Visual deste assunto ({activeTopicKit.length}{" "}
+                              foto(s) ativa(s)
+                              {studioPhotoMode === "AI_FULL_CREATIVE"
+                                ? studioPhotoUsageMode === "SINGLE_QUEUE"
+                                  ? ", 1 foto da fila por geração"
+                                  : `, até ${Math.min(6, activeTopicKit.length)} sorteadas em rodízio na IA`
+                                : ", em sequência sem repetição"}
+                              ):
+                            </p>
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {activeTopicKit.map((kp, kIdx) => (
+                                <button
+                                  key={kp.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxState({
+                                      images: activeTopicKit.map(
+                                        (item) =>
+                                          item.enhanced_url ||
+                                          item.original_url
+                                      ),
+                                      title: kp.label || `Kit Visual — Foto #${kIdx + 1}`,
+                                      initialIndex: kIdx,
+                                    })
+                                  }
+                                  className="group relative h-10 w-10 cursor-zoom-in overflow-hidden rounded border border-cyan-200 bg-white"
+                                  title={
+                                    kp.label
+                                      ? `${kp.label} — Clique para ampliar`
+                                      : `Foto #${kIdx + 1} — Clique para ampliar`
+                                  }
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={kp.enhanced_url || kp.original_url}
+                                    alt={kp.label || `Ref ${kIdx + 1}`}
+                                    className="h-full w-full object-cover transition group-hover:scale-105"
+                                  />
+                                  <span className="pointer-events-none absolute bottom-0 left-0 bg-slate-900/75 px-1 text-[8px] font-bold text-white">
+                                    #{kIdx + 1}
+                                  </span>
+                                  <span className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-slate-900/80 text-white">
+                                    <svg
+                                      xmlns="http://www.w3.org/2000/svg"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="2.5"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      className="h-2 w-2"
+                                    >
+                                      <circle cx="11" cy="11" r="7" />
+                                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                    </svg>
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                     <select
                       value={studioPhotoMode}
@@ -7550,12 +8165,38 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         1 - Arte Pronta Enviada (Publicar imagem limpa sem textos)
                       </option>
                       <option value="AI_FULL_CREATIVE">
-                        2 - Gerar Imagem 100% por IA via Prompt (Com Fallback Agência)
+                        2 - Gerar Imagem 100% por IA via Prompt (Prompt Livre)
                       </option>
                       <option value="NONE">
-                        3 - Padrão Original do App (Cards Luminosos — Sem Foto)
+                        3 - Padrão Original do App (Cards Luminosos + Foto da Fila)
                       </option>
                     </select>
+                    {studioPhotoMode === "AI_FULL_CREATIVE" && (
+                      <div className="rounded-lg border border-slate-200 bg-white p-2">
+                        <label className="block text-[11px] font-bold text-slate-700">
+                          Uso de Fotos na IA deste Post
+                        </label>
+                        <select
+                          value={studioPhotoUsageMode}
+                          onChange={(e) =>
+                            setStudioPhotoUsageMode(
+                              e.target.value as TopicPhotoUsageMode
+                            )
+                          }
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-800"
+                        >
+                          <option value="MULTI_REFERENCE">
+                            Usar Kit Visual (até 6 fotos ativas ou do zero se não houver)
+                          </option>
+                          <option value="SINGLE_QUEUE">
+                            Fila sem Repetição (apenas 1 foto do assunto)
+                          </option>
+                          <option value="NO_PHOTO">
+                            Sem anexar foto (gerar 100% do zero pelo Prompt)
+                          </option>
+                        </select>
+                      </div>
+                    )}
                     <ServiceOverrideModelGuide
                       serviceKey="post_copy"
                       value={studioTextAi}
@@ -8971,7 +9612,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           Escolha o provedor e modelo específico de cada ambiente
                           com foco em custo-benefício. Em artes 100% IA e
                           ambientação, o padrão econômico do sistema é{" "}
-                          <code>gpt-image-1-mini</code> (~US$ 0,011/img).
+                          <code>gpt-image-2.6-flare</code> (~US$ 0,014/img).
                         </p>
                         <p className="mt-1 text-[10px] font-medium text-amber-700">
                           Nota: os valores em US$ e R$ exibidos abaixo são
@@ -9201,7 +9842,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="block text-xs font-bold text-slate-700">
-                          OPENAI_API_KEY (ChatGPT / gpt-image-1){" "}
+                          OPENAI_API_KEY (ChatGPT / gpt-image-2.6){" "}
                           {workspace.integrations.has_openai_key && (
                             <span className="ml-1 font-mono text-emerald-700">
                               (Salva: {workspace.integrations.openai_key_mask})
@@ -9510,8 +10151,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         <li>
                           Em <strong>Settings → Billing</strong>, adicione um
                           saldo pré-pago (mínimo US$ 5) para liberar a geração
-                          de imagens (<code>gpt-image-1.5</code> e{" "}
-                          <code>gpt-image-1-mini</code>).
+                          de imagens (<code>gpt-image-2.6-sunburst</code> e{" "}
+                          <code>gpt-image-2.6-flare</code>).
                         </li>
                         <li>
                           Vá em <strong>API Keys → Create new secret key</strong>
@@ -10785,8 +11426,114 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
         <ImageLightboxModal
           images={lightboxState.images}
           title={lightboxState.title}
+          initialIndex={lightboxState.initialIndex}
           onClose={() => setLightboxState(null)}
         />
+      )}
+
+      {duplicateConfirmTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          onClick={() => {
+            if (!duplicatingTopic) setDuplicateConfirmTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-extrabold uppercase tracking-wider text-amber-700">
+                  Confirmação Necessária
+                </p>
+                <h3 className="mt-1 text-base font-extrabold text-slate-900">
+                  Duplicar assunto agendado
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={duplicatingTopic}
+                onClick={() => setDuplicateConfirmTarget(null)}
+                className="rounded-lg px-2 py-1 text-xs font-bold text-slate-500 hover:bg-slate-100"
+              >
+                Fechar
+              </button>
+            </div>
+
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              Será criada uma cópia completa de{" "}
+              <strong>{duplicateConfirmTarget.topic.title}</strong> na categoria{" "}
+              <strong>
+                {duplicateConfirmTarget.topic.category_name?.trim() || "Geral"}
+              </strong>{" "}
+              (mantendo prompt, horários, formato, modo visual e modelos de IA).
+            </p>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700">
+                  Título do assunto duplicado
+                </label>
+                <input
+                  type="text"
+                  value={duplicateConfirmTarget.newTitle}
+                  disabled={duplicatingTopic}
+                  onChange={(e) =>
+                    setDuplicateConfirmTarget((prev) =>
+                      prev ? { ...prev, newTitle: e.target.value } : prev
+                    )
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-amber-500"
+                />
+              </div>
+
+              {duplicateConfirmTarget.photosCount > 0 && (
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={duplicateConfirmTarget.copyPhotos}
+                    disabled={duplicatingTopic}
+                    onChange={(e) =>
+                      setDuplicateConfirmTarget((prev) =>
+                        prev ? { ...prev, copyPhotos: e.target.checked } : prev
+                      )
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600"
+                  />
+                  <span>
+                    <strong>
+                      Copiar também as {duplicateConfirmTarget.photosCount}{" "}
+                      foto(s) do Kit Visual
+                    </strong>{" "}
+                    (etiquetas e status ativo mantidos, com contador zerado).
+                  </span>
+                </label>
+              )}
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={duplicatingTopic}
+                onClick={() => setDuplicateConfirmTarget(null)}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  duplicatingTopic || !duplicateConfirmTarget.newTitle.trim()
+                }
+                onClick={() => void confirmDuplicateTopic()}
+                className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {duplicatingTopic ? "Duplicando..." : "Confirmar Duplicação"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <DoubleConfirmDeleteModal

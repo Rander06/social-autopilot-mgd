@@ -5,6 +5,10 @@ import {
 } from "@aws-sdk/client-s3";
 import { GoogleGenAI, Type } from "@google/genai";
 import sharp from "sharp";
+import {
+  normalizeLegacyImagePreference,
+  normalizeLegacyTextPreference,
+} from "./ai-catalog";
 import { publishFacebookReel, publishInstagramReel } from "./reels-engine";
 import {
   AIProvider,
@@ -14,6 +18,7 @@ import {
   ImageAIProvider,
   PostFormat,
   PublishTargets,
+  TopicPhotoRole,
 } from "./types";
 
 export function cleanCreativePrompt(raw?: string | null): string {
@@ -291,14 +296,16 @@ async function runGeminiText(
 ): Promise<{ raw: Partial<GeneratedContentPayload>; model: string }> {
   const ai = new GoogleGenAI({ apiKey });
   const envModel = process.env.GEMINI_MODEL?.trim();
-  const explicit = preferredModel?.trim();
+  const migratedExplicit = preferredModel
+    ? normalizeLegacyTextPreference("GEMINI", preferredModel)
+    : null;
+  const explicit = migratedExplicit?.model?.trim();
   const candidates = Array.from(
     new Set([
       ...(explicit && explicit.startsWith("gemini-") ? [explicit] : []),
       ...(envModel ? [envModel] : []),
-      "gemini-3.5-flash",
-      "gemini-3.5-flash-lite",
       "gemini-3.8-flash",
+      "gemini-3.5-flash-lite",
     ])
   );
 
@@ -385,12 +392,15 @@ async function runOpenAIText(
   logs: string[],
   preferredModel?: string | null
 ): Promise<{ raw: Partial<GeneratedContentPayload>; model: string }> {
-  const explicit = preferredModel?.trim();
+  const migratedExplicit = preferredModel
+    ? normalizeLegacyTextPreference("OPENAI", preferredModel)
+    : null;
+  const explicit = migratedExplicit?.model?.trim();
   const models = Array.from(
     new Set([
       ...(explicit && /^(?:gpt-|o[1-9])/i.test(explicit) ? [explicit] : []),
-      "gpt-4.1-mini",
-      "gpt-4o-mini",
+      "gpt-6-luna",
+      "gpt-5.4-mini",
     ])
   );
   let lastError: unknown;
@@ -410,7 +420,7 @@ async function runOpenAIText(
           { role: "user", content: prompt },
         ],
       };
-      if (!model.startsWith("gpt-5")) {
+      if (!/^(?:gpt-5|gpt-6)/i.test(model)) {
         payload.temperature = 0.85;
       }
 
@@ -461,14 +471,15 @@ async function runClaudeText(
   logs: string[],
   preferredModel?: string | null
 ): Promise<{ raw: Partial<GeneratedContentPayload>; model: string }> {
-  const explicit = preferredModel?.trim();
+  const migratedExplicit = preferredModel
+    ? normalizeLegacyTextPreference("CLAUDE", preferredModel)
+    : null;
+  const explicit = migratedExplicit?.model?.trim();
   const models = Array.from(
     new Set([
       ...(explicit && explicit.startsWith("claude-") ? [explicit] : []),
-      "claude-sonnet-5-5",
       "claude-haiku-5-5",
-      "claude-sonnet-4-5-20250929",
-      "claude-haiku-4-5-20251001",
+      "claude-sonnet-5-5",
     ])
   );
   let lastErr: unknown;
@@ -691,22 +702,19 @@ export async function enhanceProductPhotoWithAI(params: {
 
     for (const stepProvider of photoOrder) {
       if (stepProvider === "OPENAI" && params.keys.openai) {
+        const migratedExplicit = params.preferredImageModel
+          ? normalizeLegacyImagePreference("OPENAI", params.preferredImageModel)
+          : null;
         const explicitOpenAiModel =
-          params.preferredImageModel &&
-          /(?:chatgpt-image|gpt-image)/i.test(params.preferredImageModel)
-            ? params.preferredImageModel
+          migratedExplicit && /(?:chatgpt-image|gpt-image)/i.test(migratedExplicit.model)
+            ? migratedExplicit.model
             : null;
         const openAiModels = Array.from(
           new Set([
             ...(explicitOpenAiModel ? [explicitOpenAiModel] : []),
             ...(params.preferredImageAI === "OPENAI_MINI"
-              ? ["gpt-image-1-mini", "gpt-image-1.5", "chatgpt-image-latest"]
-              : [
-                  "chatgpt-image-latest",
-                  "gpt-image-1.5",
-                  "gpt-image-2",
-                  "gpt-image-1-mini",
-                ]),
+              ? ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]
+              : ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]),
           ])
         );
         for (const openAiModel of openAiModels) {
@@ -1005,6 +1013,95 @@ export async function applyBrandLogoToImageBuffer(
   }
 }
 
+export const MAX_ORIGINAL_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function isHeicOrHeifBuffer(buf: Buffer, rawMime?: string | null): boolean {
+  const mime = (rawMime || "").toLowerCase();
+  if (mime.includes("heic") || mime.includes("heif")) return true;
+  if (buf.byteLength < 12) return false;
+  if (buf.toString("ascii", 4, 8) !== "ftyp") return false;
+  const brand = buf.toString("ascii", 8, 12).toLowerCase();
+  return (
+    brand === "heic" ||
+    brand === "heix" ||
+    brand === "hevc" ||
+    brand === "hevx" ||
+    brand === "mif1" ||
+    brand === "msf1" ||
+    brand === "heif"
+  );
+}
+
+async function decodeHeicBufferToJpeg(
+  buf: Buffer,
+  rawMime?: string | null
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  if (!isHeicOrHeifBuffer(buf, rawMime)) {
+    return { buffer: buf, mimeType: rawMime || "image/jpeg" };
+  }
+  const mod = await import("heic-convert");
+  const convertFn =
+    typeof mod.default === "function"
+      ? mod.default
+      : (mod as unknown as (opts: {
+          buffer: Buffer;
+          format: "JPEG" | "PNG";
+          quality?: number;
+        }) => Promise<ArrayBuffer>);
+  const jpegArrayBuffer = await convertFn({
+    buffer: buf,
+    format: "JPEG",
+    quality: 0.92,
+  });
+  return { buffer: Buffer.from(jpegArrayBuffer), mimeType: "image/jpeg" };
+}
+
+export async function optimizeOriginalPhotoForR2(
+  rawBuf: Buffer,
+  rawMime?: string | null
+): Promise<{ buffer: Buffer; ext: "jpg" | "png"; contentType: string }> {
+  if (rawBuf.byteLength > MAX_ORIGINAL_PHOTO_UPLOAD_BYTES) {
+    throw new Error(
+      "Imagem muito grande: limite máximo de 10 MB por foto antes da compressão."
+    );
+  }
+  const decoded = await decodeHeicBufferToJpeg(rawBuf, rawMime);
+  const workingBuf = decoded.buffer;
+  const safeMime = (decoded.mimeType || "image/jpeg").toLowerCase();
+  try {
+    const pipeline = sharp(workingBuf).rotate();
+    const meta = await pipeline.metadata();
+    const keepPngAlpha = Boolean(meta.hasAlpha) && safeMime.includes("png");
+    const resized = pipeline.resize(1280, 1280, {
+      fit: "inside",
+      withoutEnlargement: true,
+    });
+    if (keepPngAlpha) {
+      const pngBuf = await resized
+        .png({ compressionLevel: 9, palette: true, quality: 88 })
+        .toBuffer();
+      return { buffer: pngBuf, ext: "png", contentType: "image/png" };
+    }
+    const jpgBuf = await resized
+      .flatten({ background: "#FFFFFF" })
+      .jpeg({ quality: 84, mozjpeg: true })
+      .toBuffer();
+    return { buffer: jpgBuf, ext: "jpg", contentType: "image/jpeg" };
+  } catch (err) {
+    if (isHeicOrHeifBuffer(rawBuf, rawMime)) {
+      throw new Error(
+        `Não foi possível converter a foto HEIC/HEIF: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    const ext = safeMime.includes("png") ? "png" : "jpg";
+    return {
+      buffer: workingBuf,
+      ext,
+      contentType: ext === "png" ? "image/png" : "image/jpeg",
+    };
+  }
+}
+
 async function encodeCreativeJpegBuffer(
   imageBuf: Buffer
 ): Promise<{ buffer: Buffer; ext: string; mime: string }> {
@@ -1019,6 +1116,55 @@ async function encodeCreativeJpegBuffer(
   }
 }
 
+export interface ReferencePhotoInput {
+  url: string;
+  role?: TopicPhotoRole | string | null;
+  label?: string | null;
+}
+
+function getReferenceRoleLabelPt(role?: string | null): string {
+  switch (role) {
+    case "PRODUCT":
+      return "Produto Principal";
+    case "BACKGROUND":
+      return "Fundo / Cenário";
+    case "MODEL":
+      return "Pessoa / Modelo";
+    default:
+      return "Referência Visual";
+  }
+}
+
+async function normalizeReferenceBuffer(
+  rawBuf: Buffer,
+  rawMime: string
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  let workingBuf = rawBuf;
+  let safeMime = rawMime.split(";")[0].trim() || "image/png";
+  if (isHeicOrHeifBuffer(rawBuf, safeMime)) {
+    try {
+      const converted = await decodeHeicBufferToJpeg(rawBuf, safeMime);
+      workingBuf = converted.buffer;
+      safeMime = converted.mimeType;
+    } catch {
+      // mantém buffer caso falhe
+    }
+  }
+  if (workingBuf.byteLength <= 2_200_000) {
+    return { buffer: workingBuf, mimeType: safeMime };
+  }
+  try {
+    const resized = await sharp(workingBuf)
+      .rotate()
+      .resize(1536, 1536, { fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 86, mozjpeg: true })
+      .toBuffer();
+    return { buffer: resized, mimeType: "image/jpeg" };
+  } catch {
+    return { buffer: workingBuf, mimeType: safeMime };
+  }
+}
+
 export async function generateFullCreativeWithAI(params: {
   companyId: string;
   promptText: string;
@@ -1027,6 +1173,7 @@ export async function generateFullCreativeWithAI(params: {
   preferredImageModel?: string | null;
   allowFallback?: boolean;
   referencePhotoUrl?: string | null;
+  referencePhotos?: ReferencePhotoInput[];
   brandLogoUrl?: string | null;
   brandLogoDarkUrl?: string | null;
   keys: { gemini?: string | null; openai?: string | null };
@@ -1040,8 +1187,8 @@ export async function generateFullCreativeWithAI(params: {
 
   const startedAt = Date.now();
   const budgetMs = Math.max(
-    15_000,
-    Math.min(45_000, params.maxWaitMs ?? 45_000)
+    25_000,
+    Math.min(90_000, params.maxWaitMs ?? 75_000)
   );
 
   const hasOfficialLogo = Boolean(
@@ -1053,28 +1200,83 @@ export async function generateFullCreativeWithAI(params: {
     );
   const fullBleedAndOrthoRule = suppressTextOnArt
     ? `Fundo e enquadramento 100% full-bleed de ponta a ponta — PROIBIDO faixa branca, borda externa, textos, títulos, selos ou marcas d'água na imagem.`
-    : `Fundo 100% full-bleed de ponta a ponta até o último pixel superior e inferior — PROIBIDO faixa branca, mancha branca, névoa clara no topo ou borda externa. Posicione o título levemente abaixo da borda sobre o próprio fundo contínuo, sem cortar nenhuma letra. Ortografia e acentuação perfeitas em português do Brasil (ç, ã, á, é, ó), usando tipografia limpa em faixas largas sem espremer letras.`;
+    : `Fundo e enquadramento 100% full-bleed de ponta a ponta — sem faixa branca ou borda externa acidental. Se o prompt solicitar textos, renderize com ortografia e acentuação perfeitas em português do Brasil (ç, ã, á, é, ó).`;
   const cleanedPrompt = suppressTextOnArt
-    ? `${baseCleanedPrompt}\n\n${fullBleedAndOrthoRule} Não desenhe logotipo nem assinatura em nenhum lugar da imagem.`
-    : hasOfficialLogo
-    ? `${baseCleanedPrompt}\n\n${fullBleedAndOrthoRule} Não desenhe logotipo nem assinatura no canto inferior esquerdo; mantenha esse cantinho com apenas o fundo contínuo para aplicar a logomarca PNG oficial.`
-    : `${baseCleanedPrompt}\n\n${fullBleedAndOrthoRule} Não invente símbolos ou ícones de logotipo falsos no rodapé.`;
+    ? `${baseCleanedPrompt}\n\n${fullBleedAndOrthoRule}`
+    : `${baseCleanedPrompt}\n\n${fullBleedAndOrthoRule}`;
 
-  let refBuf: Buffer | null = null;
-  let refMime = "image/png";
-  if (params.referencePhotoUrl) {
-    try {
-      const refRes = await fetch(params.referencePhotoUrl, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (refRes.ok) {
-        refMime = refRes.headers.get("content-type") || "image/png";
-        refBuf = Buffer.from(await refRes.arrayBuffer());
-      }
-    } catch {
-      refBuf = null;
-    }
+  const dedupedRefs: ReferencePhotoInput[] = [];
+  const seenUrls = new Set<string>();
+  const addRefCandidate = (item?: ReferencePhotoInput | null) => {
+    const cleanUrl = item?.url?.trim();
+    if (!cleanUrl || seenUrls.has(cleanUrl)) return;
+    seenUrls.add(cleanUrl);
+    dedupedRefs.push({
+      url: cleanUrl,
+      role: item?.role || null,
+      label: item?.label?.trim() || null,
+    });
+  };
+  for (const r of params.referencePhotos || []) addRefCandidate(r);
+  if (params.referencePhotoUrl?.trim()) {
+    addRefCandidate({ url: params.referencePhotoUrl.trim(), role: "REFERENCE" });
   }
+  const cappedRefs = dedupedRefs.slice(0, 6);
+
+  const loadedRefs = (
+    await Promise.all(
+      cappedRefs.map(async (refItem) => {
+        try {
+          const refRes = await fetch(refItem.url, {
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!refRes.ok) return null;
+          const rawMime = refRes.headers.get("content-type") || "image/png";
+          const rawBuf = Buffer.from(await refRes.arrayBuffer());
+          const normalized = await normalizeReferenceBuffer(rawBuf, rawMime);
+          return {
+            ...refItem,
+            buffer: normalized.buffer,
+            mimeType: normalized.mimeType,
+          };
+        } catch {
+          return null;
+        }
+      })
+    )
+  ).filter((item): item is NonNullable<typeof item> => item !== null);
+
+  if (loadedRefs.length > 0) {
+    appendLog(
+      params.logs,
+      `Criativo IA: ${loadedRefs.length} imagem(ns) de referência carregada(s) para composição.`
+    );
+  }
+
+  const needsAiImageLabel =
+    loadedRefs.length === 0 && !/Imagem gerada por IA/i.test(cleanedPrompt);
+  const aiImageLabelRule = needsAiImageLabel
+    ? `\nREGRA VISUAL (SEM FOTO ANEXADA): Como não há fotos anexadas, adicione a frase "Imagem gerada por IA" bem pequena e discreta exatamente no centro inferior do criativo (fonte minimalista e legível, com contraste suave).`
+    : "";
+  const effectivePrompt = `${cleanedPrompt}${aiImageLabelRule}`;
+
+  const refMapPrompt =
+    loadedRefs.length === 1
+      ? loadedRefs[0].label || (loadedRefs[0].role && loadedRefs[0].role !== "REFERENCE")
+        ? `\nIMAGEM DE REFERÊNCIA ANEXADA (${getReferenceRoleLabelPt(loadedRefs[0].role)}${
+            loadedRefs[0].label ? ` — ${loadedRefs[0].label}` : ""
+          }): preserve e utilize esta referência fielmente conforme o prompt.`
+        : ""
+      : loadedRefs.length > 1
+        ? `\nVOCÊ RECEBEU ${loadedRefs.length} IMAGENS DE REFERÊNCIA NUMERADAS DE 1 A ${loadedRefs.length} COMO BANCO DE OPÇÕES — você NÃO precisa colocar todas na mesma arte: escolha livremente 1, 2, 3 ou quantas fotos combinarem melhor com o layout e tema deste criativo, mantendo fidelidade fiel aos ambientes/produtos reais das fotos escolhidas:\n${loadedRefs
+            .map(
+              (r, idx) =>
+                `- Imagem ${idx + 1} (${getReferenceRoleLabelPt(r.role)})${
+                  r.label ? `: "${r.label}"` : ""
+                }`
+            )
+            .join("\n")}`
+        : "";
 
   const normalizedPref: "GEMINI" | "OPENAI" =
     params.preferredImageAI === "OPENAI" ||
@@ -1083,38 +1285,46 @@ export async function generateFullCreativeWithAI(params: {
       : "GEMINI";
   const otherProvider: "GEMINI" | "OPENAI" =
     normalizedPref === "OPENAI" ? "GEMINI" : "OPENAI";
+  const hasPrimaryKey =
+    normalizedPref === "OPENAI"
+      ? Boolean(params.keys.openai?.trim())
+      : Boolean(params.keys.gemini?.trim());
   const hasOtherKey =
     otherProvider === "OPENAI"
       ? Boolean(params.keys.openai?.trim())
       : Boolean(params.keys.gemini?.trim());
-  const order: Array<"GEMINI" | "OPENAI"> = params.allowFallback
-    ? [normalizedPref, otherProvider]
-    : [normalizedPref];
+  const order: Array<"GEMINI" | "OPENAI"> =
+    !hasPrimaryKey && hasOtherKey
+      ? [otherProvider]
+      : params.allowFallback
+        ? [normalizedPref, otherProvider]
+        : [normalizedPref];
 
   let creditErrorDetected: { provider: "GEMINI" | "OPENAI"; detail: string } | null =
     null;
 
   for (const provider of order) {
+    if (provider === "OPENAI" && !params.keys.openai?.trim()) {
+      appendLog(params.logs, "Criativo IA: chave OpenAI não configurada nesta empresa.");
+    }
+    if (provider === "GEMINI" && !params.keys.gemini?.trim()) {
+      appendLog(params.logs, "Criativo IA: chave Gemini não configurada nesta empresa.");
+    }
     if (provider === "OPENAI" && params.keys.openai?.trim()) {
       const openAiKey = params.keys.openai.trim();
       const gptSize = params.aspectRatio === "1:1" ? "1024x1024" : "1024x1536";
+      const migratedExplicit = params.preferredImageModel
+        ? normalizeLegacyImagePreference("OPENAI", params.preferredImageModel)
+        : null;
       const explicitOpenAiModel =
-        params.preferredImageModel &&
-        /(?:chatgpt-image|gpt-image)/i.test(params.preferredImageModel)
-          ? params.preferredImageModel
+        migratedExplicit &&
+        /(?:chatgpt-image|gpt-image)/i.test(migratedExplicit.model)
+          ? migratedExplicit.model
           : null;
-      const baseOpenAiModels = params.isCarouselSlide
-        ? params.preferredImageAI === "OPENAI_MINI"
-          ? ["gpt-image-1-mini", "chatgpt-image-latest"]
-          : ["chatgpt-image-latest", "gpt-image-1-mini"]
-        : params.preferredImageAI === "OPENAI_MINI"
-          ? ["gpt-image-1-mini", "gpt-image-1.5", "chatgpt-image-latest"]
-          : [
-            "chatgpt-image-latest",
-            "gpt-image-1.5",
-            "gpt-image-2",
-            "gpt-image-1-mini",
-          ];
+      const baseOpenAiModels =
+        params.preferredImageAI === "OPENAI"
+          ? ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]
+          : ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"];
       const openAiModels = Array.from(
         new Set([
           ...(explicitOpenAiModel ? [explicitOpenAiModel] : []),
@@ -1134,32 +1344,72 @@ export async function generateFullCreativeWithAI(params: {
         return null;
       };
 
+      const clampOpenAiPrompt = (rawPrompt: string): string => {
+        const limit = 24_000;
+        if (rawPrompt.length <= limit) return rawPrompt;
+        const suffix = refMapPrompt ? `\n${refMapPrompt}` : "";
+        const available = Math.max(400, limit - suffix.length - 10);
+        return `${rawPrompt.slice(0, available).trim()}${suffix}`.slice(0, limit);
+      };
+
       for (const openAiModel of openAiModels) {
         const remaining = budgetMs - (Date.now() - startedAt);
         if (remaining < 6_000) break;
         try {
           let res: Response;
-          if (refBuf) {
+          if (loadedRefs.length > 0) {
+            const rawOpenAiEditPrompt = refMapPrompt
+              ? `${effectivePrompt}\n${refMapPrompt}`
+              : effectivePrompt;
+            const openAiEditPrompt = clampOpenAiPrompt(rawOpenAiEditPrompt);
+            const buildEditForm = (refsToSend: typeof loadedRefs, useArrayField: boolean) => {
+              const form = new FormData();
+              form.append("model", openAiModel);
+              form.append("prompt", openAiEditPrompt);
+              form.append("size", gptSize);
+              refsToSend.forEach((refItem, idx) => {
+                const fieldName = useArrayField ? "image[]" : "image";
+                const ext = refItem.mimeType.includes("jpeg") ? "jpg" : "png";
+                form.append(
+                  fieldName,
+                  new Blob([new Uint8Array(refItem.buffer)], {
+                    type: refItem.mimeType,
+                  }),
+                  `ref-${idx + 1}.${ext}`
+                );
+              });
+              return form;
+            };
+
             appendLog(
               params.logs,
-              `Criativo IA: gerando arte completa via OpenAI (${openAiModel} edit)...`
-            );
-            const form = new FormData();
-            form.append("model", openAiModel);
-            form.append("prompt", cleanedPrompt);
-            form.append("size", gptSize);
-            form.append(
-              "image",
-              new Blob([new Uint8Array(refBuf)], { type: refMime }),
-              "ref.png"
+              `Criativo IA: gerando arte completa via OpenAI (${openAiModel} edit com ${loadedRefs.length} ref)...`
             );
             res = await fetch("https://api.openai.com/v1/images/edits", {
               method: "POST",
               headers: { Authorization: `Bearer ${openAiKey}` },
-              body: form,
+              body: buildEditForm(loadedRefs, loadedRefs.length > 1),
               signal: AbortSignal.timeout(remaining),
             });
+
+            if (!res.ok && loadedRefs.length > 1) {
+              const fallbackRemaining = budgetMs - (Date.now() - startedAt);
+              if (fallbackRemaining >= 6_000) {
+                const firstErrText = await res.clone().text().catch(() => "");
+                appendLog(
+                  params.logs,
+                  `Criativo IA: ${openAiModel} (multi-edit HTTP ${res.status}) falhou${firstErrText ? `: ${firstErrText.slice(0, 180)}` : ""}; tentando referência principal...`
+                );
+                res = await fetch("https://api.openai.com/v1/images/edits", {
+                  method: "POST",
+                  headers: { Authorization: `Bearer ${openAiKey}` },
+                  body: buildEditForm([loadedRefs[0]], false),
+                  signal: AbortSignal.timeout(fallbackRemaining),
+                });
+              }
+            }
           } else {
+            const openAiGenPrompt = clampOpenAiPrompt(effectivePrompt);
             appendLog(
               params.logs,
               `Criativo IA: gerando arte completa via OpenAI (${openAiModel})...`
@@ -1172,14 +1422,14 @@ export async function generateFullCreativeWithAI(params: {
               },
               body: JSON.stringify({
                 model: openAiModel,
-                prompt: cleanedPrompt,
+                prompt: openAiGenPrompt,
                 size: gptSize,
               }),
               signal: AbortSignal.timeout(remaining),
             });
           }
 
-          const data = (await res.json()) as {
+          const data = (await res.json().catch(() => ({}))) as {
             data?: Array<{ b64_json?: string; url?: string }>;
             error?: { message?: string };
           };
@@ -1207,13 +1457,13 @@ export async function generateFullCreativeWithAI(params: {
             );
             return url;
           }
-          const errMsg = data.error?.message || res.statusText;
+          const errMsg = data.error?.message || res.statusText || `HTTP ${res.status}`;
           if (isCreditOrQuotaError(errMsg) && !creditErrorDetected) {
             creditErrorDetected = { provider: "OPENAI", detail: errMsg };
           }
           appendLog(
             params.logs,
-            `Criativo IA (OpenAI ${openAiModel}) indisponível: ${errMsg}`
+            `Criativo IA (OpenAI ${openAiModel} HTTP ${res.status}) indisponível: ${errMsg}`
           );
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
@@ -1234,13 +1484,11 @@ export async function generateFullCreativeWithAI(params: {
         ? [
           "gemini-3.1-flash-image",
           "gemini-3-pro-image",
-          "gemini-nano-banana-2.1",
           "gemini-2.5-flash-image",
         ]
         : [
           "gemini-3-pro-image",
           "gemini-3.1-flash-image",
-          "gemini-nano-banana-2.1",
           "gemini-2.5-flash-image",
         ];
       // Respeita exatamente o modelo Gemini selecionado pelo cliente (sem alternar Pro/Flash automaticamente)
@@ -1256,7 +1504,7 @@ export async function generateFullCreativeWithAI(params: {
         ])
       );
       for (const model of geminiModels) {
-        const remaining = Math.min(35_000, budgetMs - (Date.now() - startedAt));
+        const remaining = Math.min(45_000, budgetMs - (Date.now() - startedAt));
         if (remaining < 5_000) break;
         try {
           appendLog(
@@ -1266,15 +1514,43 @@ export async function generateFullCreativeWithAI(params: {
           const parts: Array<
             { inlineData: { mimeType: string; data: string } } | { text: string }
           > = [];
-          if (refBuf) {
+          if (loadedRefs.length === 1) {
+            const singleRef = loadedRefs[0];
+            if (singleRef.label || (singleRef.role && singleRef.role !== "REFERENCE")) {
+              parts.push({
+                text: `Imagem de Referência (${getReferenceRoleLabelPt(singleRef.role)}${
+                  singleRef.label ? ` - ${singleRef.label}` : ""
+                }):`,
+              });
+            }
             parts.push({
-              inlineData: { mimeType: refMime, data: refBuf.toString("base64") },
+              inlineData: {
+                mimeType: singleRef.mimeType,
+                data: singleRef.buffer.toString("base64"),
+              },
+            });
+          } else if (loadedRefs.length > 1) {
+            if (refMapPrompt) {
+              parts.push({ text: refMapPrompt.trim() });
+            }
+            loadedRefs.forEach((refItem, idx) => {
+              parts.push({
+                text: `Imagem ${idx + 1} (${getReferenceRoleLabelPt(refItem.role)}${
+                  refItem.label ? ` - ${refItem.label}` : ""
+                }):`,
+              });
+              parts.push({
+                inlineData: {
+                  mimeType: refItem.mimeType,
+                  data: refItem.buffer.toString("base64"),
+                },
+              });
             });
           }
           parts.push({
             text: suppressTextOnArt
-              ? `${cleanedPrompt}\nProporção exata: ${params.aspectRatio}. Fotografia publicitária ultrarrealista full-bleed (luz natural real, câmera DSLR 35mm, cores autênticas — imagem puramente fotográfica sem nenhum texto, título, botão ou logotipo).`
-              : `${cleanedPrompt}\nProporção exata: ${params.aspectRatio}. Fotografia publicitária ultrarrealista full-bleed (luz natural real, câmera DSLR 35mm, cores autênticas — jamais ilustração, desenho ou caixa cinza/branca chapada tampando a foto). Botão CTA centralizado (~55% de largura) deixando o canto inferior esquerdo livre para a logomarca. Renderize na imagem APENAS os textos solicitados, com ortografia e acentuação perfeitas em PT-BR.`,
+              ? `${effectivePrompt}\nProporção exata: ${params.aspectRatio}. Composição 100% full-bleed de ponta a ponta sem nenhum texto ou marca d'água.`
+              : `${effectivePrompt}\nProporção exata: ${params.aspectRatio}. Composição 100% full-bleed de ponta a ponta (sem bordas ou faixas brancas externas), seguindo fielmente as instruções do prompt acima com ortografia e acentuação perfeitas em PT-BR caso haja textos solicitados.`,
           });
 
           const imageConfig: { aspectRatio: string; imageSize?: string } = {
@@ -1322,6 +1598,16 @@ export async function generateFullCreativeWithAI(params: {
             );
             return url;
           }
+          const finishReason = res.candidates?.[0]?.finishReason || "sem_imagem";
+          const textReply = resParts
+            .map((p) => p.text)
+            .filter(Boolean)
+            .join(" ")
+            .slice(0, 140);
+          appendLog(
+            params.logs,
+            `Criativo IA (${model}) indisponível: resposta sem imagem (${finishReason}${textReply ? ` — ${textReply}` : ""})`
+          );
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
           if (isCreditOrQuotaError(errMsg) && !creditErrorDetected) {

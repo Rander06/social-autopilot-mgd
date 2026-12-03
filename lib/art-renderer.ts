@@ -513,10 +513,9 @@ function buildSingleArt(params: {
         {
           style: {
             display: "flex",
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "24px",
+            flexDirection: "column",
+            gap: "12px",
+            width: "100%",
           },
         },
         h(
@@ -524,65 +523,28 @@ function buildSingleArt(params: {
           {
             style: {
               display: "flex",
-              flexDirection: "column",
-              gap: "12px",
-              flex: 1,
+              fontSize: isTall ? "58px" : "48px",
+              fontWeight: 800,
+              lineHeight: 1.07,
+              color: "#FFFFFF",
+              letterSpacing: "-0.02em",
             },
           },
-          h(
-            "div",
-            {
-              style: {
-                display: "flex",
-                fontSize: isTall ? "60px" : "50px",
-                fontWeight: 800,
-                lineHeight: 1.07,
-                color: "#FFFFFF",
-                letterSpacing: "-0.02em",
-              },
-            },
-            content.headline_arte
-          ),
-          h(
-            "div",
-            {
-              style: {
-                display: "flex",
-                fontSize: isTall ? "25px" : "22px",
-                fontWeight: 700,
-                color: "rgba(255, 255, 255, 0.92)",
-                lineHeight: 1.28,
-              },
-            },
-            content.subtitulo_arte
-          )
+          content.headline_arte
         ),
-        photoDataUrl
-          ? h(
-              "div",
-              {
-                style: {
-                  display: "flex",
-                  width: isTall ? "240px" : "200px",
-                  height: isTall ? "240px" : "200px",
-                  borderRadius: "24px",
-                  border: "4px solid #FFFFFF",
-                  overflow: "hidden",
-                  boxShadow: "0 18px 36px rgba(15, 23, 42, 0.35)",
-                  flexShrink: 0,
-                },
-              },
-              h("img", {
-                src: photoDataUrl,
-                alt: "Produto em destaque",
-                style: {
-                  width: "100%",
-                  height: "100%",
-                  objectFit: "cover",
-                },
-              })
-            )
-          : null
+        h(
+          "div",
+          {
+            style: {
+              display: "flex",
+              fontSize: isTall ? "25px" : "22px",
+              fontWeight: 700,
+              color: "rgba(255, 255, 255, 0.92)",
+              lineHeight: 1.28,
+            },
+          },
+          content.subtitulo_arte
+        )
       ),
       h(
         "div",
@@ -593,8 +555,8 @@ function buildSingleArt(params: {
             backgroundColor: "#FFFFFF",
             borderRadius: "28px",
             border: "2px solid rgba(15, 23, 42, 0.08)",
-            padding: isTall ? "32px" : "24px 26px",
-            gap: isTall ? "20px" : "15px",
+            padding: isTall ? "30px" : "22px 24px",
+            gap: isTall ? "18px" : "14px",
             boxShadow: "0 20px 48px rgba(15, 23, 42, 0.08)",
           },
         },
@@ -609,7 +571,7 @@ function buildSingleArt(params: {
               backgroundColor: brand.bg_color,
               borderLeft: `6px solid ${brand.primary_color}`,
               borderRadius: "14px",
-              padding: "14px 18px",
+              padding: "13px 18px",
             },
           },
           svgBolt(brand.primary_color, 22),
@@ -627,51 +589,135 @@ function buildSingleArt(params: {
             content.dor_vs_solucao
           )
         ),
-        h(
-          "div",
-          {
-            style: {
-              display: "flex",
-              flexDirection: "row",
-              flexWrap: "wrap",
-              gap: "12px",
-              width: "100%",
-            },
-          },
-          ...content.beneficios.slice(0, 6).map((benefit, idx) =>
-            h(
+        photoDataUrl
+          ? h(
               "div",
               {
-                key: `${idx}-${benefit}`,
                 style: {
                   display: "flex",
                   flexDirection: "row",
-                  alignItems: "center",
-                  gap: "10px",
-                  width: "460px",
-                  backgroundColor: brand.bg_color,
-                  border: `1px solid ${brand.primary_color}26`,
-                  borderRadius: "14px",
-                  padding: isTall ? "15px 18px" : "12px 15px",
+                  alignItems: "stretch",
+                  gap: "18px",
+                  width: "100%",
                 },
               },
-              svgCheck(brand.accent_color, 20),
               h(
                 "div",
                 {
                   style: {
                     display: "flex",
-                    fontSize: isTall ? "19px" : "17px",
-                    fontWeight: 700,
-                    color: brand.text_color,
-                    lineHeight: 1.25,
+                    width: isTall ? "390px" : "355px",
+                    height: isTall ? "460px" : "336px",
+                    borderRadius: "20px",
+                    border: `2px solid ${brand.primary_color}26`,
+                    overflow: "hidden",
+                    boxShadow: "0 14px 32px rgba(15, 23, 42, 0.14)",
+                    flexShrink: 0,
                   },
                 },
-                benefit
+                h("img", {
+                  src: photoDataUrl,
+                  alt: content.headline_arte || "Foto em destaque",
+                  style: {
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                  },
+                })
+              ),
+              h(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "center",
+                    gap: isTall ? "12px" : "9px",
+                    flex: 1,
+                  },
+                },
+                ...content.beneficios
+                  .slice(0, isTall ? 6 : 5)
+                  .map((benefit, idx) =>
+                    h(
+                      "div",
+                      {
+                        key: `${idx}-${benefit}`,
+                        style: {
+                          display: "flex",
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: "10px",
+                          width: "100%",
+                          backgroundColor: brand.bg_color,
+                          border: `1px solid ${brand.primary_color}26`,
+                          borderRadius: "13px",
+                          padding: isTall ? "14px 16px" : "10px 14px",
+                        },
+                      },
+                      svgCheck(brand.accent_color, 19),
+                      h(
+                        "div",
+                        {
+                          style: {
+                            display: "flex",
+                            fontSize: isTall ? "19px" : "16px",
+                            fontWeight: 700,
+                            color: brand.text_color,
+                            lineHeight: 1.22,
+                          },
+                        },
+                        benefit
+                      )
+                    )
+                  )
               )
             )
-          )
-        )
+          : h(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: "12px",
+                  width: "100%",
+                },
+              },
+              ...content.beneficios.slice(0, 6).map((benefit, idx) =>
+                h(
+                  "div",
+                  {
+                    key: `${idx}-${benefit}`,
+                    style: {
+                      display: "flex",
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: "10px",
+                      width: "460px",
+                      backgroundColor: brand.bg_color,
+                      border: `1px solid ${brand.primary_color}26`,
+                      borderRadius: "14px",
+                      padding: isTall ? "15px 18px" : "12px 15px",
+                    },
+                  },
+                  svgCheck(brand.accent_color, 20),
+                  h(
+                    "div",
+                    {
+                      style: {
+                        display: "flex",
+                        fontSize: isTall ? "19px" : "17px",
+                        fontWeight: 700,
+                        color: brand.text_color,
+                        lineHeight: 1.25,
+                      },
+                    },
+                    benefit
+                  )
+                )
+              )
+            )
       ),
       renderFooter(brand, logoDataUrl)
     )
@@ -963,7 +1009,7 @@ function buildCarouselSlideArt(params: {
               )
             )
           )
-        : photoDataUrl && slideIndex === 1
+        : photoDataUrl
         ? h(
             "div",
             {
@@ -3011,19 +3057,28 @@ export async function renderArtSlidesBuffers(params: {
   aspectRatio: AspectRatio;
   offerPrice?: string | null;
   productPhotoUrl?: string | null;
+  productPhotoUrls?: string[];
   aiPhotoMode?: AIPhotoMode;
   customPrompt?: string | null;
 }): Promise<Buffer[]> {
   const { width, height } = DIMENSIONS[params.aspectRatio] || DIMENSIONS["1:1"];
-  const [fonts, photoDataUrl, logoDataUrl] = await Promise.all([
+  const rawBatchUrls =
+    Array.isArray(params.productPhotoUrls) && params.productPhotoUrls.length > 0
+      ? params.productPhotoUrls
+      : params.productPhotoUrl
+        ? [params.productPhotoUrl]
+        : [];
+  const [fonts, logoDataUrl, resolvedSlidePhotos] = await Promise.all([
     loadFonts(),
-    toDataUrl(params.productPhotoUrl),
     toDataUrl(params.brand.logo_url),
+    Promise.all(rawBatchUrls.map((u) => toDataUrl(u))),
   ]);
+  const validSlidePhotos = resolvedSlidePhotos.filter(
+    (u): u is string => Boolean(u)
+  );
+  const photoDataUrl = validSlidePhotos[0] || null;
 
-  const useEditorialAgency =
-    params.aiPhotoMode === "EDITORIAL_MOCKUP" ||
-    params.aiPhotoMode === "AI_FULL_CREATIVE";
+  const useEditorialAgency = false;
 
   const editorialPhotoDataUrl =
     photoDataUrl ||
@@ -3066,6 +3121,10 @@ export async function renderArtSlidesBuffers(params: {
   const total = Math.min(8, Math.max(2, params.slidesCount));
   const buffers: Buffer[] = [];
   for (let i = 0; i < total; i++) {
+    const slidePhotoDataUrl =
+      validSlidePhotos.length > 0
+        ? validSlidePhotos[i % validSlidePhotos.length]
+        : photoDataUrl;
     const element = useEditorialAgency
       ? buildEditorialCarouselSlideArt({
           slideIndex: i,
@@ -3075,7 +3134,7 @@ export async function renderArtSlidesBuffers(params: {
           brand: params.brand,
           content: params.content,
           offerPrice: params.offerPrice,
-          photoDataUrl: editorialPhotoDataUrl,
+          photoDataUrl: slidePhotoDataUrl || editorialPhotoDataUrl,
           logoDataUrl,
           customPrompt: params.customPrompt,
         })
@@ -3087,7 +3146,7 @@ export async function renderArtSlidesBuffers(params: {
           brand: params.brand,
           content: params.content,
           offerPrice: params.offerPrice,
-          photoDataUrl,
+          photoDataUrl: slidePhotoDataUrl,
           logoDataUrl,
         });
     const res = new ImageResponse(element, {

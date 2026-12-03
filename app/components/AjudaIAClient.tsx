@@ -654,7 +654,12 @@ export function AjudaIAClient({
         {
           label: "5. Criar Assunto e Prompt",
           prompt:
-            "Me ajude a criar um Assunto e Prompt personalizado para o meu negócio.",
+            "Me ajude a criar um Assunto e Prompt profissional para o meu negócio.",
+        },
+        {
+          label: "6. Revisar Meu Prompt",
+          prompt:
+            "Quero revisar e melhorar um prompt que já uso para evitar criativos repetidos e aplicar as boas práticas do PilotFlow. Posso colar aqui?",
         },
       ];
 
@@ -759,7 +764,7 @@ export function AjudaIAClient({
                         Oferta: {msg.topicDraft.offer_price}
                       </p>
                     )}
-                    <p className="rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">
+                    <p className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">
                       {msg.topicDraft.prompt_instructions}
                     </p>
                     {onApplyTopicDraft && (
@@ -797,26 +802,32 @@ export function AjudaIAClient({
         </div>
       )}
 
-      {/* Formulário de pergunta */}
+      {/* Formulário de pergunta (suporta colar prompts completos multilinha) */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void handleSendQuestion();
         }}
-        className="flex items-center gap-2 border-t border-slate-200 bg-white p-3"
+        className="flex items-end gap-2 border-t border-slate-200 bg-white p-3"
       >
-        <input
-          type="text"
+        <textarea
+          rows={2}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Pergunte como configurar ou criar um assunto..."
-          maxLength={1500}
-          className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void handleSendQuestion();
+            }
+          }}
+          placeholder="Pergunte, peça um novo prompt ou cole o seu prompt para revisar..."
+          maxLength={12000}
+          className="min-w-0 flex-1 resize-y rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
         />
         <button
           type="submit"
           disabled={sending || !input.trim()}
-          className="shrink-0 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-50"
+          className="shrink-0 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-50"
         >
           Enviar
         </button>
