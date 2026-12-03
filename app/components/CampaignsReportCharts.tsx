@@ -208,7 +208,7 @@ export function CampaignsReportCharts({
 
   const effectiveAccountId =
     selectedAccountId === "ALL" ||
-    accountOptions.some((opt) => opt.id === selectedAccountId)
+      accountOptions.some((opt) => opt.id === selectedAccountId)
       ? selectedAccountId
       : "ALL";
 
@@ -224,7 +224,7 @@ export function CampaignsReportCharts({
 
   const effectiveCampaignId =
     selectedCampaignId === "ALL" ||
-    validCampaignsInAccount.some((c) => c.id === selectedCampaignId)
+      validCampaignsInAccount.some((c) => c.id === selectedCampaignId)
       ? selectedCampaignId
       : "ALL";
 
@@ -515,7 +515,7 @@ export function CampaignsReportCharts({
 
           const adDisplayName =
             item.ad.headline?.trim() &&
-            item.ad.headline.trim() !== item.ad.ad_name?.trim()
+              item.ad.headline.trim() !== item.ad.ad_name?.trim()
               ? `${item.ad.ad_name} (${item.ad.headline.trim()})`
               : item.ad.ad_name || item.ad.headline || "Anúncio";
 
@@ -654,10 +654,10 @@ export function CampaignsReportCharts({
       .replace(/(^-|-$)/g, "");
     const cmpSlug = selectedCampaignObj
       ? `-${selectedCampaignObj.name
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/gi, "-")
-          .replace(/(^-|-$)/g, "")
-          .slice(0, 32)}`
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gi, "-")
+        .replace(/(^-|-$)/g, "")
+        .slice(0, 32)}`
       : "";
     const todayIso = new Date().toISOString().slice(0, 10);
     return `relatorio-campanhas-${slug || "empresa"}${cmpSlug}-${periodSlug}-${todayIso}.${ext}`;
@@ -845,8 +845,7 @@ export function CampaignsReportCharts({
       setExportNotice(outcome.message);
     } catch (err) {
       setExportNotice(
-        `Falha ao gerar o arquivo PDF: ${
-          err instanceof Error ? err.message : "erro inesperado"
+        `Falha ao gerar o arquivo PDF: ${err instanceof Error ? err.message : "erro inesperado"
         }`
       );
     } finally {
@@ -932,9 +931,9 @@ export function CampaignsReportCharts({
     100,
     report.totalImpressions > 0
       ? Math.max(
-          report.totalConversions > 0 ? 3 : 0,
-          (report.totalConversions / report.totalImpressions) * 100 * 14
-        )
+        report.totalConversions > 0 ? 3 : 0,
+        (report.totalConversions / report.totalImpressions) * 100 * 14
+      )
       : report.totalClicks > 0 && report.totalConversions > 0
         ? Math.max(4, (report.totalConversions / report.totalClicks) * 100)
         : 0
@@ -1193,13 +1192,12 @@ export function CampaignsReportCharts({
             CPA / CPL Médio
           </p>
           <p
-            className={`mt-1 text-base font-extrabold sm:text-lg ${
-              report.avgCpa === null
-                ? "text-slate-900"
-                : report.avgCpa <= effectiveCpaMaximo
-                  ? "text-emerald-700"
-                  : "text-rose-700"
-            }`}
+            className={`mt-1 text-base font-extrabold sm:text-lg ${report.avgCpa === null
+              ? "text-slate-900"
+              : report.avgCpa <= effectiveCpaMaximo
+                ? "text-emerald-700"
+                : "text-rose-700"
+              }`}
           >
             {formatMoney(report.avgCpa, effectiveCurrency)}
           </p>
@@ -1213,13 +1211,12 @@ export function CampaignsReportCharts({
             ROAS Consolidado
           </p>
           <p
-            className={`mt-1 text-base font-extrabold sm:text-lg ${
-              report.consolidatedRoas === null
-                ? "text-slate-900"
-                : report.consolidatedRoas >= effectiveRoasMinimo
-                  ? "text-emerald-700"
-                  : "text-amber-700"
-            }`}
+            className={`mt-1 text-base font-extrabold sm:text-lg ${report.consolidatedRoas === null
+              ? "text-slate-900"
+              : report.consolidatedRoas >= effectiveRoasMinimo
+                ? "text-emerald-700"
+                : "text-amber-700"
+              }`}
           >
             {report.consolidatedRoas !== null
               ? `${report.consolidatedRoas.toFixed(2).replace(".", ",")}x`
@@ -1276,22 +1273,20 @@ export function CampaignsReportCharts({
             <button
               type="button"
               onClick={() => setSecondarySeries("clicks")}
-              className={`rounded-md px-2.5 py-1 font-bold ${
-                secondarySeries === "clicks"
-                  ? "bg-cyan-600 text-white"
-                  : "text-slate-600 hover:bg-slate-50"
-              }`}
+              className={`rounded-md px-2.5 py-1 font-bold ${secondarySeries === "clicks"
+                ? "bg-cyan-600 text-white"
+                : "text-slate-600 hover:bg-slate-50"
+                }`}
             >
               Cliques
             </button>
             <button
               type="button"
               onClick={() => setSecondarySeries("conversions")}
-              className={`rounded-md px-2.5 py-1 font-bold ${
-                secondarySeries === "conversions"
-                  ? "bg-emerald-600 text-white"
-                  : "text-slate-600 hover:bg-slate-50"
-              }`}
+              className={`rounded-md px-2.5 py-1 font-bold ${secondarySeries === "conversions"
+                ? "bg-emerald-600 text-white"
+                : "text-slate-600 hover:bg-slate-50"
+                }`}
             >
               Conversões
             </button>
@@ -1434,11 +1429,10 @@ export function CampaignsReportCharts({
                 </span>
                 <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
                   <span
-                    className={`h-2.5 w-2.5 rounded-full ${
-                      secondarySeries === "clicks"
-                        ? "bg-cyan-500"
-                        : "bg-emerald-500"
-                    }`}
+                    className={`h-2.5 w-2.5 rounded-full ${secondarySeries === "clicks"
+                      ? "bg-cyan-500"
+                      : "bg-emerald-500"
+                      }`}
                   />
                   {secondarySeries === "clicks" ? "Cliques" : "Conversões"}
                 </span>
@@ -1614,11 +1608,10 @@ export function CampaignsReportCharts({
                   key={tab.id}
                   type="button"
                   onClick={() => setCompareMetric(tab.id)}
-                  className={`rounded-md px-2 py-1 font-bold ${
-                    compareMetric === tab.id
-                      ? "bg-indigo-600 text-white"
-                      : "text-slate-600 hover:bg-slate-50"
-                  }`}
+                  className={`rounded-md px-2 py-1 font-bold ${compareMetric === tab.id
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-600 hover:bg-slate-50"
+                    }`}
                 >
                   {tab.label}
                 </button>
@@ -1650,14 +1643,14 @@ export function CampaignsReportCharts({
                 const formattedVal =
                   compareMetric === "spend"
                     ? formatMoney(
-                        row.spend,
-                        row.campaign.currency || effectiveCurrency
-                      )
+                      row.spend,
+                      row.campaign.currency || effectiveCurrency
+                    )
                     : compareMetric === "cpa"
                       ? formatMoney(
-                          row.cpa,
-                          row.campaign.currency || effectiveCurrency
-                        )
+                        row.cpa,
+                        row.campaign.currency || effectiveCurrency
+                      )
                       : formatInt(row[compareMetric]);
 
                 return (
@@ -1677,37 +1670,34 @@ export function CampaignsReportCharts({
                         </span>
                         {row.campaign.last_verdict && (
                           <span
-                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
-                              row.campaign.last_verdict === "ESCALAR"
-                                ? "bg-emerald-100 text-emerald-800"
-                                : row.campaign.last_verdict === "PAUSAR"
-                                  ? "bg-rose-100 text-rose-800"
-                                  : "bg-slate-200 text-slate-700"
-                            }`}
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${row.campaign.last_verdict === "ESCALAR"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : row.campaign.last_verdict === "PAUSAR"
+                                ? "bg-rose-100 text-rose-800"
+                                : "bg-slate-200 text-slate-700"
+                              }`}
                           >
                             {row.campaign.last_verdict}
                           </span>
                         )}
                       </div>
                       <span
-                        className={`shrink-0 font-extrabold ${
-                          cpaOverLimit ? "text-rose-700" : "text-slate-900"
-                        }`}
+                        className={`shrink-0 font-extrabold ${cpaOverLimit ? "text-rose-700" : "text-slate-900"
+                          }`}
                       >
                         {formattedVal}
                       </span>
                     </div>
                     <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100">
                       <div
-                        className={`h-full rounded-full transition-all ${
-                          cpaOverLimit
-                            ? "bg-rose-500"
-                            : compareMetric === "conversions"
-                              ? "bg-emerald-500"
-                              : compareMetric === "clicks"
-                                ? "bg-cyan-500"
-                                : "bg-indigo-600"
-                        }`}
+                        className={`h-full rounded-full transition-all ${cpaOverLimit
+                          ? "bg-rose-500"
+                          : compareMetric === "conversions"
+                            ? "bg-emerald-500"
+                            : compareMetric === "clicks"
+                              ? "bg-cyan-500"
+                              : "bg-indigo-600"
+                          }`}
                         style={{ width: `${barWidth}%` }}
                       />
                     </div>
@@ -1817,13 +1807,12 @@ export function CampaignsReportCharts({
                           >
                             <span
                               aria-hidden="true"
-                              className={`mt-0.5 inline-flex shrink-0 items-center justify-center rounded border bg-white font-black ${
-                                h.level === "CAMPAIGN"
-                                  ? "h-5 w-5 border-slate-200 text-[10px] text-slate-600"
-                                  : h.level === "ADSET"
-                                    ? "h-4 w-4 border-violet-200 text-[9px] text-violet-700"
-                                    : "h-4 w-4 border-slate-200 text-[8px] text-slate-600"
-                              }`}
+                              className={`mt-0.5 inline-flex shrink-0 items-center justify-center rounded border bg-white font-black ${h.level === "CAMPAIGN"
+                                ? "h-5 w-5 border-slate-200 text-[10px] text-slate-600"
+                                : h.level === "ADSET"
+                                  ? "h-4 w-4 border-violet-200 text-[9px] text-violet-700"
+                                  : "h-4 w-4 border-slate-200 text-[8px] text-slate-600"
+                                }`}
                             >
                               {rowExpanded ? "▼" : "▶"}
                             </span>
@@ -1838,13 +1827,12 @@ export function CampaignsReportCharts({
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span
-                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
-                                    h.level === "CAMPAIGN"
-                                      ? "bg-indigo-600 text-white"
-                                      : h.level === "ADSET"
-                                        ? "bg-violet-600 text-white"
-                                        : "bg-slate-200 text-slate-700"
-                                  }`}
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${h.level === "CAMPAIGN"
+                                    ? "bg-indigo-600 text-white"
+                                    : h.level === "ADSET"
+                                      ? "bg-violet-600 text-white"
+                                      : "bg-slate-200 text-slate-700"
+                                    }`}
                                 >
                                   {h.level === "CAMPAIGN"
                                     ? "Campanha"
@@ -1960,215 +1948,212 @@ export function CampaignsReportCharts({
               {visibleHierarchyRows.map((h) => {
                 const rowExpanded = isHierarchyRowExpanded(h);
                 return (
-                <div
-                  key={h.key}
-                  className={`min-w-0 max-w-full overflow-hidden rounded-xl border p-2.5 text-xs sm:p-3 ${
-                    h.level === "CAMPAIGN"
+                  <div
+                    key={h.key}
+                    className={`min-w-0 max-w-full overflow-hidden rounded-xl border p-2.5 text-xs sm:p-3 ${h.level === "CAMPAIGN"
                       ? `border-indigo-200 shadow-xs ${getEntityCardSurfaceClass(
-                          h.status
-                        )}`
+                        h.status
+                      )}`
                       : h.level === "ADSET"
                         ? `ml-1.5 border-violet-200 sm:ml-3 ${getEntityCardSurfaceClass(
-                            h.status,
-                            "bg-indigo-50/40"
-                          )}`
+                          h.status,
+                          "bg-indigo-50/40"
+                        )}`
                         : `ml-3 border-slate-200 sm:ml-6 ${getEntityCardSurfaceClass(
-                            h.status
-                          )}`
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleHierarchyRow(h)}
-                    aria-expanded={rowExpanded}
-                    className="w-full min-w-0 text-left"
+                          h.status
+                        )}`
+                      }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <span
-                          aria-hidden="true"
-                          className={`inline-flex shrink-0 items-center justify-center rounded border bg-white font-black ${
-                            h.level === "CAMPAIGN"
+                    <button
+                      type="button"
+                      onClick={() => toggleHierarchyRow(h)}
+                      aria-expanded={rowExpanded}
+                      className="w-full min-w-0 text-left"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span
+                            aria-hidden="true"
+                            className={`inline-flex shrink-0 items-center justify-center rounded border bg-white font-black ${h.level === "CAMPAIGN"
                               ? "h-5 w-5 border-slate-200 text-[10px] text-slate-600"
                               : h.level === "ADSET"
                                 ? "h-4 w-4 border-violet-200 text-[9px] text-violet-700"
                                 : "h-4 w-4 border-slate-200 text-[8px] text-slate-600"
-                          }`}
-                        >
-                          {rowExpanded ? "▼" : "▶"}
-                        </span>
-                        <span
-                          className={`inline-block shrink-0 rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
-                            h.level === "CAMPAIGN"
+                              }`}
+                          >
+                            {rowExpanded ? "▼" : "▶"}
+                          </span>
+                          <span
+                            className={`inline-block shrink-0 rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${h.level === "CAMPAIGN"
                               ? "bg-indigo-600 text-white"
                               : h.level === "ADSET"
                                 ? "bg-violet-600 text-white"
                                 : "bg-slate-200 text-slate-700"
-                          }`}
-                        >
-                          {h.level === "CAMPAIGN"
-                            ? "Campanha"
-                            : h.level === "ADSET"
-                              ? "↳ Conjunto"
-                              : "• Anúncio"}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${getEntityStatusBadgeClass(
-                            h.status
-                          )}`}
-                        >
-                          {h.status}
-                        </span>
-                      </div>
-
-                      <span
-                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(h.verdict)}`}
-                      >
-                        {h.verdict || "—"}
-                      </span>
-                    </div>
-
-                    <div className="mt-1.5 flex min-w-0 items-start gap-2">
-                      {h.level === "AD" && h.imageUrl && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={h.imageUrl}
-                          alt={h.name}
-                          className="mt-0.5 h-8 w-8 shrink-0 rounded object-cover ring-1 ring-slate-200"
-                        />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p className="break-words font-bold leading-snug text-slate-900">
-                          {h.name}
-                        </p>
-                        <p className="mt-0.5 break-words text-[10px] text-slate-500">
-                          {h.level === "ADSET"
-                            ? `${h.adCount ?? 0} anúncio(s)`
-                            : h.channel}{" "}
-                          •{" "}
-                          <span className="font-bold text-indigo-600">
-                            {getHierarchyToggleLabel(h, rowExpanded)}
+                              }`}
+                          >
+                            {h.level === "CAMPAIGN"
+                              ? "Campanha"
+                              : h.level === "ADSET"
+                                ? "↳ Conjunto"
+                                : "• Anúncio"}
                           </span>
-                        </p>
+                          <span
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${getEntityStatusBadgeClass(
+                              h.status
+                            )}`}
+                          >
+                            {h.status}
+                          </span>
+                        </div>
+
+                        <span
+                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${verdictBadgeClass(h.verdict)}`}
+                        >
+                          {h.verdict || "—"}
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 flex min-w-0 items-start gap-2">
+                        {h.level === "AD" && h.imageUrl && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={h.imageUrl}
+                            alt={h.name}
+                            className="mt-0.5 h-8 w-8 shrink-0 rounded object-cover ring-1 ring-slate-200"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="break-words font-bold leading-snug text-slate-900">
+                            {h.name}
+                          </p>
+                          <p className="mt-0.5 break-words text-[10px] text-slate-500">
+                            {h.level === "ADSET"
+                              ? `${h.adCount ?? 0} anúncio(s)`
+                              : h.channel}{" "}
+                            •{" "}
+                            <span className="font-bold text-indigo-600">
+                              {getHierarchyToggleLabel(h, rowExpanded)}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+                    </button>
+
+                    {h.verdict === "ESCALAR" &&
+                      h.provider === "META" &&
+                      h.status !== "ARCHIVED" &&
+                      h.status !== "ERROR" &&
+                      onScaleBudget && (
+                        <div className="mt-2 flex justify-end">
+                          <button
+                            type="button"
+                            disabled={scalingActionKey !== null}
+                            onClick={() =>
+                              void onScaleBudget({
+                                campaignId: h.campaignId,
+                                metaAdsetId: h.metaAdsetId || null,
+                                adId: h.level === "AD" ? h.adId || null : null,
+                                label: h.name,
+                                actionKey: `scale-report-${h.key}`,
+                              })
+                            }
+                            className="w-full rounded-lg bg-emerald-600 px-3 py-1.5 text-center text-[11px] font-extrabold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-50 sm:w-auto"
+                          >
+                            {scalingActionKey === `scale-report-${h.key}`
+                              ? "Escalando..."
+                              : "Escalar Verba (+20%)"}
+                          </button>
+                        </div>
+                      )}
+
+                    <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-lg bg-slate-50 p-2 text-[10px] sm:grid-cols-3">
+                      <div className="min-w-0 truncate">
+                        <span className="text-slate-500">Gasto:</span>{" "}
+                        <strong className="text-slate-900">
+                          {formatMoney(h.spend, h.currency || effectiveCurrency)}
+                        </strong>
+                      </div>
+                      <div className="min-w-0 truncate">
+                        <span className="text-slate-500">Impr.:</span>{" "}
+                        <strong className="text-slate-900">
+                          {formatInt(h.impressions)}
+                        </strong>
+                      </div>
+                      <div className="min-w-0 truncate">
+                        <span className="text-slate-500">Cliques:</span>{" "}
+                        <strong className="text-slate-900">
+                          {formatInt(h.clicks)}
+                        </strong>
+                      </div>
+                      <div className="min-w-0 truncate">
+                        <span className="text-slate-500">CTR:</span>{" "}
+                        <strong className="text-slate-900">
+                          {formatPct(h.ctr)}
+                        </strong>
+                      </div>
+                      <div className="min-w-0 truncate">
+                        <span className="text-slate-500">Conv.:</span>{" "}
+                        <strong className="text-slate-900">
+                          {formatInt(h.conversions)}
+                        </strong>
+                      </div>
+                      <div className="min-w-0 truncate">
+                        <span className="text-slate-500">CPA:</span>{" "}
+                        <strong className="text-slate-900">
+                          {formatMoney(h.cpa, h.currency || effectiveCurrency)}
+                        </strong>
                       </div>
                     </div>
-                  </button>
 
-                  {h.verdict === "ESCALAR" &&
-                    h.provider === "META" &&
-                    h.status !== "ARCHIVED" &&
-                    h.status !== "ERROR" &&
-                    onScaleBudget && (
-                      <div className="mt-2 flex justify-end">
-                        <button
-                          type="button"
-                          disabled={scalingActionKey !== null}
-                          onClick={() =>
-                            void onScaleBudget({
-                              campaignId: h.campaignId,
-                              metaAdsetId: h.metaAdsetId || null,
-                              adId: h.level === "AD" ? h.adId || null : null,
-                              label: h.name,
-                              actionKey: `scale-report-${h.key}`,
-                            })
-                          }
-                          className="w-full rounded-lg bg-emerald-600 px-3 py-1.5 text-center text-[11px] font-extrabold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-50 sm:w-auto"
-                        >
-                          {scalingActionKey === `scale-report-${h.key}`
-                            ? "Escalando..."
-                            : "Escalar Verba (+20%)"}
-                        </button>
+                    {h.level === "AD" && rowExpanded && (
+                      <div className="mt-2 space-y-1.5 rounded-lg bg-slate-50/90 p-2 text-[10px] text-slate-600">
+                        <div className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-4">
+                          <div className="min-w-0 truncate">
+                            CPC:{" "}
+                            <strong className="text-slate-900">
+                              {formatMoney(h.cpc, h.currency || effectiveCurrency)}
+                            </strong>
+                          </div>
+                          <div className="min-w-0 truncate">
+                            CPM:{" "}
+                            <strong className="text-slate-900">
+                              {formatMoney(h.cpm, h.currency || effectiveCurrency)}
+                            </strong>
+                          </div>
+                          <div className="min-w-0 truncate">
+                            Freq.:{" "}
+                            <strong className="text-slate-900">
+                              {Number(h.frequency || 0).toFixed(2)}
+                            </strong>
+                          </div>
+                          <div className="min-w-0 truncate">
+                            ROAS:{" "}
+                            <strong className="text-slate-900">
+                              {h.roas !== null && h.roas !== undefined
+                                ? `${Number(h.roas).toFixed(2)}x`
+                                : "—"}
+                            </strong>
+                          </div>
+                        </div>
+                        {h.verdictReason && (
+                          <p className="break-words leading-snug">
+                            <strong>Análise:</strong> {h.verdictReason}
+                          </p>
+                        )}
                       </div>
                     )}
 
-                  <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-lg bg-slate-50 p-2 text-[10px] sm:grid-cols-3">
-                    <div className="min-w-0 truncate">
-                      <span className="text-slate-500">Gasto:</span>{" "}
-                      <strong className="text-slate-900">
-                        {formatMoney(h.spend, h.currency || effectiveCurrency)}
-                      </strong>
-                    </div>
-                    <div className="min-w-0 truncate">
-                      <span className="text-slate-500">Impr.:</span>{" "}
-                      <strong className="text-slate-900">
-                        {formatInt(h.impressions)}
-                      </strong>
-                    </div>
-                    <div className="min-w-0 truncate">
-                      <span className="text-slate-500">Cliques:</span>{" "}
-                      <strong className="text-slate-900">
-                        {formatInt(h.clicks)}
-                      </strong>
-                    </div>
-                    <div className="min-w-0 truncate">
-                      <span className="text-slate-500">CTR:</span>{" "}
-                      <strong className="text-slate-900">
-                        {formatPct(h.ctr)}
-                      </strong>
-                    </div>
-                    <div className="min-w-0 truncate">
-                      <span className="text-slate-500">Conv.:</span>{" "}
-                      <strong className="text-slate-900">
-                        {formatInt(h.conversions)}
-                      </strong>
-                    </div>
-                    <div className="min-w-0 truncate">
-                      <span className="text-slate-500">CPA:</span>{" "}
-                      <strong className="text-slate-900">
-                        {formatMoney(h.cpa, h.currency || effectiveCurrency)}
-                      </strong>
-                    </div>
-                  </div>
-
-                  {h.level === "AD" && rowExpanded && (
-                    <div className="mt-2 space-y-1.5 rounded-lg bg-slate-50/90 p-2 text-[10px] text-slate-600">
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-4">
-                        <div className="min-w-0 truncate">
-                          CPC:{" "}
-                          <strong className="text-slate-900">
-                            {formatMoney(h.cpc, h.currency || effectiveCurrency)}
-                          </strong>
-                        </div>
-                        <div className="min-w-0 truncate">
-                          CPM:{" "}
-                          <strong className="text-slate-900">
-                            {formatMoney(h.cpm, h.currency || effectiveCurrency)}
-                          </strong>
-                        </div>
-                        <div className="min-w-0 truncate">
-                          Freq.:{" "}
-                          <strong className="text-slate-900">
-                            {Number(h.frequency || 0).toFixed(2)}
-                          </strong>
-                        </div>
-                        <div className="min-w-0 truncate">
-                          ROAS:{" "}
-                          <strong className="text-slate-900">
-                            {h.roas !== null && h.roas !== undefined
-                              ? `${Number(h.roas).toFixed(2)}x`
-                              : "—"}
-                          </strong>
-                        </div>
-                      </div>
-                      {h.verdictReason && (
-                        <p className="break-words leading-snug">
-                          <strong>Análise:</strong> {h.verdictReason}
+                    {h.verdictReason && !(h.level === "AD" && rowExpanded) && (
+                      <details className="mt-1.5 text-[10px] text-slate-600">
+                        <summary className="cursor-pointer font-semibold text-indigo-700">
+                          Ver motivo do veredito
+                        </summary>
+                        <p className="mt-0.5 break-words leading-snug">
+                          {h.verdictReason}
                         </p>
-                      )}
-                    </div>
-                  )}
-
-                  {h.verdictReason && !(h.level === "AD" && rowExpanded) && (
-                    <details className="mt-1.5 text-[10px] text-slate-600">
-                      <summary className="cursor-pointer font-semibold text-indigo-700">
-                        Ver motivo do veredito
-                      </summary>
-                      <p className="mt-0.5 break-words leading-snug">
-                        {h.verdictReason}
-                      </p>
-                    </details>
-                  )}
-                </div>
+                      </details>
+                    )}
+                  </div>
                 );
               })}
             </div>
