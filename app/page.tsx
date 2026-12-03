@@ -5190,12 +5190,84 @@ export default function SaasAppPage() {
     );
   }
 
+  const isCompanySingleHeaderNav =
+    user.role !== "SUPER_ADMIN" && viewScope === "client";
+
+  function renderClientDesktopNav(compact: boolean) {
+    const items: Array<[ClientTab, string]> = compact
+      ? [
+          ["dashboard", "Dashboard"],
+          ["topics", "Assuntos"],
+          ["studio", "Estúdio"],
+          ["history", "Histórico"],
+          ["campaigns", "Campanhas"],
+        ]
+      : [
+          ["dashboard", "Dashboard"],
+          ["topics", "Assuntos & Produtos"],
+          ["studio", "Estúdio Manual"],
+          ["history", "Histórico de Posts"],
+          ["campaigns", "Campanhas"],
+        ];
+
+    return (
+      <nav
+        aria-label="Navegação principal desktop"
+        className={`flex items-center justify-center ${
+          compact ? "gap-1.5" : "flex-wrap gap-2"
+        }`}
+      >
+        {items.map(([tabKey, label]) => {
+          const active = clientTab === tabKey;
+          return (
+            <button
+              key={tabKey}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => {
+                setConfigMenuOpen(false);
+                if (clientTab !== tabKey && typeof window !== "undefined") {
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }
+                setClientTab(tabKey);
+              }}
+              className={`shrink-0 whitespace-nowrap rounded-xl font-bold transition ${
+                compact
+                  ? "px-3 py-1.5 text-xs"
+                  : "px-3.5 py-2 text-xs sm:px-4 sm:py-2"
+              } ${
+                active
+                  ? "bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 text-white shadow-md shadow-indigo-500/20"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {label}
+              {tabKey === "dashboard" && pendingDrafts.length > 0 && (
+                <span className="ml-1.5 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-900">
+                  {pendingDrafts.length}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+    );
+  }
+
   return (
     <div className="min-h-screen overflow-x-clip pb-24 sm:pb-16">
       {/* Barra Superior Glass */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 md:px-8">
-          <div className="flex min-w-0 items-center gap-3">
+        <div
+          className={`mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 md:px-8 ${
+            isCompanySingleHeaderNav ? "lg:flex-nowrap lg:gap-3" : ""
+          }`}
+        >
+          <div
+            className={`flex min-w-0 items-center gap-3 ${
+              isCompanySingleHeaderNav ? "lg:max-w-[260px] lg:shrink-0" : ""
+            }`}
+          >
             <img
               src="/logo-pilotflow.jpg"
               alt="Social PilotFlow SaaS"
@@ -5203,21 +5275,23 @@ export default function SaasAppPage() {
             />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-extrabold text-slate-900">
+                <span className="truncate text-sm font-extrabold text-slate-900">
                   Social PilotFlow SaaS
                 </span>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${databaseMode === "supabase"
-                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
-                    : "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
-                    }`}
-                >
-                  {databaseMode === "supabase"
-                    ? "Supabase Ativo"
-                    : "Memória (Falta Supabase)"}
-                </span>
+                {user.role === "SUPER_ADMIN" && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${databaseMode === "supabase"
+                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                      : "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
+                      }`}
+                  >
+                    {databaseMode === "supabase"
+                      ? "Supabase Ativo"
+                      : "Memória (Falta Supabase)"}
+                  </span>
+                )}
               </div>
-              <p className="text-xs text-slate-500">
+              <p className="truncate text-xs text-slate-500">
                 Empresa ativa:{" "}
                 <strong className="text-indigo-700">
                   {workspace.company.name}
@@ -5227,7 +5301,13 @@ export default function SaasAppPage() {
             </div>
           </div>
 
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-2.5">
+          {isCompanySingleHeaderNav && (
+            <div className="hidden min-w-0 flex-1 justify-center lg:flex">
+              {renderClientDesktopNav(true)}
+            </div>
+          )}
+
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-2.5 lg:shrink-0">
             {user.role === "SUPER_ADMIN" && adminSnapshot && (
               <>
                 <select
@@ -5352,54 +5432,14 @@ export default function SaasAppPage() {
           (viewScope === "admin" &&
             user.role === "SUPER_ADMIN" &&
             adminSnapshot)) && (
-          <div className="hidden border-t border-slate-200/70 bg-slate-50/70 sm:block">
+          <div
+            className={`hidden border-t border-slate-200/70 bg-slate-50/70 sm:block ${
+              isCompanySingleHeaderNav ? "lg:hidden" : ""
+            }`}
+          >
             <div className="mx-auto max-w-7xl px-4 py-2 md:px-8">
               {viewScope === "client" ? (
-                <nav
-                  aria-label="Navegação principal desktop"
-                  className="flex flex-wrap items-center justify-center gap-2"
-                >
-                  {(
-                    [
-                      ["dashboard", "Dashboard"],
-                      ["topics", "Assuntos & Produtos"],
-                      ["studio", "Estúdio Manual"],
-                      ["history", "Histórico de Posts"],
-                      ["campaigns", "Campanhas"],
-                    ] as Array<[ClientTab, string]>
-                  ).map(([tabKey, label]) => {
-                    const active = clientTab === tabKey;
-                    return (
-                      <button
-                        key={tabKey}
-                        type="button"
-                        aria-current={active ? "page" : undefined}
-                        onClick={() => {
-                          setConfigMenuOpen(false);
-                          if (
-                            clientTab !== tabKey &&
-                            typeof window !== "undefined"
-                          ) {
-                            window.scrollTo({ top: 0, behavior: "smooth" });
-                          }
-                          setClientTab(tabKey);
-                        }}
-                        className={`shrink-0 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-bold transition sm:px-4 sm:py-2 ${
-                          active
-                            ? "bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 text-white shadow-md shadow-indigo-500/20"
-                            : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        {label}
-                        {tabKey === "dashboard" && pendingDrafts.length > 0 && (
-                          <span className="ml-2 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-900">
-                            {pendingDrafts.length}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </nav>
+                renderClientDesktopNav(false)
               ) : (
                 <nav
                   aria-label="Navegação administrativa desktop"
