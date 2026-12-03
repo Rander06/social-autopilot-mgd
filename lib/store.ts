@@ -2224,7 +2224,13 @@ export async function listPostsHistory(
   const filtered = companyId
     ? all.filter((p) => p.company_id === companyId)
     : all;
-  return filtered.slice(0, limit).map(unpackPostHistoryRow);
+  return [...filtered]
+    .sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    )
+    .slice(0, limit)
+    .map(unpackPostHistoryRow);
 }
 
 export async function listAuditLogs(

@@ -1059,6 +1059,7 @@ async function runPostPipeline(params: {
 
     const updated = await updatePostRecord(trackedPostId, {
       status: "PUBLISHED",
+      created_at: new Date().toISOString(),
       ig_post_id: instagramPostId,
       fb_post_id: facebookPostId,
       tiktok_post_id: tiktokPostId,

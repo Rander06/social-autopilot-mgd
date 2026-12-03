@@ -1254,8 +1254,7 @@ export async function POST(request: NextRequest) {
 
     if (action === "approve_draft_post") {
       const postId = String(body.postId || "");
-      const posts = await listPostsHistory(targetCompanyId, 50);
-      const draft = posts.find((p) => p.id === postId);
+      const draft = await getPostRecordById(targetCompanyId, postId);
       if (!draft) {
         return NextResponse.json(
           { error: "Rascunho não encontrado." },
@@ -1373,8 +1372,10 @@ export async function POST(request: NextRequest) {
           }),
         ]);
 
+      const publishedAtIso = new Date().toISOString();
       const updated = await updatePostRecord(draft.id, {
         status: "PUBLISHED",
+        created_at: publishedAtIso,
         headline: finalContent.headline_arte || draft.headline,
         content_json: finalContent,
         image_urls_json: finalImageUrls,

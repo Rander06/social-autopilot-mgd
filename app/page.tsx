@@ -512,6 +512,63 @@ function resolveStudioImageProvider(preview: StudioPreviewState): string {
   return "—";
 }
 
+function getStudioPreviewCacheKey(companyId: string): string {
+  return `pilotflow_studio_preview_${companyId}`;
+}
+
+function clearStudioPreviewCache(companyId?: string | null): void {
+  if (typeof window === "undefined" || !companyId) return;
+  try {
+    window.localStorage.removeItem(getStudioPreviewCacheKey(companyId));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readStudioPreviewCache(
+  companyId: string,
+  posts: PostHistoryItem[]
+): StudioPreviewState | null {
+  if (typeof window === "undefined" || !companyId) return null;
+  try {
+    const raw = window.localStorage.getItem(getStudioPreviewCacheKey(companyId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StudioPreviewState | null;
+    if (
+      !parsed ||
+      parsed.companyId !== companyId ||
+      !parsed.post ||
+      !Array.isArray(parsed.imageUrls)
+    ) {
+      clearStudioPreviewCache(companyId);
+      return null;
+    }
+    if (parsed.draftPostId) {
+      const matched = posts.find((p) => p.id === parsed.draftPostId);
+      if (!matched || matched.status !== "PENDING_APPROVAL") {
+        clearStudioPreviewCache(companyId);
+        return null;
+      }
+    }
+    return parsed;
+  } catch {
+    clearStudioPreviewCache(companyId);
+    return null;
+  }
+}
+
+function writeStudioPreviewCache(preview: StudioPreviewState): void {
+  if (typeof window === "undefined" || !preview.companyId) return;
+  try {
+    window.localStorage.setItem(
+      getStudioPreviewCacheKey(preview.companyId),
+      JSON.stringify(preview)
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const blobUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -1918,7 +1975,12 @@ export default function SaasAppPage() {
 
   // Studio Manual
   const studioInitializedCompanyRef = useRef<string | null>(null);
+  const studioTopicSyncedSigRef = useRef<string | null>(null);
+  const prevClientTabRef = useRef<ClientTab>("dashboard");
   const [studioTopicId, setStudioTopicId] = useState<string>("__free__");
+  const [studioTopicSyncNotice, setStudioTopicSyncNotice] = useState<string | null>(
+    null
+  );
   const [studioTitle, setStudioTitle] = useState("");
   const [studioPrompt, setStudioPrompt] = useState("");
   const [showStudioPromptGuide, setShowStudioPromptGuide] = useState(false);
@@ -1960,6 +2022,7 @@ export default function SaasAppPage() {
   >("idle");
   const [studioPreview, setStudioPreview] =
     useState<StudioPreviewState | null>(null);
+  const [studioAutoSaveDraft, setStudioAutoSaveDraft] = useState(true);
   const [studioReturnTab, setStudioReturnTab] = useState<ClientTab | null>(
     null
   );
@@ -2144,6 +2207,8 @@ export default function SaasAppPage() {
         setStudioPublishToStories(false);
         setStudioPhotoPrompt("");
       }
+      const cachedPreview = readStudioPreviewCache(ws.company.id, ws.posts);
+      setStudioPreview(cachedPreview);
     }
   }, []);
 
@@ -2425,6 +2490,8 @@ export default function SaasAppPage() {
   }
 
   async function handleLogout() {
+    clearStudioPreviewCache(workspace?.company.id);
+    studioInitializedCompanyRef.current = null;
     await fetch("/api/saas/state", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2459,7 +2526,6 @@ export default function SaasAppPage() {
       setHistoryTopicFilter("ALL");
       setViewScope("client");
       setClientTab("dashboard");
-      setStudioPreview(null);
       setGlobalNotice({
         type: "success",
         text: `Visualizando painel da empresa "${data.workspace.company.name}".`,
@@ -3284,6 +3350,15 @@ export default function SaasAppPage() {
       await loadState(workspace.company.id);
       if (data.topic?.id) {
         setEditingTopicId(data.topic.id);
+        if (studioTopicId === data.topic.id) {
+          applyTopicFieldsToStudio(
+            data.topic as Topic,
+            Boolean(workspace.integrations.has_tiktok_token)
+          );
+          setStudioTopicSyncNotice(
+            `Campos de "${data.topic.title}" atualizados para a próxima geração no Estúdio Manual.`
+          );
+        }
       }
       if (typeof window !== "undefined" && window.innerWidth < 1024) {
         setMobileTopicsPane("list");
@@ -3327,6 +3402,7 @@ export default function SaasAppPage() {
         if (res.ok) {
           await loadState(workspace.company.id);
           if (editingTopicId === topicId) startNewTopic();
+          if (studioTopicId === topicId) handleSelectStudioTopic("__free__");
           setGlobalNotice({
             type: "success",
             text: `Assunto "${topicName}" excluído.`,
@@ -3578,24 +3654,30 @@ export default function SaasAppPage() {
     });
   }
 
-  function handleSelectStudioTopic(topicId: string) {
-    setStudioTopicId(topicId);
-    setStudioPreview(null);
-    setStudioPhotoBase64(null);
-    setStudioPhotoType("image/jpeg");
-    if (topicId === "__free__") {
-      setStudioTitle("");
-      setStudioPrompt("");
-      setStudioPrice("");
-      setStudioPhotoPrompt("");
-      setStudioPhotoUsageMode("MULTI_REFERENCE");
-      return;
-    }
-    const found = workspace?.topics.find((t) => t.id === topicId);
-    if (!found) return;
+  function buildTopicStudioSignature(found: Topic): string {
+    return JSON.stringify({
+      title: found.title,
+      prompt: found.prompt_instructions,
+      benefits: found.benefits_json,
+      price: found.offer_price || "",
+      format: found.post_format,
+      slides: found.slides_count,
+      mode: normalizeVisualMode(found.ai_photo_mode),
+      usage: found.photo_usage_mode || null,
+      txtAi: found.preferred_text_ai || null,
+      txtModel: found.preferred_text_model || null,
+      imgAi: found.preferred_image_ai || null,
+      imgModel: found.preferred_image_model || null,
+      targets: found.publish_targets || null,
+      stories: Boolean(found.publish_to_stories),
+      active: Boolean(found.is_active),
+    });
+  }
+
+  function applyTopicFieldsToStudio(found: Topic, tiktokEnabled?: boolean) {
     const targets = defaultPublishTargets(
       found,
-      workspace?.integrations.tiktok_enabled
+      tiktokEnabled ?? workspace?.integrations.tiktok_enabled
     );
     setStudioTitle(found.title);
     setStudioPrompt(
@@ -3632,8 +3714,82 @@ export default function SaasAppPage() {
     setStudioPublishToStories(
       Boolean(targets.ig_stories || targets.fb_stories)
     );
-    setStudioPhotoPrompt("");
+    setStudioPhotoPrompt(found.ai_photo_prompt || "");
+    studioTopicSyncedSigRef.current = buildTopicStudioSignature(found);
   }
+
+  function handleSelectStudioTopic(topicId: string) {
+    setStudioTopicId(topicId);
+    clearStudioPreviewCache(workspace?.company.id);
+    setStudioPreview(null);
+    setStudioPhotoBase64(null);
+    setStudioPhotoType("image/jpeg");
+    setStudioTopicSyncNotice(null);
+    if (topicId === "__free__") {
+      studioTopicSyncedSigRef.current = null;
+      setStudioTitle("");
+      setStudioPrompt("");
+      setStudioPrice("");
+      setStudioPhotoPrompt("");
+      setStudioPhotoUsageMode("MULTI_REFERENCE");
+      return;
+    }
+    const found = workspace?.topics.find((t) => t.id === topicId);
+    if (!found) {
+      studioTopicSyncedSigRef.current = null;
+      return;
+    }
+    applyTopicFieldsToStudio(found, workspace?.integrations.tiktok_enabled);
+  }
+
+  // Sincroniza automaticamente o Estúdio Manual se o assunto selecionado for atualizado na aba Assuntos
+  useEffect(() => {
+    if (!workspace || studioTopicId === "__free__") {
+      studioTopicSyncedSigRef.current = null;
+      return;
+    }
+    const latestTopic = workspace.topics.find((t) => t.id === studioTopicId);
+    if (!latestTopic) {
+      handleSelectStudioTopic("__free__");
+      return;
+    }
+    const nextSig = buildTopicStudioSignature(latestTopic);
+    if (
+      studioTopicSyncedSigRef.current &&
+      studioTopicSyncedSigRef.current !== nextSig
+    ) {
+      applyTopicFieldsToStudio(
+        latestTopic,
+        Boolean(workspace.integrations.has_tiktok_token)
+      );
+      setStudioTopicSyncNotice(
+        `Assunto "${latestTopic.title}" atualizado — campos do Estúdio sincronizados para a próxima geração (prévia atual preservada).`
+      );
+    } else if (!studioTopicSyncedSigRef.current) {
+      studioTopicSyncedSigRef.current = nextSig;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    studioTopicId,
+    workspace?.topics,
+    workspace?.integrations.has_tiktok_token,
+  ]);
+
+  // Ao retornar para a aba Estúdio Manual, garante dados mais recentes do servidor (Assuntos e Kit Visual)
+  useEffect(() => {
+    const prev = prevClientTabRef.current;
+    prevClientTabRef.current = clientTab;
+    if (clientTab === "studio" && prev !== "studio" && workspace?.company.id) {
+      void loadState(workspace.company.id);
+    }
+  }, [clientTab, workspace?.company.id, loadState]);
+
+  // Mantém a prévia aberta sincronizada no cache local da empresa atual
+  useEffect(() => {
+    if (!workspace?.company.id || !studioPreview) return;
+    if (studioPreview.companyId !== workspace.company.id) return;
+    writeStudioPreviewCache(studioPreview);
+  }, [studioPreview, workspace?.company.id]);
 
   async function handleRunStudio(options: {
     previewOnly: boolean;
@@ -3806,10 +3962,13 @@ export default function SaasAppPage() {
           text:
             options.useEditedContent && previewData.draftPostId
               ? "Arte atualizada e salva como rascunho (sem publicar ainda)!"
-              : "Prévia gerada! Revise ou edite qualquer texto abaixo antes de salvar ou publicar.",
+              : previewData.draftPostId
+                ? "Prévia gerada e salva automaticamente nos Rascunhos Pendentes! Revise ou edite abaixo antes de publicar."
+                : "Prévia gerada! Revise ou edite qualquer texto abaixo antes de salvar ou publicar.",
         });
         scrollToStudioPreview();
       } else {
+        clearStudioPreviewCache(workspace.company.id);
         setStudioPreview(null);
         setStudioReturnTab(null);
         await loadState(workspace.company.id);
@@ -3884,6 +4043,10 @@ export default function SaasAppPage() {
     }
 
     setStudioTopicId(matchedTopic ? matchedTopic.id : "__free__");
+    studioTopicSyncedSigRef.current = matchedTopic
+      ? buildTopicStudioSignature(matchedTopic)
+      : null;
+    setStudioTopicSyncNotice(null);
     setStudioTitle(matchedTopic?.title || post.headline || "");
     setStudioPrompt(
       matchedTopic
@@ -3945,6 +4108,7 @@ export default function SaasAppPage() {
   }
 
   function handleCancelStudioEdit() {
+    clearStudioPreviewCache(workspace?.company.id);
     setStudioPreview(null);
     setStudioPublishLogs([]);
     setGlobalNotice(null);
@@ -4081,6 +4245,7 @@ export default function SaasAppPage() {
       }
 
       if (studioPreview?.draftPostId === post.id) {
+        clearStudioPreviewCache(workspace.company.id);
         setStudioPreview(null);
       }
       setDeletePostModalState(null);
@@ -4179,6 +4344,7 @@ export default function SaasAppPage() {
           const data = await res.json();
           if (!res.ok) throw new Error(data.error);
           if (studioPreview?.draftPostId === postId) {
+            clearStudioPreviewCache(workspace.company.id);
             setStudioPreview(null);
           }
           await loadState(workspace.company.id);
@@ -4243,6 +4409,7 @@ export default function SaasAppPage() {
         setStudioPublishLogs(data.post.logs_json);
       }
       if (customPreview || studioPreview?.draftPostId === postId) {
+        clearStudioPreviewCache(workspace.company.id);
         setStudioPreview(null);
         setStudioReturnTab(null);
       }
@@ -5180,6 +5347,111 @@ export default function SaasAppPage() {
             </button>
           </div>
         </div>
+
+        {(viewScope === "client" ||
+          (viewScope === "admin" &&
+            user.role === "SUPER_ADMIN" &&
+            adminSnapshot)) && (
+          <div className="hidden border-t border-slate-200/70 bg-slate-50/70 sm:block">
+            <div className="mx-auto max-w-7xl px-4 py-2 md:px-8">
+              {viewScope === "client" ? (
+                <nav
+                  aria-label="Navegação principal desktop"
+                  className="flex flex-wrap items-center justify-center gap-2"
+                >
+                  {(
+                    [
+                      ["dashboard", "Dashboard"],
+                      ["topics", "Assuntos & Produtos"],
+                      ["studio", "Estúdio Manual"],
+                      ["history", "Histórico de Posts"],
+                      ["campaigns", "Campanhas"],
+                    ] as Array<[ClientTab, string]>
+                  ).map(([tabKey, label]) => {
+                    const active = clientTab === tabKey;
+                    return (
+                      <button
+                        key={tabKey}
+                        type="button"
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => {
+                          setConfigMenuOpen(false);
+                          if (
+                            clientTab !== tabKey &&
+                            typeof window !== "undefined"
+                          ) {
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          }
+                          setClientTab(tabKey);
+                        }}
+                        className={`shrink-0 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-bold transition sm:px-4 sm:py-2 ${
+                          active
+                            ? "bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 text-white shadow-md shadow-indigo-500/20"
+                            : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        {label}
+                        {tabKey === "dashboard" && pendingDrafts.length > 0 && (
+                          <span className="ml-2 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-900">
+                            {pendingDrafts.length}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
+              ) : (
+                <nav
+                  aria-label="Navegação administrativa desktop"
+                  className="flex flex-wrap items-center justify-center gap-2"
+                >
+                  {(
+                    [
+                      ["overview", "Dashboard Executivo SaaS"],
+                      ["companies", "Empresas Clientes"],
+                      ["plans", "Planos & Limites"],
+                      ["tips", "Sugestões & Melhorias"],
+                      ["audit", "Auditoria & Logs Globais"],
+                    ] as Array<[AdminTab, string]>
+                  ).map(([tabKey, label], idx) => (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      onClick={() => {
+                        if (
+                          adminTab !== tabKey &&
+                          typeof window !== "undefined"
+                        ) {
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }
+                        setAdminTab(tabKey);
+                      }}
+                      className={`${idx === 4 ? "col-span-2 sm:col-span-1" : ""} rounded-xl px-3 py-2 text-center text-[11px] font-bold leading-snug transition sm:shrink-0 sm:whitespace-nowrap sm:px-4 sm:py-2 sm:text-xs ${
+                        adminTab === tabKey
+                          ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-500/20"
+                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {label}
+                      {tabKey === "tips" && openAdminTipsCount > 0 && (
+                        <span className="ml-2 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-900">
+                          {openAdminTipsCount}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOnboardingGate(true)}
+                    className="rounded-xl border border-cyan-200 bg-cyan-50 px-3.5 py-2 text-xs font-bold text-cyan-800 hover:bg-cyan-100"
+                  >
+                    Prévia Tela Inicial (Ajuda IA)
+                  </button>
+                </nav>
+              )}
+            </div>
+          </div>
+        )}
       </header>
 
       <main className="mx-auto w-full max-w-7xl space-y-6 px-4 pt-6 md:px-8">
@@ -5218,42 +5490,6 @@ export default function SaasAppPage() {
         {/* ==================== VISÃO SUPER ADMIN ==================== */}
         {viewScope === "admin" && user.role === "SUPER_ADMIN" && adminSnapshot && (
           <div className="space-y-6">
-            <div className="hidden sm:flex sm:flex-wrap sm:gap-2">
-              {(
-                [
-                  ["overview", "Dashboard Executivo SaaS"],
-                  ["companies", "Empresas Clientes"],
-                  ["plans", "Planos & Limites"],
-                  ["tips", "Sugestões & Melhorias"],
-                  ["audit", "Auditoria & Logs Globais"],
-                ] as Array<[AdminTab, string]>
-              ).map(([tabKey, label], idx) => (
-                <button
-                  key={tabKey}
-                  type="button"
-                  onClick={() => setAdminTab(tabKey)}
-                  className={`${idx === 4 ? "col-span-2 sm:col-span-1" : ""} rounded-xl px-3 py-2 text-center text-[11px] font-bold leading-snug transition sm:shrink-0 sm:whitespace-nowrap sm:px-4 sm:py-2.5 sm:text-xs ${adminTab === tabKey
-                    ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-500/20"
-                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                >
-                  {label}
-                  {tabKey === "tips" && openAdminTipsCount > 0 && (
-                    <span className="ml-2 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-900">
-                      {openAdminTipsCount}
-                    </span>
-                  )}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => setPreviewOnboardingGate(true)}
-                className="rounded-xl border border-cyan-200 bg-cyan-50 px-3.5 py-2 text-xs font-bold text-cyan-800 hover:bg-cyan-100"
-              >
-                Prévia Tela Inicial (Ajuda IA)
-              </button>
-            </div>
-
             {adminTab === "overview" && (
               <div className="space-y-6">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -6216,36 +6452,6 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
         {/* ==================== VISÃO EMPRESA CLIENTE ==================== */}
         {viewScope === "client" && (
           <div className="space-y-6">
-            {/* Abas Cliente (Desktop) */}
-            <nav className="hidden sm:flex sm:flex-wrap sm:gap-2">
-              {(
-                [
-                  ["dashboard", "Dashboard"],
-                  ["topics", "Assuntos & Produtos"],
-                  ["studio", "Estúdio Manual"],
-                  ["history", "Histórico de Posts"],
-                  ["campaigns", "Campanhas"],
-                ] as Array<[ClientTab, string]>
-              ).map(([tabKey, label]) => (
-                <button
-                  key={tabKey}
-                  type="button"
-                  onClick={() => setClientTab(tabKey)}
-                  className={`shrink-0 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-bold transition sm:px-4 sm:py-2.5 ${clientTab === tabKey
-                    ? "bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 text-white shadow-md shadow-indigo-500/20"
-                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                >
-                  {label}
-                  {tabKey === "dashboard" && pendingDrafts.length > 0 && (
-                    <span className="ml-2 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-900">
-                      {pendingDrafts.length}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </nav>
-
             {/* ---------- ABA 1: DASHBOARD DA EMPRESA ---------- */}
             {clientTab === "dashboard" && (
               <div className="space-y-6">
@@ -8285,9 +8491,36 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   </h2>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-600">
-                      Basear em Assunto Cadastrado ou Prompt Livre
-                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-slate-600">
+                        Basear em Assunto Cadastrado ou Prompt Livre
+                      </label>
+                      {studioTopicId !== "__free__" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const found = workspace?.topics.find(
+                              (t) => t.id === studioTopicId
+                            );
+                            if (found) {
+                              applyTopicFieldsToStudio(
+                                found,
+                                Boolean(
+                                  workspace?.integrations.has_tiktok_token
+                                )
+                              );
+                              setStudioTopicSyncNotice(
+                                `Campos de "${found.title}" recarregados para a próxima geração (prévia atual mantida).`
+                              );
+                            }
+                          }}
+                          className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+                          title="Recarregar as configurações salvas deste assunto para a próxima geração"
+                        >
+                          ↻ Recarregar Assunto
+                        </button>
+                      )}
+                    </div>
                     <select
                       value={studioTopicId}
                       onChange={(e) => handleSelectStudioTopic(e.target.value)}
@@ -8297,13 +8530,26 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         Prompt Livre Avulso (Escrever agora)
                       </option>
                       {workspace.topics
-                        .filter((t) => t.is_active)
+                        .filter((t) => t.is_active || t.id === studioTopicId)
                         .map((t) => (
                           <option key={t.id} value={t.id}>
                             {t.title}
+                            {!t.is_active ? " (Pausado)" : ""}
                           </option>
                         ))}
                     </select>
+                    {studioTopicSyncNotice && (
+                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800">
+                        <span>{studioTopicSyncNotice}</span>
+                        <button
+                          type="button"
+                          onClick={() => setStudioTopicSyncNotice(null)}
+                          className="shrink-0 font-bold underline opacity-75"
+                        >
+                          OK
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -8832,6 +9078,24 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </div>
                   )}
 
+                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={studioAutoSaveDraft}
+                      onChange={(e) => setStudioAutoSaveDraft(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>
+                      <strong className="font-bold text-slate-800">
+                        Salvar prévia automaticamente como Rascunho
+                      </strong>{" "}
+                      <span className="text-[11px] text-slate-500">
+                        (evita perder o criativo e os créditos caso você troque
+                        de aba)
+                      </span>
+                    </span>
+                  </label>
+
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <button
                       type="button"
@@ -8840,7 +9104,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         Boolean(approvingPostId) ||
                         !hasAllMandatoryIntegrations
                       }
-                      onClick={() => handleRunStudio({ previewOnly: true })}
+                      onClick={() =>
+                        handleRunStudio({
+                          previewOnly: true,
+                          saveAsDraft: studioAutoSaveDraft,
+                        })
+                      }
                       className="rounded-xl border border-indigo-200 bg-indigo-50 py-3 text-xs font-extrabold text-indigo-700 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {studioAction === "generating_preview"
@@ -9518,6 +9787,19 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             {studioAction === "saving_draft"
                               ? "Salvando Rascunho..."
                               : "Salvar Rascunho"}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={studioAction !== "idle" || Boolean(approvingPostId)}
+                            onClick={() => {
+                              clearStudioPreviewCache(workspace?.company.id);
+                              setStudioPreview(null);
+                              setStudioPublishLogs([]);
+                            }}
+                            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-center text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                          >
+                            Limpar Prévia
                           </button>
 
                           <button
@@ -11455,6 +11737,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   setStudioTitle("");
                   setStudioPrompt(hookPrompt);
                   setStudioPhotoMode("AI_FULL_CREATIVE");
+                  clearStudioPreviewCache(workspace?.company.id);
                   setStudioPreview(null);
                   setClientTab("studio");
                   setGlobalNotice({
