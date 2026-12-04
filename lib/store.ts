@@ -3794,16 +3794,70 @@ function normalizeAdAccountRow(row: AdAccountConfig): AdAccountConfig {
   };
 }
 
+function toOptPositiveNum(val: unknown): number | null {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function toOptPositiveInt(val: unknown): number | null {
+  const n = toOptPositiveNum(val);
+  return n !== null ? Math.max(1, Math.round(n)) : null;
+}
+
 function normalizeAdCampaignRow(row: AdCampaignRecord): AdCampaignRecord {
   const targetingObj =
     row.targeting_json && typeof row.targeting_json === "object"
-      ? row.targeting_json
+      ? (row.targeting_json as Record<string, unknown>)
       : {};
+  const goalsJson =
+    targetingObj._campaign_goals && typeof targetingObj._campaign_goals === "object"
+      ? (targetingObj._campaign_goals as Record<string, unknown>)
+      : {};
+  const cfgJson =
+    targetingObj._campaign_config && typeof targetingObj._campaign_config === "object"
+      ? (targetingObj._campaign_config as Record<string, unknown>)
+      : {};
+
+  const rawBuying = String(row.buying_type || cfgJson.buying_type || "").toUpperCase();
+  const buyingType = rawBuying === "RESERVED" ? "RESERVED" : "AUCTION";
+  const rawBudgetStrat = String(
+    row.budget_strategy || cfgJson.budget_strategy || ""
+  ).toUpperCase();
+  const budgetStrategy =
+    rawBudgetStrat === "CAMPAIGN_BUDGET" ? "CAMPAIGN_BUDGET" : "ADSET_BUDGET";
+  const rawConvType = String(
+    row.tipo_conversao ?? goalsJson.tipo_conversao ?? ""
+  ).trim();
+  const tipoConversao =
+    rawConvType === "whatsapp_lead" || rawConvType === "pixel_purchase"
+      ? rawConvType
+      : null;
+
   return {
     ...row,
     ai_provider_preference: normalizeAdsAIProvider(
-      row.ai_provider_preference ??
-        (targetingObj as Record<string, unknown>)._ai_provider_preference
+      row.ai_provider_preference ?? targetingObj._ai_provider_preference
+    ),
+    buying_type: buyingType,
+    budget_strategy: budgetStrategy,
+    ticket_medio: toOptPositiveNum(row.ticket_medio ?? goalsJson.ticket_medio),
+    tipo_conversao: tipoConversao,
+    leads_por_venda: toOptPositiveInt(
+      row.leads_por_venda ?? goalsJson.leads_por_venda
+    ),
+    margem_trafego_percent: toOptPositiveNum(
+      row.margem_trafego_percent ?? goalsJson.margem_trafego_percent
+    ),
+    cpa_maximo_custom: toOptPositiveNum(
+      row.cpa_maximo_custom ?? goalsJson.cpa_maximo_custom
+    ),
+    roas_minimo_custom: toOptPositiveNum(
+      row.roas_minimo_custom ?? goalsJson.roas_minimo_custom
+    ),
+    amostra_minima_cliques_custom: toOptPositiveInt(
+      row.amostra_minima_cliques_custom ??
+        goalsJson.amostra_minima_cliques_custom
     ),
     daily_budget_cents: Number(row.daily_budget_cents ?? 2000),
     duration_days:
@@ -4277,11 +4331,41 @@ export async function createAdCampaignRecord(input: {
   meta_creative_id?: string | null;
   meta_ad_id?: string | null;
   status?: AdCampaignStatus;
+  buying_type?: "AUCTION" | "RESERVED";
+  budget_strategy?: "ADSET_BUDGET" | "CAMPAIGN_BUDGET";
+  ticket_medio?: number | null;
+  tipo_conversao?: "whatsapp_lead" | "pixel_purchase" | null;
+  leads_por_venda?: number | null;
+  margem_trafego_percent?: number | null;
+  cpa_maximo_custom?: number | null;
+  roas_minimo_custom?: number | null;
+  amostra_minima_cliques_custom?: number | null;
   error_message?: string | null;
   created_by_user_id?: string | null;
 }): Promise<AdCampaignRecord> {
   const nowIso = new Date().toISOString();
   const aiPref = normalizeAdsAIProvider(input.ai_provider_preference);
+  const buyingType = input.buying_type === "RESERVED" ? "RESERVED" : "AUCTION";
+  const budgetStrategy =
+    input.budget_strategy === "CAMPAIGN_BUDGET"
+      ? "CAMPAIGN_BUDGET"
+      : "ADSET_BUDGET";
+  const goalPayload = {
+    ticket_medio: toOptPositiveNum(input.ticket_medio),
+    tipo_conversao:
+      input.tipo_conversao === "whatsapp_lead" ||
+      input.tipo_conversao === "pixel_purchase"
+        ? input.tipo_conversao
+        : null,
+    leads_por_venda: toOptPositiveInt(input.leads_por_venda),
+    margem_trafego_percent: toOptPositiveNum(input.margem_trafego_percent),
+    cpa_maximo_custom: toOptPositiveNum(input.cpa_maximo_custom),
+    roas_minimo_custom: toOptPositiveNum(input.roas_minimo_custom),
+    amostra_minima_cliques_custom: toOptPositiveInt(
+      input.amostra_minima_cliques_custom
+    ),
+  };
+
   const entry: AdCampaignRecord = {
     id: generateId("adcmp"),
     company_id: input.company_id,
@@ -4302,6 +4386,11 @@ export async function createAdCampaignRecord(input: {
     targeting_json: {
       ...(input.targeting_json || {}),
       _ai_provider_preference: aiPref,
+      _campaign_config: {
+        buying_type: buyingType,
+        budget_strategy: budgetStrategy,
+      },
+      _campaign_goals: goalPayload,
     },
     source_story_id: input.source_story_id || null,
     meta_campaign_id: input.meta_campaign_id || null,
@@ -4309,6 +4398,7 @@ export async function createAdCampaignRecord(input: {
     meta_creative_id: input.meta_creative_id || null,
     meta_ad_id: input.meta_ad_id || null,
     status: input.status || "PAUSED",
+    ...goalPayload,
     last_verdict: null,
     last_verdict_reason: null,
     last_insights_json: {},
@@ -4330,8 +4420,25 @@ export async function createAdCampaignRecord(input: {
         });
         persistedInSupabase = true;
       } catch {
-        const { ai_provider_preference: _omitAi, ...legacyEntry } = entry;
+        const {
+          ai_provider_preference: _omitAi,
+          ticket_medio: _omitTicket,
+          tipo_conversao: _omitTipo,
+          leads_por_venda: _omitLeads,
+          margem_trafego_percent: _omitMargem,
+          cpa_maximo_custom: _omitCpa,
+          roas_minimo_custom: _omitRoas,
+          amostra_minima_cliques_custom: _omitMinCliques,
+          ...legacyEntry
+        } = entry;
         void _omitAi;
+        void _omitTicket;
+        void _omitTipo;
+        void _omitLeads;
+        void _omitMargem;
+        void _omitCpa;
+        void _omitRoas;
+        void _omitMinCliques;
         await sbRequest("ad_campaigns", {
           method: "POST",
           headers: { Prefer: "return=minimal" },
@@ -4377,6 +4484,13 @@ export async function updateAdCampaignRecord(
     meta_adset_id: string | null;
     meta_creative_id: string | null;
     meta_ad_id: string | null;
+    ticket_medio: number | null;
+    tipo_conversao: "whatsapp_lead" | "pixel_purchase" | null;
+    leads_por_venda: number | null;
+    margem_trafego_percent: number | null;
+    cpa_maximo_custom: number | null;
+    roas_minimo_custom: number | null;
+    amostra_minima_cliques_custom: number | null;
     last_verdict: AdDecisionVerdict | null;
     last_verdict_reason: string | null;
     last_insights_json: AdInsightsSnapshot;
@@ -4391,15 +4505,44 @@ export async function updateAdCampaignRecord(
 
   if (isSupabaseConfigured()) {
     try {
-      const rows = await sbRequest<AdCampaignRecord[]>(
-        `ad_campaigns?id=eq.${encodeURIComponent(campaignId)}`,
-        {
-          method: "PATCH",
-          headers: { Prefer: "return=representation" },
-          body: JSON.stringify(payload),
-        }
-      );
-      if (rows?.[0]) return normalizeAdCampaignRow(rows[0]);
+      try {
+        const rows = await sbRequest<AdCampaignRecord[]>(
+          `ad_campaigns?id=eq.${encodeURIComponent(campaignId)}`,
+          {
+            method: "PATCH",
+            headers: { Prefer: "return=representation" },
+            body: JSON.stringify(payload),
+          }
+        );
+        if (rows?.[0]) return normalizeAdCampaignRow(rows[0]);
+      } catch {
+        const {
+          ticket_medio: _omitTicket,
+          tipo_conversao: _omitTipo,
+          leads_por_venda: _omitLeads,
+          margem_trafego_percent: _omitMargem,
+          cpa_maximo_custom: _omitCpa,
+          roas_minimo_custom: _omitRoas,
+          amostra_minima_cliques_custom: _omitMinCliques,
+          ...legacyPatch
+        } = payload;
+        void _omitTicket;
+        void _omitTipo;
+        void _omitLeads;
+        void _omitMargem;
+        void _omitCpa;
+        void _omitRoas;
+        void _omitMinCliques;
+        const rows = await sbRequest<AdCampaignRecord[]>(
+          `ad_campaigns?id=eq.${encodeURIComponent(campaignId)}`,
+          {
+            method: "PATCH",
+            headers: { Prefer: "return=representation" },
+            body: JSON.stringify(legacyPatch),
+          }
+        );
+        if (rows?.[0]) return normalizeAdCampaignRow(rows[0]);
+      }
     } catch {
       // Fallback para memória
     }

@@ -300,6 +300,9 @@ export type MetaAdObjective =
   | "OUTCOME_LEADS"
   | "OUTCOME_SALES"
   | "OUTCOME_ENGAGEMENT";
+export type MetaAdBuyingType = "AUCTION" | "RESERVED";
+export type MetaAdBudgetStrategy = "ADSET_BUDGET" | "CAMPAIGN_BUDGET";
+export type AdCampaignConversionType = "whatsapp_lead" | "pixel_purchase";
 export type AdCampaignStatus =
   | "DRAFT"
   | "PAUSED"
@@ -431,6 +434,16 @@ export interface AdCampaignAdRecord {
   updated_at: string;
 }
 
+export interface AdCampaignGoalsConfig {
+  ticket_medio?: number | null;
+  tipo_conversao?: AdCampaignConversionType | null;
+  leads_por_venda?: number | null;
+  margem_trafego_percent?: number | null;
+  cpa_maximo_custom?: number | null;
+  roas_minimo_custom?: number | null;
+  amostra_minima_cliques_custom?: number | null;
+}
+
 export interface AdCampaignRecord {
   id: string;
   company_id: string;
@@ -441,6 +454,8 @@ export interface AdCampaignRecord {
   ai_provider_preference?: AdsAIProviderPreference;
   name: string;
   user_prompt: string;
+  buying_type?: MetaAdBuyingType;
+  budget_strategy?: MetaAdBudgetStrategy;
   objective: string;
   optimization_goal: string;
   destination_type?: string | null;
@@ -454,6 +469,13 @@ export interface AdCampaignRecord {
   meta_creative_id?: string | null;
   meta_ad_id?: string | null;
   status: AdCampaignStatus;
+  ticket_medio?: number | null;
+  tipo_conversao?: AdCampaignConversionType | null;
+  leads_por_venda?: number | null;
+  margem_trafego_percent?: number | null;
+  cpa_maximo_custom?: number | null;
+  roas_minimo_custom?: number | null;
+  amostra_minima_cliques_custom?: number | null;
   last_verdict?: AdDecisionVerdict | null;
   last_verdict_reason?: string | null;
   last_insights_json: AdInsightsSnapshot;
@@ -485,6 +507,8 @@ export interface AdGeoLocationSelection {
 
 export interface ParsedCampaignPlan {
   name: string;
+  buying_type?: MetaAdBuyingType;
+  budget_strategy?: MetaAdBudgetStrategy;
   objective: MetaAdObjective;
   optimization_goal: string;
   destination_type: string | null;
@@ -504,6 +528,13 @@ export interface ParsedCampaignPlan {
   welcome_autofill?: string | null;
   pixel_id?: string | null;
   url_tags?: string | null;
+  ticket_medio?: number | null;
+  tipo_conversao?: AdCampaignConversionType | null;
+  leads_por_venda?: number | null;
+  margem_trafego_percent?: number | null;
+  cpa_maximo_custom?: number | null;
+  roas_minimo_custom?: number | null;
+  amostra_minima_cliques_custom?: number | null;
   reasoning: string;
   parser_provider: string;
   ai_provider_preference?: AdsAIProviderPreference;

@@ -41,6 +41,7 @@ import {
   AdAccountConfig,
   AdCampaignAdRecord,
   AdCampaignRecord,
+  AdCampaignStatus,
   AdChannel,
   AdDecisionVerdict,
   AdGeoLocationSelection,
@@ -502,6 +503,8 @@ function deterministicFallbackParse(params: {
     objective,
     optimization_goal: optimizationGoal,
     destination_type: destinationType,
+    buying_type: "AUCTION",
+    budget_strategy: "ADSET_BUDGET",
     daily_budget_cents: dailyBudgetCents,
     duration_days: durationDays,
     location_query: locationQuery,
@@ -741,6 +744,8 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
       name:
         String(raw.name || "").trim() ||
         `[PilotFlow] ${params.postHeadline.slice(0, 48)}`,
+      buying_type: "AUCTION",
+      budget_strategy: "ADSET_BUDGET",
       objective,
       optimization_goal: optimizationGoal,
       destination_type: destinationType,
@@ -903,6 +908,7 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
     userPrompt: string;
     adAccountId?: string | null;
     aiProvider?: AdsAIProviderPreference;
+    skipAiParser?: boolean;
     overridePlan?: Partial<ParsedCampaignPlan>;
   }): Promise<{
     campaign: AdCampaignRecord;
@@ -990,30 +996,38 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
         ? params.aiProvider
         : toLegacyTextProvider(parserPref.provider);
 
-    const parsed = await CampaignLauncherService.parseCampaignPromptWithAI({
-      companyName: company?.name || "Empresa",
-      userPrompt: params.userPrompt,
-      postHeadline: selectedEntries[0].input.headline?.trim() || post.headline,
-      postCaption:
-        selectedEntries[0].input.primaryText?.trim() ||
-        post.content_json?.legenda ||
-        "",
-      adAccount: selectedAccount,
-      channel: params.channel,
-      aiProvider: effectiveAI,
-      preferredModel:
-        effectiveAI === toLegacyTextProvider(parserPref.provider)
-          ? parserPref.model
-          : null,
-      keys: {
-        gemini: secrets.gemini_api_key,
-        openai: secrets.openai_api_key,
-        anthropic: secrets.anthropic_api_key,
-      },
-    });
-
     const currency = (selectedAccount?.currency || "BRL").toUpperCase();
     const minCents = getMinimumDailyBudgetCents(currency);
+
+    const parsed = params.skipAiParser
+      ? deterministicFallbackParse({
+          userPrompt: params.userPrompt,
+          postHeadline: selectedEntries[0].input.headline?.trim() || post.headline,
+          adAccount: selectedAccount,
+          currency,
+        })
+      : await CampaignLauncherService.parseCampaignPromptWithAI({
+          companyName: company?.name || "Empresa",
+          userPrompt: params.userPrompt,
+          postHeadline: selectedEntries[0].input.headline?.trim() || post.headline,
+          postCaption:
+            selectedEntries[0].input.primaryText?.trim() ||
+            post.content_json?.legenda ||
+            "",
+          adAccount: selectedAccount,
+          channel: params.channel,
+          aiProvider: effectiveAI,
+          preferredModel:
+            effectiveAI === toLegacyTextProvider(parserPref.provider)
+              ? parserPref.model
+              : null,
+          keys: {
+            gemini: secrets.gemini_api_key,
+            openai: secrets.openai_api_key,
+            anthropic: secrets.anthropic_api_key,
+          },
+        });
+
     const clampedAgeMin = Math.max(
       18,
       Math.min(65, Math.round(params.overridePlan?.age_min ?? parsed.age_min ?? 22))
@@ -1025,6 +1039,12 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
     const plan: ParsedCampaignPlan = {
       ...parsed,
       ...params.overridePlan,
+      buying_type:
+        params.overridePlan?.buying_type === "RESERVED" ? "RESERVED" : "AUCTION",
+      budget_strategy:
+        params.overridePlan?.budget_strategy === "CAMPAIGN_BUDGET"
+          ? "CAMPAIGN_BUDGET"
+          : "ADSET_BUDGET",
       location_query:
         params.overridePlan?.location_query?.trim() || parsed.location_query,
       location_radius_km:
@@ -1096,6 +1116,8 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
         adAccountId: targetAdAccountId,
         channel: params.channel,
         name: plan.name,
+        buyingType: plan.buying_type,
+        budgetStrategy: plan.budget_strategy,
         objective: plan.objective,
         optimizationGoal: plan.optimization_goal,
         destinationType: plan.destination_type,
@@ -1134,6 +1156,8 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
         ai_provider_preference: effectiveAI,
         name: plan.name,
         user_prompt: params.userPrompt,
+        buying_type: plan.buying_type,
+        budget_strategy: plan.budget_strategy,
         objective: plan.objective,
         optimization_goal: plan.optimization_goal,
         destination_type: plan.destination_type,
@@ -1147,6 +1171,15 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
         meta_creative_id: created.creativeId,
         meta_ad_id: created.adId,
         status: "PAUSED",
+        ticket_medio: params.overridePlan?.ticket_medio ?? null,
+        tipo_conversao: params.overridePlan?.tipo_conversao ?? null,
+        leads_por_venda: params.overridePlan?.leads_por_venda ?? null,
+        margem_trafego_percent:
+          params.overridePlan?.margem_trafego_percent ?? null,
+        cpa_maximo_custom: params.overridePlan?.cpa_maximo_custom ?? null,
+        roas_minimo_custom: params.overridePlan?.roas_minimo_custom ?? null,
+        amostra_minima_cliques_custom:
+          params.overridePlan?.amostra_minima_cliques_custom ?? null,
         created_by_user_id: params.userId || null,
       });
 
@@ -1217,6 +1250,31 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
  * Módulo 4 (equiv. meta-performance-analyzer): aplica `decide()` com proteção de 48h,
  * amostra mínima e detecção de fadiga criativa (frequência alta + CTR em queda).
  */
+export function resolveEffectiveCampaignGoals(
+  campaign: Pick<
+    AdCampaignRecord,
+    "cpa_maximo_custom" | "roas_minimo_custom" | "amostra_minima_cliques_custom"
+  >,
+  account: Pick<
+    AdAccountConfig,
+    "cpa_maximo" | "roas_minimo" | "amostra_minima_cliques"
+  >
+) {
+  return {
+    cpa_maximo: Number(
+      campaign.cpa_maximo_custom ?? account.cpa_maximo ?? 35
+    ),
+    roas_minimo: Number(
+      campaign.roas_minimo_custom ?? account.roas_minimo ?? 2
+    ),
+    amostra_minima_cliques: Number(
+      campaign.amostra_minima_cliques_custom ??
+        account.amostra_minima_cliques ??
+        50
+    ),
+  };
+}
+
 export class PerformanceAnalyzerService {
   static decide(params: {
     snapshot: AdInsightsSnapshot;
@@ -1778,6 +1836,10 @@ export class MetricsFetcherWorker {
       try {
         const adIdSet = new Set<string>();
         for (const cmp of accountCampaigns) {
+          const effectiveAccountGoals = resolveEffectiveCampaignGoals(
+            cmp,
+            accConfig
+          );
           const children = adsByCampaign.get(cmp.id) || [];
           if (children.length > 0) {
             for (const ch of children) {
@@ -1829,6 +1891,10 @@ export class MetricsFetcherWorker {
         };
 
         for (const cmp of accountCampaigns) {
+          const effectiveAccountGoals = resolveEffectiveCampaignGoals(
+            cmp,
+            accConfig
+          );
           const children = adsByCampaign.get(cmp.id) || [];
           let snapshot: AdInsightsSnapshot = {};
           let decision: {
@@ -1871,7 +1937,7 @@ export class MetricsFetcherWorker {
 
               const adDecision = PerformanceAnalyzerService.decide({
                 snapshot: adSnap,
-                account: accConfig,
+                account: effectiveAccountGoals,
                 campaignCreatedAt: ch.created_at || cmp.created_at,
               });
 
@@ -2008,7 +2074,7 @@ export class MetricsFetcherWorker {
 
                 setDecision = PerformanceAnalyzerService.decide({
                   snapshot: activeSetSnap,
-                  account: accConfig,
+                  account: effectiveAccountGoals,
                   campaignCreatedAt: refCreatedAt,
                 });
 
@@ -2096,7 +2162,7 @@ export class MetricsFetcherWorker {
               const activeCampSnap = aggregateAdSnapshots(activeSetSnapshots);
               decision = PerformanceAnalyzerService.decide({
                 snapshot: activeCampSnap,
-                account: accConfig,
+                account: effectiveAccountGoals,
                 campaignCreatedAt: cmp.created_at,
               });
               if (
@@ -2114,7 +2180,7 @@ export class MetricsFetcherWorker {
             snapshot = cmp.meta_ad_id ? insightsMap[cmp.meta_ad_id] || {} : {};
             decision = PerformanceAnalyzerService.decide({
               snapshot,
-              account: accConfig,
+              account: effectiveAccountGoals,
               campaignCreatedAt: cmp.created_at,
             });
           }
@@ -2488,6 +2554,7 @@ export class CampaignOrchestratorService {
       has_meta_token: Boolean(secrets.meta_access_token),
       has_ig_user_id: Boolean(secrets.ig_user_id),
       has_fb_page_id: Boolean(secrets.fb_page_id),
+      fb_page_id: secrets.fb_page_id || null,
       available_ai_providers: {
         gemini: Boolean(secrets.gemini_api_key?.trim()),
         openai: Boolean(secrets.openai_api_key?.trim()),
@@ -2575,10 +2642,13 @@ export class CampaignOrchestratorService {
     }
 
     const metaAds = new MetaAdsService(secrets.meta_access_token);
-    const [permissions, bmData, savedAccounts] = await Promise.all([
+    const [permissions, bmData, savedAccounts, pageSummary] = await Promise.all([
       metaAds.checkAdsPermissions(),
-      metaAds.listBusinessesWithAdAccounts(),
+      metaAds.listBusinessesWithAdAccounts(secrets.fb_page_id),
       listAdAccountsByCompany(companyId, "META"),
+      secrets.fb_page_id
+        ? metaAds.getPageSummary(secrets.fb_page_id)
+        : Promise.resolve(null),
     ]);
 
     const { savedAccounts: refreshedSaved, updatedCount } =
@@ -2590,6 +2660,8 @@ export class CampaignOrchestratorService {
 
     return {
       permissions,
+      company_fb_page_id: secrets.fb_page_id || null,
+      company_fb_page_name: pageSummary?.name || null,
       businesses: bmData.businesses,
       remote_accounts: bmData.accounts,
       saved_accounts: refreshedSaved,
@@ -2615,6 +2687,20 @@ export class CampaignOrchestratorService {
     localizacao_base?: string;
     auto_pause_enabled?: boolean;
   }) {
+    const secrets = await getCompanySecrets(input.companyId);
+    const cleanPageId = secrets.fb_page_id?.trim() || "";
+    if (secrets.meta_access_token && cleanPageId) {
+      const metaAds = new MetaAdsService(secrets.meta_access_token);
+      const promotablePages = await metaAds.getAccountPromotablePageIds(
+        input.ad_account_id
+      );
+      if (promotablePages !== null && !promotablePages.includes(cleanPageId)) {
+        throw new Error(
+          `Esta conta de anúncios (${input.ad_account_id}) não possui permissão para anunciar a Página única desta empresa (${cleanPageId}). Vincule a Página à conta/BM no Meta Business Manager primeiro.`
+        );
+      }
+    }
+
     return upsertAdAccountConfig({
       company_id: input.companyId,
       user_id: input.userId || null,
@@ -2648,7 +2734,15 @@ export class CampaignOrchestratorService {
       business_name?: string | null;
     }>;
   }): Promise<AdAccountConfig[]> {
-    const existingList = await listAdAccountsByCompany(params.companyId, "META");
+    const [existingList, secrets] = await Promise.all([
+      listAdAccountsByCompany(params.companyId, "META"),
+      getCompanySecrets(params.companyId),
+    ]);
+    const cleanPageId = secrets.fb_page_id?.trim() || "";
+    const metaAdsForValidation =
+      secrets.meta_access_token && cleanPageId
+        ? new MetaAdsService(secrets.meta_access_token)
+        : null;
     let hasDefault = existingList.some((a) => a.is_default);
 
     const savedAccounts: AdAccountConfig[] = [];
@@ -2656,6 +2750,15 @@ export class CampaignOrchestratorService {
       const cleanId = item.ad_account_id?.trim();
       if (!cleanId) continue;
       const normalizedId = normalizeAdAccountId(cleanId);
+      if (metaAdsForValidation && cleanPageId) {
+        const promotablePages =
+          await metaAdsForValidation.getAccountPromotablePageIds(normalizedId);
+        if (promotablePages !== null && !promotablePages.includes(cleanPageId)) {
+          throw new Error(
+            `A conta ${item.account_name || normalizedId} não está vinculada à Página única desta empresa (${cleanPageId}). Apenas contas da Página cadastrada podem ser adicionadas.`
+          );
+        }
+      }
       const existing = existingList.find(
         (a) => a.ad_account_id === normalizedId
       );
@@ -2816,6 +2919,19 @@ export class CampaignOrchestratorService {
       params.companyId,
       campaign.id
     );
+    const adsetIdsToToggle = new Set<string>();
+    if (campaign.meta_adset_id) adsetIdsToToggle.add(campaign.meta_adset_id);
+    for (const ch of childAds) {
+      if (ch.meta_adset_id) adsetIdsToToggle.add(ch.meta_adset_id);
+    }
+    if (params.status !== "ARCHIVED") {
+      for (const setId of adsetIdsToToggle) {
+        if (setId !== campaign.meta_adset_id) {
+          await metaAds.toggleEntityStatus(setId, params.status).catch(() => null);
+        }
+      }
+    }
+
     if (childAds.length > 0 && params.status !== "ARCHIVED") {
       for (const ch of childAds) {
         if (ch.meta_ad_id && ch.status !== "ARCHIVED" && ch.status !== "ERROR") {
@@ -2831,8 +2947,20 @@ export class CampaignOrchestratorService {
         .catch(() => null);
     }
 
+    const currentInsights = campaign.last_insights_json || {};
+    const syncedAdsets =
+      params.status !== "ARCHIVED" &&
+      Array.isArray(currentInsights.adsets) &&
+      currentInsights.adsets.length > 0
+        ? currentInsights.adsets.map((s) => ({
+            ...s,
+            status: params.status,
+          }))
+        : currentInsights.adsets;
+
     const updated = await updateAdCampaignRecord(campaign.id, {
       status: params.status,
+      ...(syncedAdsets ? { last_insights_json: { ...currentInsights, adsets: syncedAdsets } } : {}),
     });
 
     await appendAuditLog({
@@ -3968,6 +4096,15 @@ export class CampaignOrchestratorService {
         daily_budget_reais: Number((c.daily_budget_cents / 100).toFixed(2)),
         currency: c.currency,
         objective: c.objective,
+        cpa_maximo_meta:
+          c.cpa_maximo_custom ?? matchingAccount?.cpa_maximo ?? 35,
+        roas_minimo_meta:
+          c.roas_minimo_custom ?? matchingAccount?.roas_minimo ?? 2,
+        amostra_minima_meta:
+          c.amostra_minima_cliques_custom ??
+          matchingAccount?.amostra_minima_cliques ??
+          50,
+        ticket_medio: c.ticket_medio ?? null,
         last_verdict: c.last_verdict,
         last_verdict_reason: c.last_verdict_reason,
         spend: Number(wMetrics?.spend ?? base?.spend ?? 0),
@@ -4757,5 +4894,375 @@ export class CampaignOrchestratorService {
       ...mappedMeta,
       ...pinResults,
     ];
+  }
+
+  static async updateCampaignGoals(params: {
+    companyId: string;
+    campaignId: string;
+    userId?: string | null;
+    ticket_medio?: number | null;
+    tipo_conversao?: "whatsapp_lead" | "pixel_purchase" | null;
+    leads_por_venda?: number | null;
+    margem_trafego_percent?: number | null;
+    cpa_maximo_custom?: number | null;
+    roas_minimo_custom?: number | null;
+    amostra_minima_cliques_custom?: number | null;
+  }): Promise<AdCampaignRecord | null> {
+    const [campaign, accounts, childAds] = await Promise.all([
+      getAdCampaignById(params.campaignId, params.companyId),
+      listAdAccountsByCompany(params.companyId, "META"),
+      listAdCampaignAdsByCompany(params.companyId, params.campaignId),
+    ]);
+    if (!campaign) {
+      throw new Error("Campanha não encontrada para esta empresa.");
+    }
+
+    const goalsObj = {
+      ticket_medio: params.ticket_medio ?? null,
+      tipo_conversao: params.tipo_conversao ?? null,
+      leads_por_venda: params.leads_por_venda ?? null,
+      margem_trafego_percent: params.margem_trafego_percent ?? null,
+      cpa_maximo_custom: params.cpa_maximo_custom ?? null,
+      roas_minimo_custom: params.roas_minimo_custom ?? null,
+      amostra_minima_cliques_custom: params.amostra_minima_cliques_custom ?? null,
+    };
+
+    const nextTargeting: Record<string, unknown> = {
+      ...(campaign.targeting_json || {}),
+      _campaign_goals: goalsObj,
+    };
+
+    const updated = await updateAdCampaignRecord(campaign.id, {
+      ...goalsObj,
+      targeting_json: nextTargeting,
+    });
+    if (!updated) return null;
+
+    const acc =
+      accounts.find((a) => a.ad_account_id === updated.ad_account_id) ||
+      accounts[0] || {
+        cpa_maximo: 35,
+        roas_minimo: 2,
+        amostra_minima_cliques: 50,
+      };
+    const effective = resolveEffectiveCampaignGoals(updated, acc);
+    const currentInsights = updated.last_insights_json || {};
+    let reEval: { verdict: AdDecisionVerdict; reason: string };
+    let nextInsights = currentInsights;
+
+    if (childAds.length > 0) {
+      const adsetItems = new Map<
+        string,
+        Array<{
+          ad: AdCampaignAdRecord;
+          adSnap: AdInsightsSnapshot;
+          adDecision: { verdict: AdDecisionVerdict; reason: string };
+        }>
+      >();
+
+      for (const ch of childAds) {
+        const adSnap = ch.last_insights_json || {};
+        const adDec = PerformanceAnalyzerService.decide({
+          snapshot: adSnap,
+          account: effective,
+          campaignCreatedAt: ch.created_at || updated.created_at,
+        });
+        await updateAdCampaignAdRecord(ch.id, {
+          last_verdict: adDec.verdict,
+          last_verdict_reason: adDec.reason,
+        });
+        const setKey =
+          ch.meta_adset_id || updated.meta_adset_id || "__default__";
+        const arr = adsetItems.get(setKey) || [];
+        arr.push({ ad: ch, adSnap, adDecision: adDec });
+        adsetItems.set(setKey, arr);
+      }
+
+      const prevAdsets = Array.isArray(currentInsights.adsets)
+        ? currentInsights.adsets
+        : [];
+      const activeSetSnapshots: AdInsightsSnapshot[] = [];
+      const updatedAdsets: AdSetVerdictSummary[] = [];
+
+      for (const [setKey, items] of adsetItems.entries()) {
+        const prevMeta = prevAdsets.find((s) => s.meta_adset_id === setKey);
+        const setSnap = aggregateAdSnapshots(items.map((x) => x.adSnap));
+        const activeItems = items.filter((x) => x.ad.status === "ACTIVE");
+        const healthyActive = activeItems.filter(
+          (x) => x.adDecision.verdict !== "PAUSAR"
+        );
+        const setStatus: AdCampaignStatus =
+          updated.status === "PAUSED" || activeItems.length === 0
+            ? "PAUSED"
+            : prevMeta?.status === "PAUSED"
+              ? "PAUSED"
+              : "ACTIVE";
+
+        let setDec: { verdict: AdDecisionVerdict; reason: string };
+        if (activeItems.length === 0) {
+          const anyPausedPerf = items.some(
+            (x) => x.adDecision.verdict === "PAUSAR"
+          );
+          setDec = anyPausedPerf
+            ? {
+                verdict: "PAUSAR",
+                reason:
+                  "Todos os anúncios deste conjunto atingiram critério de pausa para a meta atual.",
+              }
+            : {
+                verdict: "MANTER",
+                reason: "Conjunto sem anúncios ativos no momento.",
+              };
+        } else {
+          const activeSetSnap = aggregateAdSnapshots(
+            activeItems.map((x) => x.adSnap)
+          );
+          const oldestTs = activeItems.reduce((minTs, x) => {
+            const ts = new Date(
+              x.ad.created_at || updated.created_at
+            ).getTime();
+            return Number.isFinite(ts) ? Math.min(minTs, ts) : minTs;
+          }, Number.POSITIVE_INFINITY);
+          const refCreatedAt = Number.isFinite(oldestTs)
+            ? new Date(oldestTs).toISOString()
+            : updated.created_at;
+          setDec = PerformanceAnalyzerService.decide({
+            snapshot: activeSetSnap,
+            account: effective,
+            campaignCreatedAt: refCreatedAt,
+          });
+          if (setDec.verdict === "PAUSAR" && healthyActive.length > 0) {
+            setDec = {
+              verdict: "MANTER",
+              reason: `Conjunto protegido: ${healthyActive.length} anúncio(s) ativo(s) mantendo operação após isolar criativos ruins.`,
+            };
+          }
+          if (setStatus === "ACTIVE") {
+            activeSetSnapshots.push(activeSetSnap);
+          }
+        }
+
+        updatedAdsets.push({
+          meta_adset_id: setKey,
+          name:
+            prevMeta?.name ||
+            items[0]?.ad.adset_name ||
+            `${updated.name} — Conjunto`,
+          status: setStatus,
+          ad_count: items.length,
+          last_verdict: setDec.verdict,
+          last_verdict_reason: setDec.reason,
+          windows: setSnap.windows,
+          spend: setSnap.spend,
+          impressions: setSnap.impressions,
+          clicks: setSnap.clicks,
+          conversions: setSnap.conversions,
+        });
+      }
+
+      const activeSets = updatedAdsets.filter((s) => s.status === "ACTIVE");
+      const healthySets = activeSets.filter((s) => s.last_verdict !== "PAUSAR");
+      if (activeSets.length === 0) {
+        reEval = updatedAdsets.some((s) => s.last_verdict === "PAUSAR")
+          ? {
+              verdict: "PAUSAR",
+              reason:
+                "Todos os conjuntos e anúncios desta campanha atingiram critério de pausa.",
+            }
+          : {
+              verdict: "MANTER",
+              reason: "Campanha sem conjuntos ativos no momento.",
+            };
+      } else {
+        const activeCampSnap = aggregateAdSnapshots(activeSetSnapshots);
+        reEval = PerformanceAnalyzerService.decide({
+          snapshot: activeCampSnap,
+          account: effective,
+          campaignCreatedAt: updated.created_at,
+        });
+        if (reEval.verdict === "PAUSAR" && healthySets.length > 0) {
+          reEval = {
+            verdict: "MANTER",
+            reason: `Campanha protegida: ${healthySets.length} de ${updatedAdsets.length} conjunto(s) ativo(s) em operação.`,
+          };
+        }
+      }
+      nextInsights = { ...currentInsights, adsets: updatedAdsets };
+    } else {
+      reEval = PerformanceAnalyzerService.decide({
+        snapshot: currentInsights,
+        account: effective,
+        campaignCreatedAt: updated.created_at,
+      });
+    }
+
+    const refreshed =
+      (await updateAdCampaignRecord(updated.id, {
+        last_verdict: reEval.verdict,
+        last_verdict_reason: reEval.reason,
+        last_insights_json: nextInsights,
+      })) || updated;
+
+    await appendAuditLog({
+      company_id: params.companyId,
+      user_id: params.userId || null,
+      action: "AD_CAMPAIGN_GOALS_UPDATED",
+      details_json: {
+        ad_campaign_id: updated.id,
+        ...goalsObj,
+      },
+    });
+
+    return refreshed;
+  }
+
+  static async duplicateCampaignAdSet(params: {
+    companyId: string;
+    campaignId: string;
+    sourceAdsetId: string;
+    newAdsetName: string;
+    dailyBudgetCents?: number | null;
+    locationQuery?: string | null;
+    selectedLocation?: AdGeoLocationSelection | null;
+    ageMin?: number | null;
+    ageMax?: number | null;
+    genders?: Array<1 | 2>;
+    userId?: string | null;
+  }): Promise<{
+    newAdsetId: string;
+    newAdsetName: string;
+    addedAds: AdCampaignAdRecord[];
+  }> {
+    const [secrets, campaign, existingAds] = await Promise.all([
+      getCompanySecrets(params.companyId),
+      getAdCampaignById(params.campaignId, params.companyId),
+      listAdCampaignAdsByCompany(params.companyId, params.campaignId),
+    ]);
+
+    if (!campaign) {
+      throw new Error("Campanha não encontrada para esta empresa.");
+    }
+    if (campaign.provider !== "META" || !campaign.meta_campaign_id) {
+      throw new Error("Campanha sem vínculo ativo na Meta Ads.");
+    }
+    if (!secrets.meta_access_token) {
+      throw new Error("Token da Meta não configurado nesta empresa.");
+    }
+
+    const sourceSetId =
+      params.sourceAdsetId && params.sourceAdsetId !== "__default__"
+        ? params.sourceAdsetId
+        : campaign.meta_adset_id || "";
+    if (!sourceSetId) {
+      throw new Error("Conjunto de origem inválido ou ausente na Meta.");
+    }
+
+    const sourceAds = existingAds.filter(
+      (a) =>
+        (a.meta_adset_id || campaign.meta_adset_id || "__default__") ===
+          sourceSetId && Boolean(a.meta_creative_id)
+    );
+    if (sourceAds.length === 0) {
+      throw new Error(
+        "Nenhum anúncio com criativo salvo foi encontrado neste conjunto para duplicar."
+      );
+    }
+
+    const metaAds = new MetaAdsService(secrets.meta_access_token);
+
+    let targetingOverride: MetaTargetingInput | null = null;
+    if (
+      params.selectedLocation ||
+      (params.locationQuery && params.locationQuery.trim()) ||
+      params.ageMin ||
+      params.ageMax ||
+      (params.genders && params.genders.length > 0)
+    ) {
+      const dummyPlan: ParsedCampaignPlan = {
+        name: campaign.name,
+        objective: normalizeObjective(campaign.objective),
+        optimization_goal: campaign.optimization_goal,
+        destination_type: campaign.destination_type ?? null,
+        daily_budget_cents:
+          params.dailyBudgetCents || campaign.daily_budget_cents,
+        duration_days: campaign.duration_days ?? null,
+        location_query: params.locationQuery?.trim() || "Brasil",
+        selected_location: params.selectedLocation || null,
+        location_radius_km: params.selectedLocation?.radius_km ?? 20,
+        age_min: Math.max(18, Math.min(65, Math.round(params.ageMin || 22))),
+        age_max: Math.max(18, Math.min(65, Math.round(params.ageMax || 55))),
+        genders: params.genders || [],
+        destination_url: null,
+        reasoning: "",
+        parser_provider: "DUPLICATE_ADSET",
+      };
+      targetingOverride = await CampaignLauncherService.resolveGeoTargeting(
+        metaAds,
+        dummyPlan
+      );
+    }
+
+    const res = await metaAds.duplicateAdSet({
+      adAccountId: campaign.ad_account_id,
+      metaCampaignId: campaign.meta_campaign_id,
+      sourceAdsetId: sourceSetId,
+      newAdsetName:
+        params.newAdsetName.trim() || `${campaign.name} — Cópia`,
+      budgetStrategy: campaign.budget_strategy || "ADSET_BUDGET",
+      dailyBudgetCents: params.dailyBudgetCents ?? null,
+      targetingOverride,
+      igUserId: secrets.ig_user_id,
+      fbPageId: secrets.fb_page_id,
+      adsToClone: sourceAds.map((a) => ({
+        postId: a.post_id || null,
+        adName: a.ad_name,
+        headline: a.headline,
+        primaryText: a.primary_text,
+        imageUrl: a.image_url || null,
+        storyImageUrl: a.story_image_url || null,
+        sourceStoryId: a.source_story_id || null,
+        metaCreativeId: a.meta_creative_id || null,
+      })),
+    });
+
+    const savedClones = await Promise.all(
+      res.clonedAds.map((c) =>
+        createAdCampaignAdRecord({
+          campaign_id: campaign.id,
+          company_id: params.companyId,
+          post_id: c.sourcePostId,
+          ad_name: c.adName,
+          headline: c.headline,
+          primary_text: c.primaryText,
+          image_url: c.imageUrl,
+          story_image_url: c.storyImageUrl,
+          source_story_id: c.sourceStoryId,
+          meta_creative_id: c.metaCreativeId,
+          meta_ad_id: c.metaAdId,
+          meta_adset_id: res.newAdsetId,
+          adset_name: res.newAdsetName,
+          status: c.status === "ERROR" ? "ERROR" : "PAUSED",
+          error_message: c.errorMessage || null,
+        })
+      )
+    );
+
+    await appendAuditLog({
+      company_id: params.companyId,
+      user_id: params.userId || null,
+      action: "AD_ADSET_DUPLICATED",
+      details_json: {
+        ad_campaign_id: campaign.id,
+        source_adset_id: sourceSetId,
+        new_adset_id: res.newAdsetId,
+        cloned_ads: savedClones.length,
+      },
+    });
+
+    return {
+      newAdsetId: res.newAdsetId,
+      newAdsetName: res.newAdsetName,
+      addedAds: savedClones,
+    };
   }
 }

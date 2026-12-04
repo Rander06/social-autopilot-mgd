@@ -13,7 +13,10 @@ import {
   AdsAdvisorReport,
   AdsMetricsAIDiagnosis,
   CreativePostInput,
+  MetaAdBudgetStrategy,
+  MetaAdBuyingType,
   MetaAdObjective,
+  AdCampaignConversionType,
   ParsedCampaignPlan,
   PostHistoryItem,
   PostOrganicMetrics,
@@ -309,6 +312,8 @@ interface RemoteMetaAdAccount {
   business_name: string | null;
   ownership_type?: "OWNED" | "CLIENT" | "PERSONAL";
   is_active: boolean;
+  promotable_page_ids?: string[];
+  matches_company_page?: boolean;
 }
 
 function formatAccountDisplayLabel(acc: {
@@ -334,6 +339,7 @@ interface AdsDashboardStateResponse {
   has_meta_token: boolean;
   has_ig_user_id: boolean;
   has_fb_page_id: boolean;
+  fb_page_id?: string | null;
   available_ai_providers?: {
     gemini: boolean;
     openai: boolean;
@@ -457,12 +463,325 @@ interface SelectedCreativeDraft {
   editing: boolean;
 }
 
+const METRICS_CALCULATOR_XLSX_URL =
+  "https://docs.google.com/spreadsheets/d/1FekiqTg9j2xO0PDR9i157zCPdXmCvYpu/export?format=xlsx";
+
+const META_FIELD_DESCRIPTIONS = {
+  buying_type:
+    "Define como você paga e disputa espaço nos anúncios. Leilão (padrão recomendado) disputa entregas em tempo real com custo otimizado e liberdade para pausar ou alterar verba. Reserva permite comprar alcance e frequência previsíveis com antecedência (disponível apenas em contas elegíveis pela Meta).",
+  objective:
+    "Informa à inteligência da Meta qual resultado você espera. Engajamento (padrão) gera conversas no WhatsApp/Direct mais rápido sem depender de eventos avançados de CRM; Leads foca em cadastros/contatos qualificados; Tráfego leva cliques para o seu link; Vendas otimiza conversões no Pixel.",
+  budget_strategy:
+    "Define onde a verba é controlada. Com Orçamento do conjunto (ABO — padrão), você controla o valor diário direto neste público. Com Orçamento da campanha Advantage+ (CBO), o orçamento fica na campanha e a Meta distribui automaticamente entre conjuntos.",
+  daily_budget:
+    "Média que você aceita investir por dia na conta selecionada. A Meta pode gastar até 25% acima em dias de maior oportunidade, respeitando a média semanal (~7x esse valor) e o mínimo exigido pela moeda da conta.",
+  destination_type:
+    "Canal para onde o cliente vai ao clicar no anúncio. WhatsApp (padrão) abre conversa no WhatsApp Business conectado à Página; Direct e Messenger abrem o chat na rede; Site/Link direciona para sua URL; Na própria publicação foca em curtidas, comentários e engajamento.",
+};
+
+function ExpandableMetaHint({ description }: { description: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-1">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-700 hover:underline"
+      >
+        <span>{open ? "▾ Encolher descrição Meta" : "▸ Estender descrição Meta"}</span>
+      </button>
+      {open && (
+        <p className="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[10px] leading-relaxed text-slate-600">
+          {description}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function resolveOptimizationGoalForForm(
+  objective: MetaAdObjective,
+  destinationType: string
+): string {
+  if (
+    destinationType === "WHATSAPP" ||
+    destinationType === "INSTAGRAM_DIRECT" ||
+    destinationType === "MESSENGER"
+  ) {
+    return "CONVERSATIONS";
+  }
+  if (destinationType === "ON_AD") {
+    return objective === "OUTCOME_LEADS" ? "LEAD_GENERATION" : "POST_ENGAGEMENT";
+  }
+  if (objective === "OUTCOME_SALES") return "OFFSITE_CONVERSIONS";
+  if (objective === "OUTCOME_LEADS") return "LEAD_GENERATION";
+  if (objective === "OUTCOME_ENGAGEMENT") return "POST_ENGAGEMENT";
+  return "LINK_CLICKS";
+}
+
+function computeAutoCpaMax(params: {
+  ticket: number;
+  tipoConversao: AdCampaignConversionType;
+  leadsPorVenda: number;
+  margemPercent: number;
+}): { cpa: number; roas: number | null } {
+  const ticket = Number.isFinite(params.ticket) && params.ticket > 0 ? params.ticket : 0;
+  const margem =
+    Number.isFinite(params.margemPercent) && params.margemPercent > 0
+      ? params.margemPercent
+      : params.tipoConversao === "whatsapp_lead"
+        ? 15
+        : 25;
+  const leads =
+    Number.isFinite(params.leadsPorVenda) && params.leadsPorVenda >= 1
+      ? Math.round(params.leadsPorVenda)
+      : 8;
+  if (ticket <= 0) return { cpa: 0, roas: null };
+  if (params.tipoConversao === "whatsapp_lead") {
+    const cpa = Number(Math.max(1.5, (ticket * (margem / 100)) / leads).toFixed(2));
+    return { cpa, roas: null };
+  }
+  const cpa = Number((ticket * (margem / 100)).toFixed(2));
+  const roas = Number((100 / Math.max(1, margem)).toFixed(1));
+  return { cpa, roas };
+}
+
+function CampaignGoalFieldsPanel({
+  ticketInput,
+  setTicketInput,
+  tipoConversao,
+  onChangeTipoConversao,
+  leadsPorVendaInput,
+  setLeadsPorVendaInput,
+  margemPercentInput,
+  setMargemPercentInput,
+  cpaMaxInput,
+  setCpaMaxInput,
+  roasMinInput,
+  setRoasMinInput,
+  minClicksInput,
+  setMinClicksInput,
+  currency = "BRL",
+}: {
+  ticketInput: string;
+  setTicketInput: (v: string) => void;
+  tipoConversao: AdCampaignConversionType;
+  onChangeTipoConversao: (next: AdCampaignConversionType) => void;
+  leadsPorVendaInput: string;
+  setLeadsPorVendaInput: (v: string) => void;
+  margemPercentInput: string;
+  setMargemPercentInput: (v: string) => void;
+  cpaMaxInput: string;
+  setCpaMaxInput: (v: string) => void;
+  roasMinInput: string;
+  setRoasMinInput: (v: string) => void;
+  minClicksInput: string;
+  setMinClicksInput: (v: string) => void;
+  currency?: string;
+}) {
+  const recalcFromInputs = (
+    nextTicketStr: string,
+    nextTipo: AdCampaignConversionType,
+    nextLeadsStr: string,
+    nextMargemStr: string
+  ) => {
+    const t = Number(nextTicketStr.replace(",", "."));
+    const l = Math.max(1, Math.round(Number(nextLeadsStr) || 8));
+    const m = Number(nextMargemStr.replace(",", ".")) || (nextTipo === "whatsapp_lead" ? 15 : 25);
+    if (!Number.isFinite(t) || t <= 0) return;
+    const calc = computeAutoCpaMax({
+      ticket: t,
+      tipoConversao: nextTipo,
+      leadsPorVenda: l,
+      margemPercent: m,
+    });
+    if (calc.cpa > 0) setCpaMaxInput(calc.cpa.toFixed(2));
+    if (calc.roas !== null) setRoasMinInput(calc.roas.toFixed(1));
+  };
+
+  const parsedCpa = Number(cpaMaxInput.replace(",", "."));
+  const validCpa = Number.isFinite(parsedCpa) && parsedCpa > 0 ? parsedCpa : 0;
+
+  return (
+    <div className="space-y-3 rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-xs font-extrabold text-slate-900">
+            Metas e Proteção de Lucro desta Campanha
+          </p>
+          <p className="text-[10px] text-slate-600">
+            Sobrescreve o padrão da conta para suportar múltiplos tickets na mesma BM.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <a
+            href={METRICS_CALCULATOR_XLSX_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            download="Calculadora-de-Metricas-PilotFlow.xlsx"
+            title="Baixar planilha Calculadora de Métricas (.xlsx)"
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50"
+          >
+            Baixar Calculadora (.xlsx) ⬇
+          </a>
+          {validCpa > 0 && (
+            <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[10px] font-extrabold text-indigo-800">
+              CPA Máx: {formatMoney(validCpa, currency)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div>
+          <label className="block text-[10px] font-bold text-slate-700">
+            1. Ticket Médio do Produto ({currency})
+          </label>
+          <input
+            type="number"
+            step="0.01"
+            min={0}
+            value={ticketInput}
+            onChange={(e) => {
+              const v = e.target.value;
+              setTicketInput(v);
+              recalcFromInputs(v, tipoConversao, leadsPorVendaInput, margemPercentInput);
+            }}
+            placeholder="Ex: 1499.00 ou 69.90 (vazio = padrão da conta)"
+            className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[10px] font-bold text-slate-700">
+            2. Canal de Fechamento
+          </label>
+          <select
+            value={tipoConversao}
+            onChange={(e) => {
+              const nextTipo = e.target.value as AdCampaignConversionType;
+              const nextMargem = nextTipo === "whatsapp_lead" ? "15" : "25";
+              onChangeTipoConversao(nextTipo);
+              setMargemPercentInput(nextMargem);
+              recalcFromInputs(ticketInput, nextTipo, leadsPorVendaInput, nextMargem);
+            }}
+            className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
+          >
+            <option value="whatsapp_lead">WhatsApp / Lead</option>
+            <option value="pixel_purchase">Site / Pixel Compra</option>
+          </select>
+        </div>
+
+        {tipoConversao === "whatsapp_lead" && (
+          <div>
+            <label className="block text-[10px] font-bold text-slate-700">
+              3. Leads para 1 Venda
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={200}
+              value={leadsPorVendaInput}
+              onChange={(e) => {
+                const v = e.target.value;
+                setLeadsPorVendaInput(v);
+                recalcFromInputs(ticketInput, tipoConversao, v, margemPercentInput);
+              }}
+              className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
+            />
+          </div>
+        )}
+
+        <div>
+          <label className="block text-[10px] font-bold text-slate-700">
+            {tipoConversao === "whatsapp_lead" ? "4." : "3."} Teto de Gasto com Anúncios (%)
+          </label>
+          <input
+            type="number"
+            step="0.5"
+            min={1}
+            max={100}
+            value={margemPercentInput}
+            onChange={(e) => {
+              const v = e.target.value;
+              setMargemPercentInput(v);
+              recalcFromInputs(ticketInput, tipoConversao, leadsPorVendaInput, v);
+            }}
+            className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[10px] font-bold text-slate-700">
+            5. CPA Máximo Aceitável ({currency}) — editável
+          </label>
+          <input
+            type="number"
+            step="0.01"
+            min={0}
+            value={cpaMaxInput}
+            onChange={(e) => setCpaMaxInput(e.target.value)}
+            placeholder="Auto-calculado ou manual"
+            className="mt-0.5 w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-indigo-900 outline-none focus:border-indigo-500"
+          />
+        </div>
+
+        {tipoConversao === "pixel_purchase" && (
+          <div>
+            <label className="block text-[10px] font-bold text-slate-700">
+              ROAS Mínimo Sugerido (x)
+            </label>
+            <input
+              type="number"
+              step="0.1"
+              min={0}
+              value={roasMinInput}
+              onChange={(e) => setRoasMinInput(e.target.value)}
+              className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
+            />
+          </div>
+        )}
+
+        <div>
+          <label className="block text-[10px] font-bold text-slate-700">
+            6. Amostra Mínima (Cliques)
+          </label>
+          <input
+            type="number"
+            min={5}
+            max={5000}
+            value={minClicksInput}
+            onChange={(e) => setMinClicksInput(e.target.value)}
+            className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
+          />
+        </div>
+      </div>
+
+      {validCpa > 0 && (
+        <div className="space-y-1.5">
+          <p className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-950">
+            Regra ativa: o robô pausará anúncios após gastarem{" "}
+            <strong>{formatMoney(validCpa * 3, currency)}</strong> se o CPA estiver acima de{" "}
+            <strong>{formatMoney(validCpa * 1.5, currency)}</strong>.
+          </p>
+          {tipoConversao === "whatsapp_lead" && validCpa <= 3 && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold text-amber-900">
+              Atenção: CPA de {formatMoney(validCpa, currency)} é baixo para conversas no WhatsApp (custo médio costuma variar entre R$ 4 e R$ 15). Para ticket baixo, avalie usar o LTV/recorrência no Ticket ou canal Site/Pixel.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function BoostCampaignModal({
   companyId,
   post,
   availablePosts = [],
   adAccounts,
   defaultAccountId,
+  fbPageId = null,
   onClose,
   onCreated,
   onOpenAccountSetup,
@@ -472,6 +791,7 @@ export function BoostCampaignModal({
   availablePosts?: PostHistoryItem[];
   adAccounts: AdAccountConfig[];
   defaultAccountId?: string | null;
+  fbPageId?: string | null;
   onClose: () => void;
   onCreated: (campaign: AdCampaignRecord) => void;
   onOpenAccountSetup: () => void;
@@ -504,12 +824,34 @@ export function BoostCampaignModal({
         Boolean(p.ig_post_id) ||
         Boolean(p.image_urls_json?.[0]))
   );
-  const [selectedAccountId, setSelectedAccountId] = useState<string>(
+  const initialAccId =
     defaultAccountId ||
-      adAccounts.find((a) => a.is_default)?.ad_account_id ||
-      adAccounts[0]?.ad_account_id ||
-      ""
+    adAccounts.find((a) => a.is_default)?.ad_account_id ||
+    adAccounts[0]?.ad_account_id ||
+    "";
+  const initialAccObj =
+    adAccounts.find((a) => a.ad_account_id === initialAccId) || adAccounts[0];
+  const [selectedBmId, setSelectedBmId] = useState<string>(
+    initialAccObj?.business_id || "ALL"
   );
+  const [selectedAccountId, setSelectedAccountId] = useState<string>(
+    initialAccId
+  );
+  const [buyingType, setBuyingType] = useState<MetaAdBuyingType>("AUCTION");
+  const [objectiveInput, setObjectiveInput] =
+    useState<MetaAdObjective>("OUTCOME_ENGAGEMENT");
+  const [budgetStrategy, setBudgetStrategy] =
+    useState<MetaAdBudgetStrategy>("ADSET_BUDGET");
+  const [destinationTypeInput, setDestinationTypeInput] =
+    useState<string>("WHATSAPP");
+  const [ticketInput, setTicketInput] = useState("");
+  const [tipoConversao, setTipoConversao] =
+    useState<AdCampaignConversionType>("whatsapp_lead");
+  const [leadsPorVendaInput, setLeadsPorVendaInput] = useState("8");
+  const [margemPercentInput, setMargemPercentInput] = useState("15");
+  const [cpaMaxInput, setCpaMaxInput] = useState("");
+  const [roasMinInput, setRoasMinInput] = useState("");
+  const [minClicksInput, setMinClicksInput] = useState("25");
   const [userPrompt, setUserPrompt] = useState(
     "Rodar R$ 30/dia por 7 dias focando em WhatsApp e mensagens"
   );
@@ -667,6 +1009,12 @@ export function BoostCampaignModal({
       }
 
       setPlan(nextPlan);
+      setObjectiveInput(nextPlan.objective);
+      if (nextPlan.destination_type) {
+        setDestinationTypeInput(nextPlan.destination_type);
+      } else if (nextPlan.objective === "OUTCOME_ENGAGEMENT") {
+        setDestinationTypeInput("ON_AD");
+      }
       setBudgetReaisInput((nextPlan.daily_budget_cents / 100).toFixed(2));
       if (nextPlan.destination_url && !destinationUrlInput.trim()) {
         setDestinationUrlInput(nextPlan.destination_url);
@@ -753,7 +1101,28 @@ export function BoostCampaignModal({
         }
       }
 
+      const parsedTicket = Number(ticketInput.replace(",", "."));
+      const parsedLeads = Math.max(1, Math.round(Number(leadsPorVendaInput) || 8));
+      const parsedMargem = Number(margemPercentInput.replace(",", "."));
+      const parsedCpaCustom = Number(cpaMaxInput.replace(",", "."));
+      const parsedRoasCustom = Number(roasMinInput.replace(",", "."));
+      const parsedMinClicks = Math.max(
+        5,
+        Math.round(Number(minClicksInput) || 25)
+      );
+      const cleanDestType =
+        destinationTypeInput === "ON_AD" ? null : destinationTypeInput || null;
+      const computedOptGoal = resolveOptimizationGoalForForm(
+        objectiveInput,
+        destinationTypeInput
+      );
+
       const extraOverrides: Partial<ParsedCampaignPlan> = {
+        buying_type: buyingType,
+        budget_strategy: budgetStrategy,
+        objective: objectiveInput,
+        destination_type: cleanDestType,
+        optimization_goal: computedOptGoal,
         age_min: parsedMinAge,
         age_max: parsedMaxAge,
         genders,
@@ -769,6 +1138,33 @@ export function BoostCampaignModal({
         welcome_autofill: welcomeAutofill.trim() || null,
         pixel_id: selectedPixelId.trim() || null,
         url_tags: urlTags.trim() || null,
+        ticket_medio:
+          Number.isFinite(parsedTicket) && parsedTicket > 0 ? parsedTicket : null,
+        tipo_conversao:
+          Number.isFinite(parsedTicket) && parsedTicket > 0
+            ? tipoConversao
+            : Number.isFinite(parsedCpaCustom) && parsedCpaCustom > 0
+              ? tipoConversao
+              : null,
+        leads_por_venda:
+          tipoConversao === "whatsapp_lead" ? parsedLeads : null,
+        margem_trafego_percent:
+          Number.isFinite(parsedMargem) && parsedMargem > 0 ? parsedMargem : null,
+        cpa_maximo_custom:
+          Number.isFinite(parsedCpaCustom) && parsedCpaCustom > 0
+            ? parsedCpaCustom
+            : null,
+        roas_minimo_custom:
+          tipoConversao === "pixel_purchase" &&
+          Number.isFinite(parsedRoasCustom) &&
+          parsedRoasCustom > 0
+            ? parsedRoasCustom
+            : null,
+        amostra_minima_cliques_custom:
+          (Number.isFinite(parsedTicket) && parsedTicket > 0) ||
+          (Number.isFinite(parsedCpaCustom) && parsedCpaCustom > 0)
+            ? parsedMinClicks
+            : null,
       };
       const overridePlan: Partial<ParsedCampaignPlan> = plan
         ? {
@@ -781,7 +1177,18 @@ export function BoostCampaignModal({
             destination_url: cleanDest ?? plan.destination_url ?? null,
           }
         : {
+            name: `[PilotFlow] ${(
+              selectedCreatives[0]?.headline ||
+              post.headline ||
+              "Campanha"
+            )
+              .trim()
+              .slice(0, 48)}`,
             ...extraOverrides,
+            daily_budget_cents:
+              Number.isFinite(parsedBudget) && parsedBudget > 0
+                ? Math.round(parsedBudget * 100)
+                : 3000,
             ...(cleanDest ? { destination_url: cleanDest } : {}),
           };
 
@@ -805,6 +1212,7 @@ export function BoostCampaignModal({
           userPrompt,
           adAccountId: selectedAccountId || null,
           aiProvider: "AUTO",
+          skipAiParser: !plan,
           overridePlan:
             Object.keys(overridePlan).length > 0 ? overridePlan : undefined,
         }),
@@ -1082,74 +1490,340 @@ export function BoostCampaignModal({
             )}
           </div>
 
-          {/* Conta de Anúncios & IA da Campanha */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-bold text-slate-700">
-                Conta de Anúncios Meta Ads
-              </label>
-              {adAccounts.length > 0 ? (
-                <select
-                  value={selectedAccountId}
-                  onChange={(e) => setSelectedAccountId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800"
-                >
-                  {adAccounts.map((acc) => (
-                    <option key={acc.id} value={acc.ad_account_id}>
-                      {formatAccountDisplayLabel(acc)} ({acc.ad_account_id} •{" "}
-                      {acc.currency}){acc.is_default ? " — Padrão" : ""}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                  <span>
-                    Nenhuma conta de anúncios salva ainda nesta empresa.
+          {/* Cascata: Página Fixa da Empresa -> BM -> Conta de Anúncios */}
+          {(() => {
+            const bmOptionsMap = new Map<string, string>();
+            for (const acc of adAccounts) {
+              if (acc.business_id?.trim()) {
+                bmOptionsMap.set(
+                  acc.business_id.trim(),
+                  acc.business_name?.trim() || `BM ${acc.business_id.trim()}`
+                );
+              }
+            }
+            const bmList = Array.from(bmOptionsMap.entries());
+            const hasPersonal = adAccounts.some((a) => !a.business_id?.trim());
+            const filteredAccounts =
+              selectedBmId === "ALL"
+                ? adAccounts
+                : selectedBmId === "__PERSONAL__"
+                  ? adAccounts.filter((a) => !a.business_id?.trim())
+                  : adAccounts.filter(
+                      (a) => (a.business_id?.trim() || "") === selectedBmId
+                    );
+
+            return (
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-extrabold text-slate-800">
+                    Cascata da Conta (1 Página → BM → Conta de Anúncios)
+                  </p>
+                  <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                    Página fixa:{" "}
+                    {fbPageId ? fbPageId : "Configurada nas Integrações"}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenAccountSetup();
-                    }}
-                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700"
-                  >
-                    Configurar na aba Campanhas
-                  </button>
                 </div>
-              )}
+
+                {adAccounts.length > 0 ? (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600">
+                        Business Manager (BM)
+                      </label>
+                      <select
+                        value={selectedBmId}
+                        onChange={(e) => {
+                          const nextBm = e.target.value;
+                          setSelectedBmId(nextBm);
+                          const nextPool =
+                            nextBm === "ALL"
+                              ? adAccounts
+                              : nextBm === "__PERSONAL__"
+                                ? adAccounts.filter((a) => !a.business_id?.trim())
+                                : adAccounts.filter(
+                                    (a) => (a.business_id?.trim() || "") === nextBm
+                                  );
+                          if (
+                            nextPool.length > 0 &&
+                            !nextPool.some((a) => a.ad_account_id === selectedAccountId)
+                          ) {
+                            setSelectedAccountId(
+                              nextPool.find((a) => a.is_default)?.ad_account_id ||
+                                nextPool[0].ad_account_id
+                            );
+                          }
+                        }}
+                        className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800"
+                      >
+                        <option value="ALL">
+                          Todas as BMs autorizadas ({adAccounts.length})
+                        </option>
+                        {bmList.map(([bId, bName]) => (
+                          <option key={bId} value={bId}>
+                            {bName}
+                          </option>
+                        ))}
+                        {hasPersonal && (
+                          <option value="__PERSONAL__">
+                            Conta Pessoal (sem BM)
+                          </option>
+                        )}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600">
+                        Conta de Anúncios Meta Ads
+                      </label>
+                      <select
+                        value={selectedAccountId}
+                        onChange={(e) => setSelectedAccountId(e.target.value)}
+                        className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800"
+                      >
+                        {filteredAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.ad_account_id}>
+                            {formatAccountDisplayLabel(acc)} ({acc.ad_account_id} •{" "}
+                            {acc.currency}){acc.is_default ? " — Padrão" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                    <span>
+                      Nenhuma conta de anúncios salva ainda nesta empresa.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAccountSetup();
+                      }}
+                      className="rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700"
+                    >
+                      Configurar na aba Campanhas
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Configuração Principal Simplificada da Campanha */}
+          <div className="space-y-3 rounded-xl border border-indigo-200 bg-white p-3.5 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-extrabold text-slate-900">
+                Configuração da Campanha (Padrão Otimizado)
+              </p>
+              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                Pronto para publicar • Editável
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-700">
+                  Tipo de Compra
+                </label>
+                <select
+                  value={buyingType}
+                  onChange={(e) =>
+                    setBuyingType(e.target.value as MetaAdBuyingType)
+                  }
+                  className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                >
+                  <option value="AUCTION">Leilão (Padrão recomendado)</option>
+                  <option value="RESERVED">Reserva (Alcance e Frequência)</option>
+                </select>
+                <ExpandableMetaHint
+                  description={META_FIELD_DESCRIPTIONS.buying_type}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-700">
+                  Objetivo da Campanha
+                </label>
+                <select
+                  value={objectiveInput}
+                  onChange={(e) => {
+                    const nextObj = e.target.value as MetaAdObjective;
+                    setObjectiveInput(nextObj);
+                    if (nextObj === "OUTCOME_TRAFFIC") {
+                      setDestinationTypeInput("WEBSITE");
+                    } else if (nextObj === "OUTCOME_SALES") {
+                      setDestinationTypeInput("WEBSITE");
+                      setTipoConversao("pixel_purchase");
+                      setMargemPercentInput("25");
+                    } else if (
+                      destinationTypeInput === "WEBSITE" ||
+                      destinationTypeInput === "ON_AD"
+                    ) {
+                      setDestinationTypeInput("WHATSAPP");
+                      setTipoConversao("whatsapp_lead");
+                      setMargemPercentInput("15");
+                    }
+                  }}
+                  className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                >
+                  <option value="OUTCOME_ENGAGEMENT">
+                    Engajamento (Padrão WhatsApp / Mensagens)
+                  </option>
+                  <option value="OUTCOME_LEADS">Leads (Cadastros / Contatos)</option>
+                  <option value="OUTCOME_TRAFFIC">Tráfego (Cliques no Link)</option>
+                  <option value="OUTCOME_SALES">Vendas (Conversões Pixel)</option>
+                </select>
+                <ExpandableMetaHint
+                  description={META_FIELD_DESCRIPTIONS.objective}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-700">
+                  Estratégia da Campanha (Orçamento)
+                </label>
+                <select
+                  value={budgetStrategy}
+                  onChange={(e) =>
+                    setBudgetStrategy(e.target.value as MetaAdBudgetStrategy)
+                  }
+                  className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                >
+                  <option value="ADSET_BUDGET">
+                    Orçamento do conjunto (ABO — Padrão)
+                  </option>
+                  <option value="CAMPAIGN_BUDGET">
+                    Orçamento da campanha Advantage+ (CBO)
+                  </option>
+                </select>
+                <ExpandableMetaHint
+                  description={META_FIELD_DESCRIPTIONS.budget_strategy}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-700">
+                  {budgetStrategy === "CAMPAIGN_BUDGET"
+                    ? `Valor Diário da Campanha CBO (${currency})`
+                    : `Valor Diário do Conjunto (${currency})`}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={1}
+                  value={budgetReaisInput}
+                  onChange={(e) => setBudgetReaisInput(e.target.value)}
+                  className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-extrabold text-slate-900 outline-none focus:border-indigo-500"
+                />
+                {Number.isFinite(Number(budgetReaisInput.replace(",", "."))) &&
+                  Number(budgetReaisInput.replace(",", ".")) > 0 && (
+                    <p className="mt-0.5 text-[10px] text-slate-500">
+                      Média semanal estimada:{" "}
+                      <strong>
+                        {formatMoney(
+                          Number(budgetReaisInput.replace(",", ".")) * 7,
+                          currency
+                        )}
+                      </strong>
+                    </p>
+                  )}
+                <ExpandableMetaHint
+                  description={META_FIELD_DESCRIPTIONS.daily_budget}
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-bold text-slate-700">
+                  Destino da Mensagem / Conversão
+                </label>
+                <select
+                  value={destinationTypeInput}
+                  onChange={(e) => {
+                    const nextDest = e.target.value;
+                    setDestinationTypeInput(nextDest);
+                    if (
+                      nextDest === "WHATSAPP" ||
+                      nextDest === "INSTAGRAM_DIRECT" ||
+                      nextDest === "MESSENGER"
+                    ) {
+                      setTipoConversao("whatsapp_lead");
+                      setMargemPercentInput("15");
+                      if (objectiveInput === "OUTCOME_TRAFFIC") {
+                        setObjectiveInput("OUTCOME_ENGAGEMENT");
+                      }
+                    } else if (nextDest === "WEBSITE") {
+                      setTipoConversao("pixel_purchase");
+                      setMargemPercentInput("25");
+                    }
+                  }}
+                  className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                >
+                  <option value="WHATSAPP">WhatsApp (Padrão)</option>
+                  <option value="INSTAGRAM_DIRECT">Direct do Instagram</option>
+                  <option value="MESSENGER">Messenger</option>
+                  <option value="WEBSITE">Site / Link Externo</option>
+                  <option value="ON_AD">
+                    Na própria publicação / Formulário
+                  </option>
+                </select>
+                <ExpandableMetaHint
+                  description={META_FIELD_DESCRIPTIONS.destination_type}
+                />
+              </div>
             </div>
           </div>
 
-          {/* Comando em linguagem natural */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700">
-              Como deseja impulsionar este post? (IA converte para Meta Ads API)
-            </label>
-            <textarea
-              rows={3}
-              value={userPrompt}
-              onChange={(e) => setUserPrompt(e.target.value)}
-              placeholder="Ex: Rodar R$ 40/dia por 7 dias focando em WhatsApp na cidade de Uberaba"
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-indigo-500"
-            />
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {[
-                "Rodar R$ 20/dia por 7 dias focando em engajamento e alcance do post",
-                "Rodar R$ 30/dia por 7 dias focando em WhatsApp",
-                "Rodar R$ 40/dia por 7 dias focando em tráfego para o site",
-              ].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setUserPrompt(preset)}
-                  className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
-                >
-                  {preset}
-                </button>
-              ))}
+          {/* Metas e Proteção de Lucro desta Campanha (Multi-Ticket) */}
+          <CampaignGoalFieldsPanel
+            ticketInput={ticketInput}
+            setTicketInput={setTicketInput}
+            tipoConversao={tipoConversao}
+            onChangeTipoConversao={setTipoConversao}
+            leadsPorVendaInput={leadsPorVendaInput}
+            setLeadsPorVendaInput={setLeadsPorVendaInput}
+            margemPercentInput={margemPercentInput}
+            setMargemPercentInput={setMargemPercentInput}
+            cpaMaxInput={cpaMaxInput}
+            setCpaMaxInput={setCpaMaxInput}
+            roasMinInput={roasMinInput}
+            setRoasMinInput={setRoasMinInput}
+            minClicksInput={minClicksInput}
+            setMinClicksInput={setMinClicksInput}
+            currency={currency}
+          />
+
+          {/* Comando em linguagem natural (opcional) */}
+          <details className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <summary className="cursor-pointer text-xs font-bold text-slate-700 hover:text-indigo-700">
+              Assistente com IA (opcional: preencher por comando de texto)
+            </summary>
+            <div className="mt-2.5">
+              <textarea
+                rows={2}
+                value={userPrompt}
+                onChange={(e) => setUserPrompt(e.target.value)}
+                placeholder="Ex: Rodar R$ 40/dia por 7 dias focando em WhatsApp na cidade de Uberaba"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-500"
+              />
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {[
+                  "Rodar R$ 20/dia por 7 dias focando em engajamento e alcance do post",
+                  "Rodar R$ 30/dia por 7 dias focando em WhatsApp",
+                  "Rodar R$ 40/dia por 7 dias focando em tráfego para o site",
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setUserPrompt(preset)}
+                    className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          </details>
 
           <div>
             <label className="block text-xs font-bold text-slate-700">
@@ -1612,7 +2286,7 @@ export function BoostCampaignModal({
             >
               {loadingStep === "preview"
                 ? "Analisando..."
-                : "1. Analisar com IA (Prévia)"}
+                : "Analisar com IA (Opcional)"}
             </button>
             <button
               type="button"
@@ -1622,7 +2296,7 @@ export function BoostCampaignModal({
             >
               {loadingStep === "create"
                 ? "Criando na Meta Ads..."
-                : "2. Criar Campanha (PAUSADA)"}
+                : "Criar Campanha (PAUSADA)"}
             </button>
           </div>
         </div>
@@ -1632,6 +2306,429 @@ export function BoostCampaignModal({
         request={deleteConfirmRequest}
         onClose={() => setDeleteConfirmRequest(null)}
       />
+    </div>
+  );
+}
+
+function EditCampaignGoalsModal({
+  companyId,
+  campaign,
+  accountFallback,
+  onClose,
+  onSaved,
+}: {
+  companyId: string;
+  campaign: AdCampaignRecord;
+  accountFallback?: AdAccountConfig | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const initialConv: AdCampaignConversionType =
+    campaign.tipo_conversao ||
+    (campaign.destination_type === "WEBSITE" ? "pixel_purchase" : "whatsapp_lead");
+  const [ticketInput, setTicketInput] = useState(
+    campaign.ticket_medio ? String(campaign.ticket_medio) : ""
+  );
+  const [tipoConversao, setTipoConversao] =
+    useState<AdCampaignConversionType>(initialConv);
+  const [leadsPorVendaInput, setLeadsPorVendaInput] = useState(
+    String(campaign.leads_por_venda ?? 8)
+  );
+  const [margemPercentInput, setMargemPercentInput] = useState(
+    String(
+      campaign.margem_trafego_percent ??
+        (initialConv === "whatsapp_lead" ? 15 : 25)
+    )
+  );
+  const [cpaMaxInput, setCpaMaxInput] = useState(
+    campaign.cpa_maximo_custom ? String(campaign.cpa_maximo_custom) : ""
+  );
+  const [roasMinInput, setRoasMinInput] = useState(
+    campaign.roas_minimo_custom ? String(campaign.roas_minimo_custom) : ""
+  );
+  const [minClicksInput, setMinClicksInput] = useState(
+    String(
+      campaign.amostra_minima_cliques_custom ??
+        accountFallback?.amostra_minima_cliques ??
+        25
+    )
+  );
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  async function handleSaveGoals() {
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      const toNum = (s: string) => {
+        const n = Number(s.replace(",", "."));
+        return Number.isFinite(n) && n > 0 ? n : null;
+      };
+      const res = await fetch("/api/ads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_campaign_goals",
+          companyId,
+          campaignId: campaign.id,
+          ticket_medio: toNum(ticketInput),
+          tipo_conversao: tipoConversao,
+          leads_por_venda:
+            tipoConversao === "whatsapp_lead"
+              ? Math.max(1, Math.round(Number(leadsPorVendaInput) || 8))
+              : null,
+          margem_trafego_percent: toNum(margemPercentInput),
+          cpa_maximo_custom: toNum(cpaMaxInput),
+          roas_minimo_custom:
+            tipoConversao === "pixel_purchase" ? toNum(roasMinInput) : null,
+          amostra_minima_cliques_custom: Math.max(
+            5,
+            Math.round(Number(minClicksInput) || 25)
+          ),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao salvar meta.");
+      onSaved();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Erro ao salvar meta.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs">
+      <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+        <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Ajustar Metas e Proteção de Lucro
+            </h3>
+            <p className="text-[11px] text-slate-500">{campaign.name}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100"
+          >
+            Fechar
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-3">
+          <CampaignGoalFieldsPanel
+            ticketInput={ticketInput}
+            setTicketInput={setTicketInput}
+            tipoConversao={tipoConversao}
+            onChangeTipoConversao={setTipoConversao}
+            leadsPorVendaInput={leadsPorVendaInput}
+            setLeadsPorVendaInput={setLeadsPorVendaInput}
+            margemPercentInput={margemPercentInput}
+            setMargemPercentInput={setMargemPercentInput}
+            cpaMaxInput={cpaMaxInput}
+            setCpaMaxInput={setCpaMaxInput}
+            roasMinInput={roasMinInput}
+            setRoasMinInput={setRoasMinInput}
+            minClicksInput={minClicksInput}
+            setMinClicksInput={setMinClicksInput}
+            currency={campaign.currency}
+          />
+          {accountFallback && (
+            <p className="text-[10px] text-slate-500">
+              Fallback da Conta (se deixar CPA vazio): CPA máx{" "}
+              {formatMoney(accountFallback.cpa_maximo, accountFallback.currency)} • ROAS{" "}
+              {accountFallback.roas_minimo}x • {accountFallback.amostra_minima_cliques} cliques.
+            </p>
+          )}
+          {errorMsg && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs font-bold text-rose-800">
+              {errorMsg}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSaveGoals()}
+              className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-60"
+            >
+              {saving ? "Salvando..." : "Salvar Metas da Campanha"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DuplicateAdSetModal({
+  companyId,
+  campaign,
+  group,
+  onClose,
+  onDuplicated,
+}: {
+  companyId: string;
+  campaign: AdCampaignRecord;
+  group: CampaignAdSetGroup;
+  onClose: () => void;
+  onDuplicated: (res: { newAdsetName: string; clonedCount: number }) => void;
+}) {
+  const isCbo = campaign.budget_strategy === "CAMPAIGN_BUDGET";
+  const [newName, setNewName] = useState(`${group.name} (Cópia)`);
+  const [dailyBudgetReais, setDailyBudgetReais] = useState(
+    (campaign.daily_budget_cents / 100).toFixed(2)
+  );
+  const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
+  const [locationQuery, setLocationQuery] = useState("");
+  const [geoResults, setGeoResults] = useState<AdGeoLocationSelection[]>([]);
+  const [selectedLocation, setSelectedLocation] =
+    useState<AdGeoLocationSelection | null>(null);
+  const [searchingGeo, setSearchingGeo] = useState(false);
+  const [ageMin, setAgeMin] = useState("22");
+  const [ageMax, setAgeMax] = useState("55");
+  const [genderFilter, setGenderFilter] = useState<"ALL" | "WOMEN" | "MEN">("ALL");
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  async function handleSearchGeo() {
+    if (!locationQuery.trim()) return;
+    setSearchingGeo(true);
+    try {
+      const res = await fetch("/api/ads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "search_geo_locations",
+          companyId,
+          query: locationQuery.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.locations)) {
+        setGeoResults(data.locations as AdGeoLocationSelection[]);
+      }
+    } finally {
+      setSearchingGeo(false);
+    }
+  }
+
+  async function handleSubmit() {
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const genders: Array<1 | 2> =
+        genderFilter === "WOMEN" ? [2] : genderFilter === "MEN" ? [1] : [];
+      const res = await fetch("/api/ads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "duplicate_adset",
+          companyId,
+          campaignId: campaign.id,
+          sourceAdsetId: group.id,
+          newAdsetName: newName.trim() || `${group.name} (Cópia)`,
+          ...(!isCbo ? { dailyBudgetReais: Number(dailyBudgetReais.replace(",", ".")) } : {}),
+          ...(customAudienceOpen
+            ? {
+                locationQuery: locationQuery.trim() || null,
+                selectedLocation,
+                ageMin: Number(ageMin) || 22,
+                ageMax: Number(ageMax) || 55,
+                genders,
+              }
+            : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao duplicar conjunto.");
+      onDuplicated({
+        newAdsetName: String(data.newAdsetName || newName),
+        clonedCount: Array.isArray(data.addedAds) ? data.addedAds.length : 0,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Erro ao duplicar conjunto."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+        <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Duplicar Conjunto de Anúncios
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Clona o conjunto e seus {group.ads.length} anúncio(s) sem re-upload (criado em{" "}
+              <strong>PAUSED</strong>).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100"
+          >
+            Fechar
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-3">
+          <div>
+            <label className="block text-[10px] font-bold text-slate-700">
+              Nome do Novo Conjunto
+            </label>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              className="mt-0.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          {!isCbo ? (
+            <div>
+              <label className="block text-[10px] font-bold text-slate-700">
+                Orçamento Diário deste Novo Conjunto ({campaign.currency})
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min={1}
+                value={dailyBudgetReais}
+                onChange={(e) => setDailyBudgetReais(e.target.value)}
+                className="mt-0.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold outline-none focus:border-indigo-500"
+              />
+            </div>
+          ) : (
+            <p className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] font-semibold text-indigo-800">
+              Campanha em modo CBO (Advantage+): o orçamento continua centralizado na campanha.
+            </p>
+          )}
+
+          <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+            <input
+              type="checkbox"
+              checked={customAudienceOpen}
+              onChange={(e) => setCustomAudienceOpen(e.target.checked)}
+            />
+            Alterar cidade, idade ou gênero nesta cópia (para testar novo público)
+          </label>
+
+          {customAudienceOpen && (
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="flex gap-2">
+                <input
+                  value={locationQuery}
+                  onChange={(e) => {
+                    setSelectedLocation(null);
+                    setLocationQuery(e.target.value);
+                  }}
+                  placeholder="Cidade ou região (ex: Ribeirão Preto)"
+                  className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={searchingGeo || !locationQuery.trim()}
+                  onClick={() => void handleSearchGeo()}
+                  className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-bold text-indigo-700"
+                >
+                  {searchingGeo ? "Buscando..." : "Buscar"}
+                </button>
+              </div>
+              {selectedLocation && (
+                <p className="text-[10px] font-bold text-emerald-700">
+                  Local selecionado: {selectedLocation.label}
+                </p>
+              )}
+              {geoResults.length > 0 && (
+                <div className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1.5">
+                  {geoResults.map((loc, i) => (
+                    <button
+                      key={`${loc.label}-${i}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedLocation(loc);
+                        setLocationQuery(loc.label);
+                        setGeoResults([]);
+                      }}
+                      className="block w-full rounded px-2 py-1 text-left text-[11px] hover:bg-indigo-50"
+                    >
+                      {loc.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="number"
+                  min={18}
+                  max={65}
+                  value={ageMin}
+                  onChange={(e) => setAgeMin(e.target.value)}
+                  placeholder="Idade mín"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                />
+                <input
+                  type="number"
+                  min={18}
+                  max={65}
+                  value={ageMax}
+                  onChange={(e) => setAgeMax(e.target.value)}
+                  placeholder="Idade máx"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                />
+                <select
+                  value={genderFilter}
+                  onChange={(e) =>
+                    setGenderFilter(e.target.value as "ALL" | "WOMEN" | "MEN")
+                  }
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                >
+                  <option value="ALL">Todos</option>
+                  <option value="WOMEN">Mulheres</option>
+                  <option value="MEN">Homens</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs font-bold text-rose-800">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleSubmit()}
+              className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-60"
+            >
+              {submitting ? "Duplicando..." : "Duplicar Conjunto (PAUSADO)"}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -3261,6 +4358,12 @@ export function CampaignsPanel({
     useState<AdCampaignRecord | null>(null);
   const [editCampaignTarget, setEditCampaignTarget] =
     useState<AdCampaignRecord | null>(null);
+  const [editGoalsTarget, setEditGoalsTarget] =
+    useState<AdCampaignRecord | null>(null);
+  const [duplicateAdSetTarget, setDuplicateAdSetTarget] = useState<{
+    campaign: AdCampaignRecord;
+    group: CampaignAdSetGroup;
+  } | null>(null);
   const [editAdTarget, setEditAdTarget] = useState<AdCampaignAdRecord | null>(
     null
   );
@@ -4234,6 +5337,16 @@ export function CampaignsPanel({
               ? "Analisando..."
               : "Consultor IA (Verba & Copy)"}
           </button>
+          <a
+            href={METRICS_CALCULATOR_XLSX_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            download="Calculadora-de-Metricas-PilotFlow.xlsx"
+            title="Baixar planilha Calculadora de Métricas (.xlsx)"
+            className="inline-flex w-full items-center justify-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-center text-xs font-extrabold text-emerald-800 hover:bg-emerald-100 sm:w-auto"
+          >
+            Calculadora de Métricas (.xlsx) ⬇
+          </a>
         </div>
       </div>
 
@@ -4556,10 +5669,17 @@ export function CampaignsPanel({
         {(state?.ad_accounts?.length || 0) > 0 ? (
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] font-extrabold text-slate-700">
-                Portfólios (BM) &amp; Contas de Anúncios Conectadas (
-                {state?.ad_accounts.length || 0})
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-[11px] font-extrabold text-slate-700">
+                  Portfólios (BM) &amp; Contas de Anúncios Conectadas (
+                  {state?.ad_accounts.length || 0})
+                </p>
+                {state?.fb_page_id && (
+                  <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                    Página única: {state.fb_page_id}
+                  </span>
+                )}
+              </div>
               <span className="text-[10px] text-slate-500">
                 Clique em Editar para ajustar metas ou em Tornar Padrão
               </span>
@@ -4809,7 +5929,13 @@ export function CampaignsPanel({
               }
             }
 
-            for (const acc of remoteAccounts) {
+            const eligibleRemoteAccounts = remoteAccounts.filter(
+              (acc) => acc.matches_company_page !== false
+            );
+            const ineligibleRemoteCount =
+              remoteAccounts.length - eligibleRemoteAccounts.length;
+
+            for (const acc of eligibleRemoteAccounts) {
               const bId = acc.business_id?.trim() || null;
               const bName = acc.business_name?.trim() || null;
               const key = bId
@@ -4845,10 +5971,16 @@ export function CampaignsPanel({
             return (
               <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] font-bold text-slate-700">
-                    Contas encontradas na sua Meta agrupadas por BM (clique em
-                    uma conta para abrir/editar ou importe a BM inteira):
-                  </p>
+                  <div>
+                    <p className="text-[11px] font-bold text-slate-700">
+                      Contas encontradas na Meta autorizadas para a Página desta empresa (agrupadas por BM):
+                    </p>
+                    {ineligibleRemoteCount > 0 && (
+                      <p className="text-[10px] font-semibold text-amber-700">
+                        {ineligibleRemoteCount} conta(s) de outras páginas foram ocultadas pela regra de 1 Página por empresa.
+                      </p>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -5720,6 +6852,32 @@ export function CampaignsPanel({
                           ({cmp.ad_account_id})
                         </span>
                       </p>
+                      {(() => {
+                        const accFallback = state?.ad_accounts.find(
+                          (a) => a.ad_account_id === cmp.ad_account_id
+                        );
+                        const activeCpa =
+                          cmp.cpa_maximo_custom ?? accFallback?.cpa_maximo ?? 35;
+                        const hasCustomGoal = Boolean(
+                          cmp.cpa_maximo_custom || cmp.ticket_medio
+                        );
+                        return (
+                          <p className="mt-0.5 text-[10px] font-semibold text-indigo-700">
+                            {hasCustomGoal ? "Meta da Campanha:" : "Meta da Conta:"} CPA máx{" "}
+                            <strong>{formatMoney(activeCpa, cmp.currency)}</strong>
+                            {cmp.tipo_conversao === "whatsapp_lead" && cmp.leads_por_venda
+                              ? ` (${cmp.leads_por_venda} leads/venda`
+                              : cmp.tipo_conversao === "pixel_purchase" && cmp.roas_minimo_custom
+                                ? ` (ROAS mín ${cmp.roas_minimo_custom}x`
+                                : ""}
+                            {cmp.ticket_medio
+                              ? ` • Ticket ${formatMoney(cmp.ticket_medio, cmp.currency)})`
+                              : cmp.tipo_conversao
+                                ? ")"
+                                : ""}
+                          </p>
+                        );
+                      })()}
                       <p className="mt-1 text-[10px] text-slate-500">
                         Gasto: <strong>{formatMoney(spend, cmp.currency)}</strong> • Impr.:{" "}
                         <strong>
@@ -5784,6 +6942,16 @@ export function CampaignsPanel({
                               : "Escalar"}
                           </button>
                         )}
+                      {cmp.provider === "META" && (
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => setEditGoalsTarget(cmp)}
+                          className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+                        >
+                          Ajustar Meta
+                        </button>
+                      )}
                       {cmp.provider === "META" &&
                         cmp.meta_campaign_id &&
                         cmp.status !== "ARCHIVED" &&
@@ -6089,6 +7257,26 @@ export function CampaignsPanel({
                                             `scale-grp-${cmp.id}-${grp.id}`
                                               ? "Escalando..."
                                               : "Escalar"}
+                                          </button>
+                                        )}
+                                      {cmp.provider === "META" &&
+                                        cmp.meta_campaign_id &&
+                                        cmp.status !== "ARCHIVED" &&
+                                        cmp.status !== "ERROR" &&
+                                        grp.id !== "__default__" && (
+                                          <button
+                                            type="button"
+                                            disabled={busyAction !== null}
+                                            onClick={() =>
+                                              setDuplicateAdSetTarget({
+                                                campaign: cmp,
+                                                group: grp,
+                                              })
+                                            }
+                                            title="Duplicar conjunto de anúncios (cria cópia em PAUSED)"
+                                            className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+                                          >
+                                            Duplicar
                                           </button>
                                         )}
                                       <button
@@ -6548,6 +7736,44 @@ export function CampaignsPanel({
             setNotice({
               type: "success",
               text: "Campanha atualizada na Meta Ads e sincronizada no PilotFlow.",
+            });
+          }}
+        />
+      )}
+
+      {editGoalsTarget && (
+        <EditCampaignGoalsModal
+          companyId={companyId}
+          campaign={editGoalsTarget}
+          accountFallback={
+            state?.ad_accounts.find(
+              (a) => a.ad_account_id === editGoalsTarget.ad_account_id
+            ) || null
+          }
+          onClose={() => setEditGoalsTarget(null)}
+          onSaved={() => {
+            setEditGoalsTarget(null);
+            void fetchAdsState();
+            setNotice({
+              type: "success",
+              text: "Metas de lucro da campanha atualizadas e veredito recalculado!",
+            });
+          }}
+        />
+      )}
+
+      {duplicateAdSetTarget && (
+        <DuplicateAdSetModal
+          companyId={companyId}
+          campaign={duplicateAdSetTarget.campaign}
+          group={duplicateAdSetTarget.group}
+          onClose={() => setDuplicateAdSetTarget(null)}
+          onDuplicated={(res) => {
+            setDuplicateAdSetTarget(null);
+            void fetchAdsState();
+            setNotice({
+              type: "success",
+              text: `Conjunto "${res.newAdsetName}" duplicado em PAUSED com ${res.clonedCount} anúncio(s) sem re-upload!`,
             });
           }}
         />

@@ -3,6 +3,8 @@ import {
   AdInsightsSnapshot,
   AdInsightsWindow,
   AdInsightsWindowMetrics,
+  MetaAdBudgetStrategy,
+  MetaAdBuyingType,
   MetaAdObjective,
   PostChannelOrganicMetrics,
 } from "./types";
@@ -141,6 +143,8 @@ export interface MetaAdAccountSummary {
   business_name: string | null;
   ownership_type?: "OWNED" | "CLIENT" | "PERSONAL";
   is_active: boolean;
+  promotable_page_ids?: string[];
+  matches_company_page?: boolean;
 }
 
 export interface MetaAdPixelSummary {
@@ -223,6 +227,8 @@ export interface CreateMetaCampaignInput {
   adAccountId: string;
   channel: "INSTAGRAM" | "FACEBOOK";
   name: string;
+  buyingType?: MetaAdBuyingType;
+  budgetStrategy?: MetaAdBudgetStrategy;
   objective: MetaAdObjective;
   optimizationGoal: string;
   destinationType?: string | null;
@@ -774,7 +780,44 @@ export class MetaAdsService {
     });
   }
 
-  async listBusinessesWithAdAccounts(): Promise<{
+  async getAccountPromotablePageIds(adAccountId: string): Promise<string[] | null> {
+    const cleanAcc = normalizeAdAccountId(adAccountId);
+    if (!cleanAcc) return null;
+    try {
+      const resp = await this.request<{
+        data?: Array<{ id?: string; name?: string }>;
+      }>(`/${cleanAcc}/promote_pages`, {
+        query: { fields: "id,name", limit: 100 },
+      });
+      return (resp.data || [])
+        .map((p) => String(p.id || "").trim())
+        .filter(Boolean);
+    } catch {
+      return null;
+    }
+  }
+
+  async getPageSummary(
+    fbPageId: string
+  ): Promise<{ id: string; name: string } | null> {
+    const cleanPage = fbPageId.trim();
+    if (!cleanPage) return null;
+    try {
+      const resp = await this.request<{ id?: string; name?: string }>(
+        `/${encodeURIComponent(cleanPage)}`,
+        { query: { fields: "id,name" } }
+      );
+      if (!resp.id) return null;
+      return {
+        id: String(resp.id).trim(),
+        name: resp.name?.trim() || `Página ${resp.id}`,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async listBusinessesWithAdAccounts(companyFbPageId?: string | null): Promise<{
     businesses: Array<{ id: string; name: string; ad_account_count: number }>;
     accounts: MetaAdAccountSummary[];
   }> {
@@ -898,7 +941,24 @@ export class MetaAdsService {
       })
     );
 
-    const accounts = Array.from(accountMap.values());
+    const rawAccountsList = Array.from(accountMap.values());
+    const cleanCompanyPageId = companyFbPageId?.trim() || "";
+
+    const accounts = await Promise.all(
+      rawAccountsList.map(async (acc) => {
+        if (!cleanCompanyPageId) return acc;
+        const pageIds = await this.getAccountPromotablePageIds(acc.id);
+        if (pageIds === null) {
+          return acc;
+        }
+        return {
+          ...acc,
+          promotable_page_ids: pageIds,
+          matches_company_page: pageIds.includes(cleanCompanyPageId),
+        };
+      })
+    );
+
     for (const acc of accounts) {
       if (acc.business_id && !businessMap.has(acc.business_id)) {
         businessMap.set(acc.business_id, {
@@ -908,11 +968,18 @@ export class MetaAdsService {
       }
     }
 
-    const businesses = Array.from(businessMap.values()).map((bm) => ({
-      id: bm.id,
-      name: bm.name,
-      ad_account_count: accounts.filter((a) => a.business_id === bm.id).length,
-    }));
+    const filteredForCounts = cleanCompanyPageId
+      ? accounts.filter((a) => a.matches_company_page !== false)
+      : accounts;
+
+    const businesses = Array.from(businessMap.values())
+      .map((bm) => ({
+        id: bm.id,
+        name: bm.name,
+        ad_account_count: filteredForCounts.filter((a) => a.business_id === bm.id)
+          .length,
+      }))
+      .filter((bm) => !cleanCompanyPageId || bm.ad_account_count > 0);
 
     return { businesses, accounts };
   }
@@ -1181,15 +1248,30 @@ export class MetaAdsService {
     }
 
     const stepsLog: string[] = [];
+    const effectiveBuyingType: MetaAdBuyingType =
+      input.buyingType === "RESERVED" ? "RESERVED" : "AUCTION";
+    const effectiveBudgetStrategy: MetaAdBudgetStrategy =
+      input.budgetStrategy === "CAMPAIGN_BUDGET"
+        ? "CAMPAIGN_BUDGET"
+        : "ADSET_BUDGET";
     let effectiveObjective: MetaAdObjective = input.objective;
     let effectiveGoal = input.optimizationGoal || "LINK_CLICKS";
     let effectiveDestination = input.destinationType?.trim().toUpperCase() || null;
     const cleanDestUrl = input.destinationUrl?.trim() || null;
 
-    if (effectiveDestination === "WHATSAPP") {
-      // Na API v26.0, Click-to-WhatsApp exige OUTCOME_ENGAGEMENT + CONVERSATIONS.
-      // Não bloqueamos previamente por fields=whatsapp_number porque o token pode omitir esse campo mesmo quando a Página já tem WhatsApp vinculado.
-      effectiveObjective = "OUTCOME_ENGAGEMENT";
+    if (
+      effectiveDestination === "WHATSAPP" ||
+      effectiveDestination === "INSTAGRAM_DIRECT" ||
+      effectiveDestination === "MESSENGER"
+    ) {
+      // Na API v21-v26 (ODAX), destinos de mensagem suportam OUTCOME_ENGAGEMENT, OUTCOME_LEADS e OUTCOME_SALES com optimization_goal=CONVERSATIONS.
+      if (
+        effectiveObjective !== "OUTCOME_ENGAGEMENT" &&
+        effectiveObjective !== "OUTCOME_LEADS" &&
+        effectiveObjective !== "OUTCOME_SALES"
+      ) {
+        effectiveObjective = "OUTCOME_ENGAGEMENT";
+      }
       effectiveGoal = "CONVERSATIONS";
     }
 
@@ -1226,36 +1308,48 @@ export class MetaAdsService {
       campaignId: string;
       adsetId: string;
     }> => {
+      const campaignPayload: Record<string, unknown> = {
+        name: input.name.trim(),
+        buying_type: effectiveBuyingType,
+        objective: effectiveObjective,
+        status: "PAUSED",
+        special_ad_categories: [],
+      };
+      if (effectiveBudgetStrategy === "CAMPAIGN_BUDGET") {
+        campaignPayload.daily_budget = String(budgetCents);
+        campaignPayload.bid_strategy = "LOWEST_COST_WITHOUT_CAP";
+      } else {
+        campaignPayload.is_adset_budget_sharing_enabled = false;
+      }
+
       const cRes = await this.request<{ id: string }>(
         `/${adAccountId}/campaigns`,
         {
           method: "POST",
-          body: {
-            name: input.name.trim(),
-            objective: effectiveObjective,
-            status: "PAUSED",
-            special_ad_categories: [],
-            is_adset_budget_sharing_enabled: false,
-          },
+          body: campaignPayload,
         }
       );
       partialIds.campaignId = cRes.id;
       stepsLog.push(
-        `Passo 1 concluído: Campaign ${cRes.id} (${effectiveObjective} • PAUSED)`
+        `Passo 1 concluído: Campaign ${cRes.id} (${effectiveBuyingType} • ${effectiveObjective} • ${
+          effectiveBudgetStrategy === "CAMPAIGN_BUDGET" ? "CBO" : "ABO"
+        } • PAUSED)`
       );
 
       const adsetPayload: Record<string, unknown> = {
         name: `${input.name.trim()} — AdSet`,
         campaign_id: cRes.id,
-        daily_budget: String(budgetCents),
         billing_event: "IMPRESSIONS",
         optimization_goal: effectiveGoal,
-        bid_strategy: "LOWEST_COST_WITHOUT_CAP",
         targeting: this.normalizeTargeting(input.targeting, {
           hasInstagram: Boolean(igUserId),
         }),
         status: "PAUSED",
       };
+      if (effectiveBudgetStrategy === "ADSET_BUDGET") {
+        adsetPayload.daily_budget = String(budgetCents);
+        adsetPayload.bid_strategy = "LOWEST_COST_WITHOUT_CAP";
+      }
 
       if (effectiveDestination) {
         adsetPayload.destination_type = effectiveDestination;
@@ -1440,6 +1534,177 @@ export class MetaAdsService {
       status: "PAUSED",
       stepsLog,
       createdAds,
+    };
+  }
+
+  async duplicateAdSet(params: {
+    adAccountId: string;
+    metaCampaignId: string;
+    sourceAdsetId: string;
+    newAdsetName: string;
+    budgetStrategy?: MetaAdBudgetStrategy;
+    dailyBudgetCents?: number | null;
+    targetingOverride?: MetaTargetingInput | null;
+    igUserId?: string | null;
+    fbPageId?: string | null;
+    adsToClone: Array<{
+      postId: string | null;
+      adName: string;
+      headline: string;
+      primaryText: string;
+      imageUrl: string | null;
+      storyImageUrl: string | null;
+      sourceStoryId: string | null;
+      metaCreativeId: string | null;
+    }>;
+  }): Promise<{
+    newAdsetId: string;
+    newAdsetName: string;
+    clonedAds: Array<{
+      sourcePostId: string | null;
+      adName: string;
+      headline: string;
+      primaryText: string;
+      imageUrl: string | null;
+      storyImageUrl: string | null;
+      sourceStoryId: string | null;
+      metaCreativeId: string | null;
+      metaAdId: string | null;
+      status: "PAUSED" | "ERROR";
+      errorMessage?: string | null;
+    }>;
+  }> {
+    const adAccountId = normalizeAdAccountId(params.adAccountId);
+    const sourceSet = await this.request<{
+      id?: string;
+      name?: string;
+      optimization_goal?: string;
+      billing_event?: string;
+      bid_strategy?: string;
+      destination_type?: string;
+      promoted_object?: Record<string, unknown>;
+      targeting?: MetaTargetingInput;
+      daily_budget?: string;
+    }>(`/${encodeURIComponent(params.sourceAdsetId)}`, {
+      query: {
+        fields:
+          "id,name,optimization_goal,billing_event,bid_strategy,destination_type,promoted_object,targeting,daily_budget",
+      },
+    });
+
+    const isCbo = params.budgetStrategy === "CAMPAIGN_BUDGET";
+    const resolvedTargeting = this.normalizeTargeting(
+      params.targetingOverride || sourceSet.targeting,
+      { hasInstagram: Boolean(params.igUserId) }
+    );
+
+    const adsetBody: Record<string, unknown> = {
+      name: params.newAdsetName.trim(),
+      campaign_id: params.metaCampaignId.trim(),
+      billing_event: sourceSet.billing_event || "IMPRESSIONS",
+      optimization_goal: sourceSet.optimization_goal || "CONVERSATIONS",
+      targeting: resolvedTargeting,
+      status: "PAUSED",
+    };
+
+    if (sourceSet.destination_type) {
+      adsetBody.destination_type = sourceSet.destination_type;
+    }
+    if (sourceSet.promoted_object) {
+      adsetBody.promoted_object = sourceSet.promoted_object;
+    } else if (
+      params.fbPageId &&
+      (sourceSet.destination_type === "WHATSAPP" ||
+        sourceSet.destination_type === "MESSENGER" ||
+        sourceSet.destination_type === "INSTAGRAM_DIRECT")
+    ) {
+      adsetBody.promoted_object = { page_id: params.fbPageId.trim() };
+    }
+
+    if (!isCbo) {
+      const rawBudget =
+        params.dailyBudgetCents && params.dailyBudgetCents > 0
+          ? Math.round(params.dailyBudgetCents)
+          : Number(sourceSet.daily_budget || 0);
+      if (Number.isFinite(rawBudget) && rawBudget > 0) {
+        adsetBody.daily_budget = String(rawBudget);
+      }
+      adsetBody.bid_strategy =
+        sourceSet.bid_strategy || "LOWEST_COST_WITHOUT_CAP";
+    }
+
+    const newSetRes = await this.request<{ id: string }>(
+      `/${adAccountId}/adsets`,
+      {
+        method: "POST",
+        body: adsetBody,
+      }
+    );
+
+    const clonedAds: Array<{
+      sourcePostId: string | null;
+      adName: string;
+      headline: string;
+      primaryText: string;
+      imageUrl: string | null;
+      storyImageUrl: string | null;
+      sourceStoryId: string | null;
+      metaCreativeId: string | null;
+      metaAdId: string | null;
+      status: "PAUSED" | "ERROR";
+      errorMessage?: string | null;
+    }> = [];
+
+    for (let i = 0; i < params.adsToClone.length; i += 1) {
+      const srcAd = params.adsToClone[i];
+      if (!srcAd.metaCreativeId) continue;
+      const adLabel = `${srcAd.adName} (Cópia ${i + 1})`.slice(0, 120);
+      try {
+        const createdAd = await this.request<{ id: string }>(
+          `/${adAccountId}/ads`,
+          {
+            method: "POST",
+            body: {
+              name: adLabel,
+              adset_id: newSetRes.id,
+              creative: { creative_id: srcAd.metaCreativeId },
+              status: "PAUSED",
+            },
+          }
+        );
+        clonedAds.push({
+          sourcePostId: srcAd.postId,
+          adName: adLabel,
+          headline: srcAd.headline,
+          primaryText: srcAd.primaryText,
+          imageUrl: srcAd.imageUrl,
+          storyImageUrl: srcAd.storyImageUrl,
+          sourceStoryId: srcAd.sourceStoryId,
+          metaCreativeId: srcAd.metaCreativeId,
+          metaAdId: createdAd.id,
+          status: "PAUSED",
+        });
+      } catch (err) {
+        clonedAds.push({
+          sourcePostId: srcAd.postId,
+          adName: adLabel,
+          headline: srcAd.headline,
+          primaryText: srcAd.primaryText,
+          imageUrl: srcAd.imageUrl,
+          storyImageUrl: srcAd.storyImageUrl,
+          sourceStoryId: srcAd.sourceStoryId,
+          metaCreativeId: srcAd.metaCreativeId,
+          metaAdId: null,
+          status: "ERROR",
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return {
+      newAdsetId: newSetRes.id,
+      newAdsetName: params.newAdsetName.trim(),
+      clonedAds,
     };
   }
 

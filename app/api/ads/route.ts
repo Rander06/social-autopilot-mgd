@@ -278,6 +278,7 @@ export async function POST(request: NextRequest) {
         body.overridePlan && typeof body.overridePlan === "object"
           ? (body.overridePlan as Partial<ParsedCampaignPlan>)
           : undefined;
+      const skipAiParser = Boolean(body.skipAiParser);
       const creatives = Array.isArray(body.creatives)
         ? (body.creatives as CreativePostInput[])
         : undefined;
@@ -298,9 +299,93 @@ export async function POST(request: NextRequest) {
         userPrompt,
         adAccountId,
         aiProvider,
+        skipAiParser,
         overridePlan,
       });
 
+      return NextResponse.json(result);
+    }
+
+    if (action === "update_campaign_goals") {
+      const campaignId = String(body.campaignId || "").trim();
+      if (!campaignId) {
+        return NextResponse.json(
+          { error: "Informe o campaignId para atualizar as metas." },
+          { status: 400 }
+        );
+      }
+      const optPos = (v: unknown): number | null => {
+        if (v === null || v === undefined || v === "") return null;
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      };
+      const optPosInt = (v: unknown): number | null => {
+        const n = optPos(v);
+        return n !== null ? Math.max(1, Math.round(n)) : null;
+      };
+      const tipoRaw = String(body.tipo_conversao || "").trim();
+      const tipoConversao =
+        tipoRaw === "whatsapp_lead" || tipoRaw === "pixel_purchase"
+          ? tipoRaw
+          : null;
+
+      const updated = await CampaignOrchestratorService.updateCampaignGoals({
+        companyId,
+        campaignId,
+        userId: session.userId,
+        ticket_medio: optPos(body.ticket_medio),
+        tipo_conversao: tipoConversao,
+        leads_por_venda: optPosInt(body.leads_por_venda),
+        margem_trafego_percent: optPos(body.margem_trafego_percent),
+        cpa_maximo_custom: optPos(body.cpa_maximo_custom),
+        roas_minimo_custom: optPos(body.roas_minimo_custom),
+        amostra_minima_cliques_custom: optPosInt(
+          body.amostra_minima_cliques_custom
+        ),
+      });
+      return NextResponse.json({ campaign: updated });
+    }
+
+    if (action === "duplicate_adset") {
+      const campaignId = String(body.campaignId || "").trim();
+      const sourceAdsetId = String(body.sourceAdsetId || "").trim();
+      const newAdsetName = String(body.newAdsetName || "").trim();
+      if (!campaignId || !sourceAdsetId) {
+        return NextResponse.json(
+          { error: "Informe campaignId e sourceAdsetId para duplicar o conjunto." },
+          { status: 400 }
+        );
+      }
+      const dailyReais = Number(body.dailyBudgetReais);
+      const dailyBudgetCents =
+        Number.isFinite(dailyReais) && dailyReais > 0
+          ? Math.round(dailyReais * 100)
+          : null;
+      const result = await CampaignOrchestratorService.duplicateCampaignAdSet({
+        companyId,
+        campaignId,
+        sourceAdsetId,
+        newAdsetName: newAdsetName || "Cópia do Conjunto",
+        dailyBudgetCents,
+        locationQuery:
+          typeof body.locationQuery === "string" ? body.locationQuery : null,
+        selectedLocation:
+          body.selectedLocation && typeof body.selectedLocation === "object"
+            ? (body.selectedLocation as AdGeoLocationSelection)
+            : null,
+        ageMin:
+          body.ageMin !== undefined && body.ageMin !== null
+            ? Number(body.ageMin)
+            : null,
+        ageMax:
+          body.ageMax !== undefined && body.ageMax !== null
+            ? Number(body.ageMax)
+            : null,
+        genders: Array.isArray(body.genders)
+          ? (body.genders as Array<1 | 2>)
+          : undefined,
+        userId: session.userId,
+      });
       return NextResponse.json(result);
     }
 

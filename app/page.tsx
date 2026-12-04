@@ -11974,6 +11974,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                 post={boostModalPost}
                 availablePosts={workspace.posts}
                 adAccounts={companyAdAccounts}
+                fbPageId={workspace.integrations.fb_page_id || null}
                 defaultAccountId={
                   companyAdAccounts.find((a) => a.is_default)?.ad_account_id ||
                   companyAdAccounts[0]?.ad_account_id ||
