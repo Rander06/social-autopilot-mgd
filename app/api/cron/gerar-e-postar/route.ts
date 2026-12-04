@@ -554,6 +554,24 @@ async function runPostPipeline(params: {
       skipAllTopicPhotos || referencePhotosForAI.length === 0
         ? '\n\nNão há foto anexada: crie toda a cena, produto/ambiente e composição visual diretamente a partir do prompt acima e adicione a frase "Imagem gerada por IA" bem pequena no centro inferior do criativo.'
         : "";
+    const normalizedOfferPrice =
+      typeof offerPrice === "string" ? offerPrice.trim() : "";
+    const normalizedBenefits = (benefits || [])
+      .map((b) => (typeof b === "string" ? b.trim() : ""))
+      .filter(Boolean);
+    const topicDataDirectiveLines: string[] = [
+      `\n\nDADOS OFICIAIS EXCLUSIVOS DESTE ASSUNTO ("${topicTitle}"):`,
+      normalizedOfferPrice
+        ? `- Preço / Condição na Arte (Opcional): EXIBA EXATAMENTE "${normalizedOfferPrice}" (use apenas este valor informado na coluna deste assunto; NUNCA altere o valor, NUNCA copie valores/preços que apareçam dentro de capturas de tela de referência e NUNCA invente outro preço).`
+        : `- Preço / Condição na Arte (Opcional): vazio (não foi informado preço nesta coluna; só exiba preço se estiver escrito explicitamente nas instruções acima deste assunto, e JAMAIS copie valores de capturas de tela de referência ou invente preços).`,
+    ];
+    if (normalizedBenefits.length > 0) {
+      topicDataDirectiveLines.push(
+        `- Benefícios oficiais cadastrados neste assunto: ${normalizedBenefits.join(" | ")}.`
+      );
+    }
+    const topicDataDirective = topicDataDirectiveLines.join("\n");
+
     const variationSlot = (previousHeadlines.length % 4) + 1;
     const recentHeadlinesNote =
       previousHeadlines.length > 0
@@ -575,7 +593,7 @@ async function runPostPipeline(params: {
       if (slidesCount === 1) {
         const singleUrl = await generateFullCreativeWithAI({
           companyId: params.companyId,
-          promptText: `${freePromptBase}${noRefNote}${variationDirective}`,
+          promptText: `${freePromptBase}${noRefNote}${topicDataDirective}${variationDirective}`,
           aspectRatio,
           preferredImageAI: effectiveImageAI,
           preferredImageModel: effectiveImageModel,
@@ -611,7 +629,7 @@ async function runPostPipeline(params: {
               .split(/\s+/)
               .slice(0, 16)
               .join(" ");
-            const slidePrompt = `${freePromptBase}${noRefNote}${variationDirective}\n\nContexto deste slide (${idx + 1}/${slidesCount} do carrossel): "${sl.title}"${slideBody ? ` — ${slideBody}` : ""}. Mantenha identidade visual coesa entre os slides seguindo livremente as instruções do prompt acima.`;
+            const slidePrompt = `${freePromptBase}${noRefNote}${topicDataDirective}${variationDirective}\n\nContexto deste slide (${idx + 1}/${slidesCount} do carrossel): "${sl.title}"${slideBody ? ` — ${slideBody}` : ""}. Mantenha identidade visual coesa entre os slides seguindo livremente as instruções do prompt acima.`;
 
             return generateFullCreativeWithAI({
               companyId: params.companyId,
