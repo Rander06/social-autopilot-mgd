@@ -2710,11 +2710,11 @@ function DuplicateAdSetModal({
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              className="w-full rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 sm:w-auto"
             >
               Cancelar
             </button>
@@ -2722,9 +2722,288 @@ function DuplicateAdSetModal({
               type="button"
               disabled={submitting}
               onClick={() => void handleSubmit()}
-              className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-60"
+              className="w-full rounded-xl bg-indigo-600 px-5 py-2 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-60 sm:w-auto"
             >
               {submitting ? "Duplicando..." : "Duplicar Conjunto (PAUSADO)"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DuplicateCampaignModal({
+  companyId,
+  campaign,
+  adAccounts,
+  onClose,
+  onDuplicated,
+}: {
+  companyId: string;
+  campaign: AdCampaignRecord;
+  adAccounts: AdAccountConfig[];
+  onClose: () => void;
+  onDuplicated: (newCmp: AdCampaignRecord) => void;
+}) {
+  const [newName, setNewName] = useState(`${campaign.name} (Cópia)`);
+  const [selectedAccountId, setSelectedAccountId] = useState(
+    campaign.ad_account_id
+  );
+  const [dailyBudgetReais, setDailyBudgetReais] = useState(
+    (campaign.daily_budget_cents / 100).toFixed(2)
+  );
+  const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
+  const [locationQuery, setLocationQuery] = useState("");
+  const [geoResults, setGeoResults] = useState<AdGeoLocationSelection[]>([]);
+  const [selectedLocation, setSelectedLocation] =
+    useState<AdGeoLocationSelection | null>(null);
+  const [searchingGeo, setSearchingGeo] = useState(false);
+  const [ageMin, setAgeMin] = useState("22");
+  const [ageMax, setAgeMax] = useState("55");
+  const [genderFilter, setGenderFilter] = useState<"ALL" | "WOMEN" | "MEN">(
+    "ALL"
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  async function handleSearchGeo() {
+    if (!locationQuery.trim()) return;
+    setSearchingGeo(true);
+    try {
+      const res = await fetch("/api/ads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "search_geo_locations",
+          companyId,
+          query: locationQuery.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.locations)) {
+        setGeoResults(data.locations as AdGeoLocationSelection[]);
+      }
+    } finally {
+      setSearchingGeo(false);
+    }
+  }
+
+  async function handleSubmit() {
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const genders: Array<1 | 2> =
+        genderFilter === "WOMEN" ? [2] : genderFilter === "MEN" ? [1] : [];
+      const res = await fetch("/api/ads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "duplicate_campaign",
+          companyId,
+          campaignId: campaign.id,
+          newName: newName.trim() || `${campaign.name} (Cópia)`,
+          adAccountId: selectedAccountId,
+          dailyBudgetReais: Number(dailyBudgetReais.replace(",", ".")),
+          ...(customAudienceOpen
+            ? {
+                locationQuery: locationQuery.trim() || null,
+                selectedLocation,
+                ageMin: Number(ageMin) || 22,
+                ageMax: Number(ageMax) || 55,
+                genders,
+              }
+            : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao duplicar campanha.");
+      onDuplicated(data.campaign as AdCampaignRecord);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Erro ao duplicar campanha."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-2.5 backdrop-blur-xs sm:p-4">
+      <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl sm:p-6">
+        <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Duplicar Campanha Completa
+            </h3>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Clona estratégia, metas de lucro e anúncios sem re-upload (criada em{" "}
+              <strong>PAUSED</strong>).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="shrink-0 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100"
+          >
+            Fechar
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-3">
+          <div>
+            <label className="block text-[10px] font-bold text-slate-700">
+              Nome da Nova Campanha
+            </label>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              className="mt-0.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-700">
+                Conta de Anúncios (mesma Página)
+              </label>
+              <select
+                value={selectedAccountId}
+                onChange={(e) => setSelectedAccountId(e.target.value)}
+                className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+              >
+                {adAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.ad_account_id}>
+                    {formatAccountDisplayLabel(acc)} ({acc.ad_account_id})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold text-slate-700">
+                Orçamento Diário ({campaign.currency})
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min={1}
+                value={dailyBudgetReais}
+                onChange={(e) => setDailyBudgetReais(e.target.value)}
+                className="mt-0.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold outline-none focus:border-indigo-500"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-start gap-2 text-xs font-bold text-slate-700">
+            <input
+              type="checkbox"
+              checked={customAudienceOpen}
+              onChange={(e) => setCustomAudienceOpen(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>Alterar cidade, idade ou gênero nesta cópia (opcional)</span>
+          </label>
+
+          {customAudienceOpen && (
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  value={locationQuery}
+                  onChange={(e) => {
+                    setSelectedLocation(null);
+                    setLocationQuery(e.target.value);
+                  }}
+                  placeholder="Cidade ou região (ex: Uberlândia)"
+                  className="w-full flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={searchingGeo || !locationQuery.trim()}
+                  onClick={() => void handleSearchGeo()}
+                  className="w-full rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-700 sm:w-auto"
+                >
+                  {searchingGeo ? "Buscando..." : "Buscar"}
+                </button>
+              </div>
+              {selectedLocation && (
+                <p className="text-[10px] font-bold text-emerald-700">
+                  Local selecionado: {selectedLocation.label}
+                </p>
+              )}
+              {geoResults.length > 0 && (
+                <div className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1.5">
+                  {geoResults.map((loc, i) => (
+                    <button
+                      key={`${loc.label}-${i}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedLocation(loc);
+                        setLocationQuery(loc.label);
+                        setGeoResults([]);
+                      }}
+                      className="block w-full rounded px-2 py-1 text-left text-[11px] hover:bg-indigo-50"
+                    >
+                      {loc.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <input
+                  type="number"
+                  min={18}
+                  max={65}
+                  value={ageMin}
+                  onChange={(e) => setAgeMin(e.target.value)}
+                  placeholder="Idade mín"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                />
+                <input
+                  type="number"
+                  min={18}
+                  max={65}
+                  value={ageMax}
+                  onChange={(e) => setAgeMax(e.target.value)}
+                  placeholder="Idade máx"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                />
+                <select
+                  value={genderFilter}
+                  onChange={(e) =>
+                    setGenderFilter(e.target.value as "ALL" | "WOMEN" | "MEN")
+                  }
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                >
+                  <option value="ALL">Todos</option>
+                  <option value="WOMEN">Mulheres</option>
+                  <option value="MEN">Homens</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs font-bold text-rose-800">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 sm:w-auto"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleSubmit()}
+              className="w-full rounded-xl bg-indigo-600 px-5 py-2 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-60 sm:w-auto"
+            >
+              {submitting ? "Duplicando..." : "Duplicar Campanha (PAUSADA)"}
             </button>
           </div>
         </div>
@@ -4359,6 +4638,8 @@ export function CampaignsPanel({
   const [editCampaignTarget, setEditCampaignTarget] =
     useState<AdCampaignRecord | null>(null);
   const [editGoalsTarget, setEditGoalsTarget] =
+    useState<AdCampaignRecord | null>(null);
+  const [duplicateCampaignTarget, setDuplicateCampaignTarget] =
     useState<AdCampaignRecord | null>(null);
   const [duplicateAdSetTarget, setDuplicateAdSetTarget] = useState<{
     campaign: AdCampaignRecord;
@@ -6952,6 +7233,16 @@ export function CampaignsPanel({
                           Ajustar Meta
                         </button>
                       )}
+                      {cmp.provider === "META" && (
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => setDuplicateCampaignTarget(cmp)}
+                          className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 disabled:opacity-60"
+                        >
+                          Duplicar
+                        </button>
+                      )}
                       {cmp.provider === "META" &&
                         cmp.meta_campaign_id &&
                         cmp.status !== "ARCHIVED" &&
@@ -7757,6 +8048,23 @@ export function CampaignsPanel({
             setNotice({
               type: "success",
               text: "Metas de lucro da campanha atualizadas e veredito recalculado!",
+            });
+          }}
+        />
+      )}
+
+      {duplicateCampaignTarget && (
+        <DuplicateCampaignModal
+          companyId={companyId}
+          campaign={duplicateCampaignTarget}
+          adAccounts={state?.ad_accounts || []}
+          onClose={() => setDuplicateCampaignTarget(null)}
+          onDuplicated={(newCmp) => {
+            setDuplicateCampaignTarget(null);
+            void fetchAdsState();
+            setNotice({
+              type: "success",
+              text: `Campanha "${newCmp.name}" duplicada em PAUSED sem re-upload!`,
             });
           }}
         />

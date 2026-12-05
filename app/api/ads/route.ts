@@ -389,6 +389,48 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(result);
     }
 
+    if (action === "duplicate_campaign") {
+      const campaignId = String(body.campaignId || "").trim();
+      if (!campaignId) {
+        return NextResponse.json(
+          { error: "Informe o campaignId para duplicar a campanha." },
+          { status: 400 }
+        );
+      }
+      const dailyReais = Number(body.dailyBudgetReais);
+      const dailyBudgetCents =
+        Number.isFinite(dailyReais) && dailyReais > 0
+          ? Math.round(dailyReais * 100)
+          : null;
+      const result = await CampaignOrchestratorService.duplicateCampaign({
+        companyId,
+        campaignId,
+        newName: String(body.newName || "").trim(),
+        adAccountId:
+          typeof body.adAccountId === "string" ? body.adAccountId : null,
+        dailyBudgetCents,
+        locationQuery:
+          typeof body.locationQuery === "string" ? body.locationQuery : null,
+        selectedLocation:
+          body.selectedLocation && typeof body.selectedLocation === "object"
+            ? (body.selectedLocation as AdGeoLocationSelection)
+            : null,
+        ageMin:
+          body.ageMin !== undefined && body.ageMin !== null
+            ? Number(body.ageMin)
+            : null,
+        ageMax:
+          body.ageMax !== undefined && body.ageMax !== null
+            ? Number(body.ageMax)
+            : null,
+        genders: Array.isArray(body.genders)
+          ? (body.genders as Array<1 | 2>)
+          : undefined,
+        userId: session.userId,
+      });
+      return NextResponse.json(result);
+    }
+
     if (action === "toggle_status") {
       const campaignId = String(body.campaignId || "").trim();
       const status = String(body.status || "").toUpperCase();

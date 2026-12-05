@@ -5265,4 +5265,252 @@ export class CampaignOrchestratorService {
       addedAds: savedClones,
     };
   }
+
+  static async duplicateCampaign(params: {
+    companyId: string;
+    campaignId: string;
+    newName: string;
+    adAccountId?: string | null;
+    dailyBudgetCents?: number | null;
+    locationQuery?: string | null;
+    selectedLocation?: AdGeoLocationSelection | null;
+    ageMin?: number | null;
+    ageMax?: number | null;
+    genders?: Array<1 | 2>;
+    userId?: string | null;
+  }): Promise<{
+    campaign: AdCampaignRecord;
+    stepsLog: string[];
+  }> {
+    const [secrets, sourceCampaign, existingAds, posts, accounts] =
+      await Promise.all([
+        getCompanySecrets(params.companyId),
+        getAdCampaignById(params.campaignId, params.companyId),
+        listAdCampaignAdsByCompany(params.companyId, params.campaignId),
+        listPostsHistory(params.companyId, 200),
+        listAdAccountsByCompany(params.companyId, "META"),
+      ]);
+
+    if (!sourceCampaign) {
+      throw new Error("Campanha de origem não encontrada.");
+    }
+    if (sourceCampaign.provider !== "META") {
+      throw new Error("Duplicação suportada apenas para campanhas Meta Ads.");
+    }
+    if (!secrets.meta_access_token || !secrets.fb_page_id) {
+      throw new Error("Token Meta ou Página do Facebook não configurados.");
+    }
+
+    const targetAdAccountId = params.adAccountId
+      ? normalizeAdAccountId(params.adAccountId)
+      : sourceCampaign.ad_account_id;
+    const accCfg =
+      accounts.find((a) => a.ad_account_id === targetAdAccountId) || accounts[0];
+    const currency = (accCfg?.currency || sourceCampaign.currency || "BRL").toUpperCase();
+    const minCents = getMinimumDailyBudgetCents(currency);
+    const budgetCents = Math.max(
+      minCents,
+      Math.round(params.dailyBudgetCents || sourceCampaign.daily_budget_cents)
+    );
+
+    const defaultsRaw = (sourceCampaign.targeting_json?._creative_defaults || {}) as {
+      destination_url?: string | null;
+      pixel_id?: string | null;
+      url_tags?: string | null;
+      welcome_greeting?: string | null;
+      welcome_autofill?: string | null;
+    };
+
+    const metaAds = new MetaAdsService(secrets.meta_access_token);
+    let targeting: MetaTargetingInput;
+    if (
+      params.selectedLocation ||
+      (params.locationQuery && params.locationQuery.trim()) ||
+      params.ageMin ||
+      params.ageMax ||
+      (params.genders && params.genders.length > 0)
+    ) {
+      const dummyPlan: ParsedCampaignPlan = {
+        name: params.newName.trim() || `${sourceCampaign.name} (Cópia)`,
+        objective: normalizeObjective(sourceCampaign.objective),
+        optimization_goal: sourceCampaign.optimization_goal,
+        destination_type: sourceCampaign.destination_type ?? null,
+        daily_budget_cents: budgetCents,
+        duration_days: sourceCampaign.duration_days ?? null,
+        location_query: params.locationQuery?.trim() || "Brasil",
+        selected_location: params.selectedLocation || null,
+        location_radius_km: params.selectedLocation?.radius_km ?? 20,
+        age_min: Math.max(18, Math.min(65, Math.round(params.ageMin || 22))),
+        age_max: Math.max(18, Math.min(65, Math.round(params.ageMax || 55))),
+        genders: params.genders || [],
+        destination_url: defaultsRaw.destination_url ?? null,
+        reasoning: "",
+        parser_provider: "DUPLICATE_CAMPAIGN",
+      };
+      targeting = await CampaignLauncherService.resolveGeoTargeting(
+        metaAds,
+        dummyPlan
+      );
+    } else {
+      const {
+        _ai_provider_preference: _a,
+        _campaign_config: _b,
+        _campaign_goals: _c,
+        _creative_defaults: _d,
+        _adset_name: _e,
+        ...cleanTargeting
+      } = (sourceCampaign.targeting_json || {}) as Record<string, unknown>;
+      void _a;
+      void _b;
+      void _c;
+      void _d;
+      void _e;
+      targeting = cleanTargeting as MetaTargetingInput;
+    }
+
+    const uniqueCreatives: MetaCreativeItemInput[] = [];
+    const seenPostIds = new Set<string>();
+    for (const ad of existingAds) {
+      const pid = ad.post_id || "";
+      if (pid && seenPostIds.has(pid)) continue;
+      if (pid) seenPostIds.add(pid);
+      const matchedPost = pid ? posts.find((p) => p.id === pid) : undefined;
+      uniqueCreatives.push({
+        postId: pid || undefined,
+        fbPostId: matchedPost?.fb_post_id || null,
+        igMediaId: matchedPost?.ig_post_id || null,
+        postImageUrl: ad.image_url || matchedPost?.image_urls_json?.[0] || null,
+        postStoryImageUrl:
+          ad.story_image_url ||
+          matchedPost?.story_image_urls_json?.[0] ||
+          matchedPost?.content_json?.story_image_urls?.[0] ||
+          null,
+        postHeadline: ad.headline || matchedPost?.headline || sourceCampaign.name,
+        postCaption:
+          ad.primary_text || matchedPost?.content_json?.legenda || "",
+        welcomeGreeting: defaultsRaw.welcome_greeting ?? null,
+        welcomeAutofill: defaultsRaw.welcome_autofill ?? null,
+      });
+    }
+
+    if (uniqueCreatives.length === 0) {
+      const fallbackPost = sourceCampaign.post_id
+        ? posts.find((p) => p.id === sourceCampaign.post_id)
+        : undefined;
+      uniqueCreatives.push({
+        postId: fallbackPost?.id || sourceCampaign.post_id || undefined,
+        fbPostId: fallbackPost?.fb_post_id || null,
+        igMediaId: fallbackPost?.ig_post_id || null,
+        postImageUrl: fallbackPost?.image_urls_json?.[0] || null,
+        postStoryImageUrl:
+          fallbackPost?.story_image_urls_json?.[0] ||
+          fallbackPost?.content_json?.story_image_urls?.[0] ||
+          null,
+        postHeadline: fallbackPost?.headline || sourceCampaign.name,
+        postCaption: fallbackPost?.content_json?.legenda || "",
+      });
+    }
+
+    const newName =
+      params.newName.trim() || `${sourceCampaign.name} (Cópia)`;
+    const created = await metaAds.createCampaignFromExistingPost({
+      adAccountId: targetAdAccountId,
+      channel:
+        sourceCampaign.channel === "INSTAGRAM" ? "INSTAGRAM" : "FACEBOOK",
+      name: newName,
+      buyingType: sourceCampaign.buying_type || "AUCTION",
+      budgetStrategy: sourceCampaign.budget_strategy || "ADSET_BUDGET",
+      objective: normalizeObjective(sourceCampaign.objective),
+      optimizationGoal: sourceCampaign.optimization_goal,
+      destinationType: sourceCampaign.destination_type ?? null,
+      dailyBudgetCents: budgetCents,
+      currency,
+      durationDays: sourceCampaign.duration_days ?? null,
+      noEndDate: !sourceCampaign.duration_days,
+      targeting,
+      fbPageId: secrets.fb_page_id,
+      igUserId: secrets.ig_user_id,
+      destinationUrl:
+        defaultsRaw.destination_url || accCfg?.link_destino_padrao || null,
+      pixelId: defaultsRaw.pixel_id ?? null,
+      urlTags: defaultsRaw.url_tags ?? null,
+      creatives: uniqueCreatives,
+    });
+
+    const saved = await createAdCampaignRecord({
+      company_id: params.companyId,
+      post_id: sourceCampaign.post_id || null,
+      provider: "META",
+      channel: sourceCampaign.channel,
+      ad_account_id: created.adAccountId,
+      ai_provider_preference: sourceCampaign.ai_provider_preference || "AUTO",
+      name: newName,
+      user_prompt: sourceCampaign.user_prompt || "",
+      buying_type: sourceCampaign.buying_type || "AUCTION",
+      budget_strategy: sourceCampaign.budget_strategy || "ADSET_BUDGET",
+      objective: sourceCampaign.objective,
+      optimization_goal: sourceCampaign.optimization_goal,
+      destination_type: sourceCampaign.destination_type ?? null,
+      daily_budget_cents: budgetCents,
+      currency,
+      duration_days: sourceCampaign.duration_days ?? null,
+      targeting_json: {
+        ...(targeting as Record<string, unknown>),
+        _creative_defaults: defaultsRaw,
+      },
+      source_story_id: created.sourceStoryId,
+      meta_campaign_id: created.campaignId,
+      meta_adset_id: created.adsetId,
+      meta_creative_id: created.creativeId,
+      meta_ad_id: created.adId,
+      status: "PAUSED",
+      ticket_medio: sourceCampaign.ticket_medio ?? null,
+      tipo_conversao: sourceCampaign.tipo_conversao ?? null,
+      leads_por_venda: sourceCampaign.leads_por_venda ?? null,
+      margem_trafego_percent: sourceCampaign.margem_trafego_percent ?? null,
+      cpa_maximo_custom: sourceCampaign.cpa_maximo_custom ?? null,
+      roas_minimo_custom: sourceCampaign.roas_minimo_custom ?? null,
+      amostra_minima_cliques_custom:
+        sourceCampaign.amostra_minima_cliques_custom ?? null,
+      created_by_user_id: params.userId || null,
+    });
+
+    const savedAds = await Promise.all(
+      created.createdAds.map((item) =>
+        createAdCampaignAdRecord({
+          campaign_id: saved.id,
+          company_id: params.companyId,
+          post_id: item.postId,
+          ad_name: item.adName,
+          headline: item.headline,
+          primary_text: item.primaryText,
+          image_url: item.imageUrl,
+          story_image_url: item.storyImageUrl,
+          source_story_id: item.sourceStoryId || null,
+          meta_creative_id: item.creativeId,
+          meta_ad_id: item.adId,
+          meta_adset_id: created.adsetId || null,
+          adset_name: `${newName} — AdSet`,
+          status: item.status === "ERROR" ? "ERROR" : "PAUSED",
+          error_message: item.errorMessage || null,
+        })
+      )
+    );
+
+    await appendAuditLog({
+      company_id: params.companyId,
+      user_id: params.userId || null,
+      action: "AD_CAMPAIGN_DUPLICATED",
+      details_json: {
+        source_campaign_id: sourceCampaign.id,
+        new_campaign_id: saved.id,
+        meta_campaign_id: created.campaignId,
+      },
+    });
+
+    return {
+      campaign: { ...saved, ads: savedAds },
+      stepsLog: created.stepsLog,
+    };
+  }
 }
