@@ -2,6 +2,10 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  sharePostToWhatsApp,
+  type WhatsAppPostPayload,
+} from "@/lib/whatsapp-share";
 import packageJson from "../package.json";
 
 const APP_VERSION = packageJson.version;
@@ -6831,6 +6835,21 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             </button>
                             <button
                               type="button"
+                              onClick={() =>
+                                void sharePostToWhatsApp({
+                                  title: d.headline,
+                                  caption: d.content_json?.legenda,
+                                  hashtags: d.content_json?.hashtags,
+                                  mediaUrls: d.image_urls_json,
+                                })
+                              }
+                              className="rounded-xl bg-[#25D366] px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#1ebe5d]"
+                              title="Enviar direto no WhatsApp (no PC copia a imagem p/ Ctrl+V e abre o WhatsApp Web)"
+                            >
+                              WhatsApp
+                            </button>
+                            <button
+                              type="button"
                               disabled={deletingPostId === d.id}
                               onClick={() => handleDeleteDraft(d.id)}
                               className="ml-auto rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
@@ -11697,6 +11716,24 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                     }}
                                   />
                                 )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const payload: WhatsAppPostPayload = {
+                                      title: p.headline,
+                                      caption: p.content_json?.legenda,
+                                      hashtags: p.content_json?.hashtags,
+                                      mediaUrls: p.image_urls_json,
+                                      instagramUrl: p.organic_metrics?.ig?.permalink,
+                                      facebookUrl: p.organic_metrics?.fb?.permalink,
+                                    };
+                                    void sharePostToWhatsApp(payload);
+                                  }}
+                                  className="rounded-lg bg-[#25D366] px-3 py-1.5 text-[11px] font-bold text-white shadow-xs hover:bg-[#1ebe5d]"
+                                  title="Enviar direto no WhatsApp (no PC copia a imagem p/ Ctrl+V e abre o WhatsApp Web)"
+                                >
+                                  WhatsApp
+                                </button>
                                 {p.status === "PENDING_APPROVAL" && (
                                   <button
                                     type="button"
