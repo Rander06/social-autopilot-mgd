@@ -849,3 +849,15 @@ export function getEntityCardSurfaceClass(
   }
   return defaultSurfaceClass;
 }
+
+export function buildPostFullPrimaryText(
+  post?: PostHistoryItem | null
+): string {
+  const legenda = (post?.content_json?.legenda || "").trim();
+  const hashtags = (post?.content_json?.hashtags || "").trim();
+  if (legenda && hashtags) {
+    if (legenda.includes(hashtags)) return legenda;
+    return `${legenda}\n\n${hashtags}`;
+  }
+  return legenda || hashtags;
+}

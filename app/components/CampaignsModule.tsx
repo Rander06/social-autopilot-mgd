@@ -34,6 +34,7 @@ import {
   buildCampaignAdSetGroups,
   buildDateRangeList,
   buildPostCategoryOptions,
+  buildPostFullPrimaryText,
   buildPostSpecificTopicOptions,
   buildTopicMetaMap,
   CampaignAdSetGroup,
@@ -67,6 +68,66 @@ function TrashIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
       <path d="M10 11v6" />
       <path d="M14 11v6" />
     </svg>
+  );
+}
+
+function ZoomableCreativeThumb({
+  images,
+  title,
+  onZoom,
+  sizeClass = "h-12 w-12",
+  roundedClass = "rounded-lg",
+  badgeSizeClass = "h-4 w-4",
+  iconSizeClass = "h-2.5 w-2.5",
+}: {
+  images: string[];
+  title: string;
+  onZoom: (payload: { images: string[]; title: string }) => void;
+  sizeClass?: string;
+  roundedClass?: string;
+  badgeSizeClass?: string;
+  iconSizeClass?: string;
+}) {
+  const firstImage = images[0];
+  if (!firstImage) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onZoom({ images, title });
+      }}
+      title="Ampliar foto"
+      aria-label="Ampliar foto"
+      className={`group relative ${sizeClass} shrink-0 cursor-zoom-in overflow-hidden ${roundedClass} border border-slate-200 bg-slate-100`}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={firstImage}
+        alt={title}
+        className="h-full w-full object-cover transition group-hover:scale-105"
+      />
+      <span
+        className={`pointer-events-none absolute bottom-0.5 right-0.5 flex ${badgeSizeClass} items-center justify-center rounded-full bg-slate-900/80 text-white shadow-sm transition group-hover:bg-indigo-600`}
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className={iconSizeClass}
+        >
+          <circle cx="11" cy="11" r="7" />
+          <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          <line x1="11" y1="8" x2="11" y2="14" />
+          <line x1="8" y1="11" x2="14" y2="11" />
+        </svg>
+      </span>
+    </button>
   );
 }
 
@@ -803,13 +864,17 @@ export function BoostCampaignModal({
     {
       post,
       headline: post.headline || "",
-      primaryText: post.content_json?.legenda || "",
+      primaryText: buildPostFullPrimaryText(post),
       editing: false,
     },
   ]);
   const [showPostPicker, setShowPostPicker] = useState(false);
   const [deleteConfirmRequest, setDeleteConfirmRequest] =
     useState<DoubleConfirmRequest | null>(null);
+  const [lightboxState, setLightboxState] = useState<{
+    images: string[];
+    title?: string;
+  } | null>(null);
 
   const hasAnyStoryImage = selectedCreatives.some((c) =>
     Boolean(
@@ -852,9 +917,7 @@ export function BoostCampaignModal({
   const [cpaMaxInput, setCpaMaxInput] = useState("");
   const [roasMinInput, setRoasMinInput] = useState("");
   const [minClicksInput, setMinClicksInput] = useState("25");
-  const [userPrompt, setUserPrompt] = useState(
-    "Rodar R$ 30/dia por 7 dias focando em WhatsApp e mensagens"
-  );
+  const [userPrompt, setUserPrompt] = useState("");
   const [plan, setPlan] = useState<ParsedCampaignPlan | null>(null);
   const [budgetReaisInput, setBudgetReaisInput] = useState("30.00");
   const [ageMinInput, setAgeMinInput] = useState("22");
@@ -866,7 +929,7 @@ export function BoostCampaignModal({
   const genderTouchedRef = useRef(false);
   const [welcomeGreeting, setWelcomeGreeting] = useState("");
   const [welcomeAutofill, setWelcomeAutofill] = useState(
-    `Olá! Vi o anúncio "${post.headline.slice(0, 55)}" e gostaria de mais informações.`
+    'Olá! Vi o anúncio de "{{anuncio}}", tenho interesse e preciso de mais informações.'
   );
   const [availablePixels, setAvailablePixels] = useState<
     Array<{ id: string; name: string; is_unavailable: boolean }>
@@ -951,21 +1014,140 @@ export function BoostCampaignModal({
     };
   }, [companyId, selectedAccountId]);
 
+  function buildDynamicBoostPrompt(): string {
+    const budgetVal = Number(budgetReaisInput.replace(",", ".")) || 30;
+    const destLabel =
+      destinationTypeInput === "WHATSAPP"
+        ? "WhatsApp / Conversas"
+        : destinationTypeInput === "WEBSITE"
+          ? "Site / Link"
+          : "Engajamento na publicação";
+    const genderLabel =
+      genderFilter === "WOMEN"
+        ? "somente mulheres"
+        : genderFilter === "MEN"
+          ? "somente homens"
+          : "todos os gêneros";
+    const locLabel = selectedLocation?.label || locationInput.trim() || "Brasil";
+    const schedLabel = noEndDate
+      ? "campanha contínua (sem data de término)"
+      : endDateTimeInput.trim()
+        ? `com término em ${new Date(endDateTimeInput).toLocaleDateString("pt-BR")}`
+        : "com agendamento personalizado";
+    const creativesNames = selectedCreatives
+      .map((c, idx) => `#${idx + 1} "${(c.headline || c.post.headline).slice(0, 60)}"`)
+      .join(", ");
+
+    const parsedCpaNum = Number(cpaMaxInput.replace(",", "."));
+    const parsedTicketNum = Number(ticketInput.replace(",", "."));
+    const goalSummary =
+      Number.isFinite(parsedCpaNum) && parsedCpaNum > 0
+        ? `, meta de CPA máximo ${currency} ${parsedCpaNum.toFixed(2)}`
+        : Number.isFinite(parsedTicketNum) && parsedTicketNum > 0
+          ? `, ticket médio ${currency} ${parsedTicketNum.toFixed(2)}`
+          : "";
+
+    return `Campanha com ${selectedCreatives.length} criativo(s) (${creativesNames}), objetivo ${objectiveInput} (${destLabel}), orçamento de ${currency} ${budgetVal.toFixed(2)}/dia, ${schedLabel}, localização ${locLabel}, idade ${ageMinInput} a ${ageMaxInput} anos, público ${genderLabel}${goalSummary}.`;
+  }
+
   async function handlePreviewPlan() {
     setLoadingStep("preview");
     setErrorMsg(null);
     try {
+      const hasCustomPrompt = Boolean(userPrompt.trim());
+      const effectivePrompt = userPrompt.trim() || buildDynamicBoostPrompt();
+      const creativesPayload: CreativePostInput[] = selectedCreatives.map(
+        (item) => ({
+          postId: item.post.id,
+          headline: item.headline.trim() || null,
+          primaryText: item.primaryText.trim() || null,
+        })
+      );
+      const parsedBudget = Number(budgetReaisInput.replace(",", "."));
+      const parsedTicket = Number(ticketInput.replace(",", "."));
+      const parsedLeads = Math.max(1, Math.round(Number(leadsPorVendaInput) || 8));
+      const parsedMargem = Number(margemPercentInput.replace(",", "."));
+      const parsedCpaCustom = Number(cpaMaxInput.replace(",", "."));
+      const parsedMinClicks = Math.max(
+        5,
+        Math.round(Number(minClicksInput) || 25)
+      );
+      const effectiveCpa =
+        Number.isFinite(parsedCpaCustom) && parsedCpaCustom > 0
+          ? parsedCpaCustom
+          : Number.isFinite(parsedTicket) && parsedTicket > 0
+            ? (() => {
+                const maxPerSale =
+                  parsedTicket *
+                  ((Number.isFinite(parsedMargem) && parsedMargem > 0
+                    ? parsedMargem
+                    : 15) /
+                    100);
+                return Number(
+                  (tipoConversao === "whatsapp_lead"
+                    ? maxPerSale / parsedLeads
+                    : maxPerSale
+                  ).toFixed(2)
+                );
+              })()
+            : null;
+      const parsedMinAge = Math.max(
+        18,
+        Math.min(65, Math.round(Number(ageMinInput) || 22))
+      );
+      const parsedMaxAge = Math.max(
+        parsedMinAge,
+        Math.min(65, Math.round(Number(ageMaxInput) || 55))
+      );
+      const genders: Array<1 | 2> =
+        genderFilter === "WOMEN" ? [2] : genderFilter === "MEN" ? [1] : [];
+      const cleanDestType =
+        destinationTypeInput === "ON_AD" ? null : destinationTypeInput || null;
+      const computedOptGoal = resolveOptimizationGoalForForm(
+        objectiveInput,
+        destinationTypeInput
+      );
+
       const res = await fetch("/api/ads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "preview_campaign",
           companyId,
-          postId: post.id,
+          postId: selectedCreatives[0]?.post.id || post.id,
+          creatives: creativesPayload,
           channel,
-          userPrompt,
+          userPrompt: effectivePrompt,
           adAccountId: selectedAccountId || null,
           aiProvider: "AUTO",
+          ...(hasCustomPrompt
+            ? {}
+            : {
+                currentConfig: {
+                  objective: objectiveInput,
+                  destination_type: cleanDestType,
+                  optimization_goal: computedOptGoal,
+                  daily_budget_cents:
+                    Number.isFinite(parsedBudget) && parsedBudget > 0
+                      ? Math.round(parsedBudget * 100)
+                      : 3000,
+                  age_min: parsedMinAge,
+                  age_max: parsedMaxAge,
+                  genders,
+                  location_query:
+                    selectedLocation?.label || locationInput.trim() || "Brasil",
+                  no_end_date: noEndDate,
+                  destination_url: destinationUrlInput.trim() || null,
+                  pixel_id: selectedPixelId.trim() || null,
+                  tipo_conversao: tipoConversao,
+                  ticket_medio:
+                    Number.isFinite(parsedTicket) && parsedTicket > 0
+                      ? parsedTicket
+                      : null,
+                  cpa_maximo_custom: effectiveCpa,
+                  amostra_minima_cliques_custom: parsedMinClicks,
+                },
+              }),
         }),
       });
       const data = await res.json();
@@ -973,52 +1155,46 @@ export function BoostCampaignModal({
         throw new Error(data.error || "Falha ao analisar comando com IA.");
       }
       const nextPlan = data.plan as ParsedCampaignPlan;
-      if (!ageTouchedRef.current) {
-        setAgeMinInput(String(nextPlan.age_min ?? 22));
-        setAgeMaxInput(String(nextPlan.age_max ?? 55));
-      } else {
-        const minAge = Math.max(
-          18,
-          Math.min(65, Math.round(Number(ageMinInput) || 22))
-        );
-        const maxAge = Math.max(
-          minAge,
-          Math.min(65, Math.round(Number(ageMaxInput) || 55))
-        );
-        nextPlan.age_min = minAge;
-        nextPlan.age_max = maxAge;
-      }
-
-      if (!genderTouchedRef.current) {
-        if (nextPlan.genders?.length === 1 && nextPlan.genders[0] === 2) {
-          setGenderFilter("WOMEN");
-        } else if (nextPlan.genders?.length === 1 && nextPlan.genders[0] === 1) {
-          setGenderFilter("MEN");
+      if (hasCustomPrompt) {
+        if (!ageTouchedRef.current) {
+          setAgeMinInput(String(nextPlan.age_min ?? 22));
+          setAgeMaxInput(String(nextPlan.age_max ?? 55));
         } else {
-          setGenderFilter("ALL");
+          nextPlan.age_min = parsedMinAge;
+          nextPlan.age_max = parsedMaxAge;
         }
-      } else {
-        nextPlan.genders =
-          genderFilter === "WOMEN" ? [2] : genderFilter === "MEN" ? [1] : [];
-      }
 
-      if (!locationTouchedRef.current && nextPlan.location_query) {
-        setLocationInput(nextPlan.location_query);
-      } else {
-        nextPlan.location_query = locationInput.trim() || "Brasil";
+        if (!genderTouchedRef.current) {
+          if (nextPlan.genders?.length === 1 && nextPlan.genders[0] === 2) {
+            setGenderFilter("WOMEN");
+          } else if (nextPlan.genders?.length === 1 && nextPlan.genders[0] === 1) {
+            setGenderFilter("MEN");
+          } else {
+            setGenderFilter("ALL");
+          }
+        } else {
+          nextPlan.genders = genders;
+        }
+
+        if (!locationTouchedRef.current && nextPlan.location_query) {
+          setLocationInput(nextPlan.location_query);
+        } else {
+          nextPlan.location_query = locationInput.trim() || "Brasil";
+        }
+
+        setObjectiveInput(nextPlan.objective);
+        if (nextPlan.destination_type) {
+          setDestinationTypeInput(nextPlan.destination_type);
+        } else if (nextPlan.objective === "OUTCOME_ENGAGEMENT") {
+          setDestinationTypeInput("ON_AD");
+        }
+        setBudgetReaisInput((nextPlan.daily_budget_cents / 100).toFixed(2));
+        if (nextPlan.destination_url && !destinationUrlInput.trim()) {
+          setDestinationUrlInput(nextPlan.destination_url);
+        }
       }
 
       setPlan(nextPlan);
-      setObjectiveInput(nextPlan.objective);
-      if (nextPlan.destination_type) {
-        setDestinationTypeInput(nextPlan.destination_type);
-      } else if (nextPlan.objective === "OUTCOME_ENGAGEMENT") {
-        setDestinationTypeInput("ON_AD");
-      }
-      setBudgetReaisInput((nextPlan.daily_budget_cents / 100).toFixed(2));
-      if (nextPlan.destination_url && !destinationUrlInput.trim()) {
-        setDestinationUrlInput(nextPlan.destination_url);
-      }
       if (typeof window !== "undefined") {
         window.requestAnimationFrame(() => {
           previewBoxRef.current?.scrollIntoView({
@@ -1209,7 +1385,7 @@ export function BoostCampaignModal({
           postId: selectedCreatives[0]?.post.id || post.id,
           creatives: creativesPayload,
           channel,
-          userPrompt,
+          userPrompt: userPrompt.trim() || buildDynamicBoostPrompt(),
           adAccountId: selectedAccountId || null,
           aiProvider: "AUTO",
           skipAiParser: !plan,
@@ -1287,11 +1463,14 @@ export function BoostCampaignModal({
                 >
                   <div className="flex items-center gap-2.5">
                     {item.post.image_urls_json[0] && (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={item.post.image_urls_json[0]}
-                        alt={item.headline}
-                        className="h-12 w-12 shrink-0 rounded-lg object-cover"
+                      <ZoomableCreativeThumb
+                        images={item.post.image_urls_json}
+                        title={item.headline || item.post.headline}
+                        onZoom={setLightboxState}
+                        sizeClass="h-12 w-12"
+                        roundedClass="rounded-lg"
+                        badgeSizeClass="h-5 w-5"
+                        iconSizeClass="h-3 w-3"
                       />
                     )}
                     <div className="min-w-0 flex-1 text-xs">
@@ -1407,11 +1586,14 @@ export function BoostCampaignModal({
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         {cand.image_urls_json[0] && (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={cand.image_urls_json[0]}
-                            alt={cand.headline}
-                            className="h-9 w-9 shrink-0 rounded object-cover"
+                          <ZoomableCreativeThumb
+                            images={cand.image_urls_json}
+                            title={cand.headline}
+                            onZoom={setLightboxState}
+                            sizeClass="h-10 w-10"
+                            roundedClass="rounded"
+                            badgeSizeClass="h-4 w-4"
+                            iconSizeClass="h-2.5 w-2.5"
                           />
                         )}
                         <div className="min-w-0">
@@ -1432,7 +1614,7 @@ export function BoostCampaignModal({
                             {
                               post: cand,
                               headline: cand.headline || "",
-                              primaryText: cand.content_json?.legenda || "",
+                              primaryText: buildPostFullPrimaryText(cand),
                               editing: false,
                             },
                           ]);
@@ -2120,9 +2302,14 @@ export function BoostCampaignModal({
                 <input
                   value={welcomeAutofill}
                   onChange={(e) => setWelcomeAutofill(e.target.value)}
-                  placeholder="Olá! Posso ter mais informações sobre isso?"
+                  placeholder="Olá! Vi seu anúncio e gostaria de mais informações."
                   className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                 />
+                <p className="mt-0.5 text-[10px] text-slate-400">
+                  O trecho <code className="font-mono">{"{{anuncio}}"}</code> é
+                  preenchido automaticamente com o título de cada anúncio (ou
+                  padrão caso vazio).
+                </p>
               </div>
               <div>
                 <label className="block text-[10px] font-bold text-slate-600">
@@ -2262,6 +2449,38 @@ export function BoostCampaignModal({
               </p>
 
               <p className="text-[11px] text-indigo-900/80">{plan.reasoning}</p>
+
+              {plan.audit_alerts && plan.audit_alerts.length > 0 && (
+                <div className="space-y-1.5 border-t border-indigo-200/70 pt-2.5">
+                  <p className="text-[10px] font-extrabold uppercase tracking-wide text-indigo-900">
+                    Diagnóstico de Riscos e Orientações Antes de Criar
+                  </p>
+                  {plan.audit_alerts.map((al, aIdx) => (
+                    <div
+                      key={`${al.severity}-${aIdx}`}
+                      className={`rounded-lg border px-2.5 py-2 text-[11px] ${
+                        al.severity === "error"
+                          ? "border-rose-300 bg-rose-50 text-rose-900"
+                          : al.severity === "warning"
+                            ? "border-amber-300 bg-amber-50 text-amber-950"
+                            : "border-emerald-300 bg-emerald-50 text-emerald-900"
+                      }`}
+                    >
+                      <p className="font-extrabold">
+                        {al.severity === "error"
+                          ? "⛔ "
+                          : al.severity === "warning"
+                            ? "⚠️ "
+                            : "✅ "}
+                        {al.title}
+                      </p>
+                      <p className="mt-0.5 text-[10px] leading-relaxed opacity-90">
+                        {al.detail}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -2285,8 +2504,8 @@ export function BoostCampaignModal({
               className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-extrabold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
             >
               {loadingStep === "preview"
-                ? "Analisando..."
-                : "Analisar com IA (Opcional)"}
+                ? "Analizando..."
+                : "Analizar com IA"}
             </button>
             <button
               type="button"
@@ -2306,6 +2525,13 @@ export function BoostCampaignModal({
         request={deleteConfirmRequest}
         onClose={() => setDeleteConfirmRequest(null)}
       />
+      {lightboxState && (
+        <ImageLightboxModal
+          images={lightboxState.images}
+          title={lightboxState.title}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
     </div>
   );
 }
@@ -3112,6 +3338,10 @@ function AddCreativesModal({
   const [topicFilter, setTopicFilter] = useState<string>("ALL");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lightboxState, setLightboxState] = useState<{
+    images: string[];
+    title?: string;
+  } | null>(null);
 
   const candidates = publishedPosts.filter(
     (p) =>
@@ -3176,7 +3406,7 @@ function AddCreativesModal({
         {
           post,
           headline: post.headline || "",
-          primaryText: post.content_json?.legenda || "",
+          primaryText: buildPostFullPrimaryText(post),
           editing: false,
         },
       ];
@@ -3376,11 +3606,14 @@ function AddCreativesModal({
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       {cand.image_urls_json[0] && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={cand.image_urls_json[0]}
-                          alt={cand.headline}
-                          className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                        <ZoomableCreativeThumb
+                          images={cand.image_urls_json}
+                          title={cand.headline}
+                          onZoom={setLightboxState}
+                          sizeClass="h-10 w-10"
+                          roundedClass="rounded-lg"
+                          badgeSizeClass="h-4 w-4"
+                          iconSizeClass="h-2.5 w-2.5"
                         />
                       )}
                       <div className="min-w-0">
@@ -3512,6 +3745,13 @@ function AddCreativesModal({
           </div>
         </div>
       </div>
+      {lightboxState && (
+        <ImageLightboxModal
+          images={lightboxState.images}
+          title={lightboxState.title}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
     </div>
   );
 }
@@ -3568,6 +3808,10 @@ function EditCampaignModal({
   const [geoResults, setGeoResults] = useState<AdGeoLocationSelection[]>([]);
   const [searchingGeo, setSearchingGeo] = useState(false);
   const [audienceTouched, setAudienceTouched] = useState(false);
+  const [lightboxState, setLightboxState] = useState<{
+    images: string[];
+    title?: string;
+  } | null>(null);
 
   // Agendamento
   const [startDateTimeInput, setStartDateTimeInput] = useState("");
@@ -4129,11 +4373,14 @@ function EditCampaignModal({
                   className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2"
                 >
                   {item.imageUrl && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={item.imageUrl}
-                      alt={item.adName}
-                      className="h-8 w-8 shrink-0 rounded object-cover"
+                    <ZoomableCreativeThumb
+                      images={[item.imageUrl]}
+                      title={item.adName}
+                      onZoom={setLightboxState}
+                      sizeClass="h-10 w-10"
+                      roundedClass="rounded"
+                      badgeSizeClass="h-4 w-4"
+                      iconSizeClass="h-2.5 w-2.5"
                     />
                   )}
                   <input
@@ -4179,6 +4426,13 @@ function EditCampaignModal({
           </button>
         </div>
       </form>
+      {lightboxState && (
+        <ImageLightboxModal
+          images={lightboxState.images}
+          title={lightboxState.title}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
     </div>
   );
 }
@@ -6779,24 +7033,15 @@ export function CampaignsPanel({
                       }`}
                     >
                       {p.image_urls_json[0] && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLightboxState({
-                              images: p.image_urls_json,
-                              title: p.headline,
-                            })
-                          }
-                          title="Clique para ampliar a imagem"
-                          className="relative h-14 w-14 shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-slate-200"
-                        >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={p.image_urls_json[0]}
-                            alt={p.headline}
-                            className="h-full w-full object-cover transition hover:scale-105"
-                          />
-                        </button>
+                        <ZoomableCreativeThumb
+                          images={p.image_urls_json}
+                          title={p.headline}
+                          onZoom={setLightboxState}
+                          sizeClass="h-14 w-14"
+                          roundedClass="rounded-lg"
+                          badgeSizeClass="h-5 w-5"
+                          iconSizeClass="h-3 w-3"
+                        />
                       )}
                       <div className="min-w-0 flex-1 space-y-1.5 text-xs">
                         <p className="min-w-0 max-w-full break-words font-extrabold text-slate-900">
@@ -7631,31 +7876,22 @@ export function CampaignsPanel({
                                                   <div className="flex min-w-0 max-w-full flex-col gap-2 px-2.5 py-2 sm:flex-row sm:items-center sm:justify-between">
                                                     <div className="flex w-full min-w-0 max-w-full items-start gap-2 sm:flex-1 sm:items-center">
                                                       {ad.image_url && (
-                                                        <button
-                                                          type="button"
-                                                          onClick={() =>
-                                                            setLightboxState({
-                                                              images: [
-                                                                ad.image_url!,
-                                                              ],
-                                                              title:
-                                                                ad.headline ||
-                                                                ad.ad_name,
-                                                            })
+                                                        <ZoomableCreativeThumb
+                                                          images={[
+                                                            ad.image_url,
+                                                          ]}
+                                                          title={
+                                                            ad.headline ||
+                                                            ad.ad_name
                                                           }
-                                                          title="Clique para ampliar a imagem"
-                                                          className="h-9 w-9 shrink-0 cursor-zoom-in overflow-hidden rounded border border-slate-200"
-                                                        >
-                                                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                          <img
-                                                            src={ad.image_url}
-                                                            alt={
-                                                              ad.headline ||
-                                                              ad.ad_name
-                                                            }
-                                                            className="h-full w-full object-cover transition hover:scale-105"
-                                                          />
-                                                        </button>
+                                                          onZoom={
+                                                            setLightboxState
+                                                          }
+                                                          sizeClass="h-9 w-9"
+                                                          roundedClass="rounded"
+                                                          badgeSizeClass="h-4 w-4"
+                                                          iconSizeClass="h-2.5 w-2.5"
+                                                        />
                                                       )}
                                                       <button
                                                         type="button"

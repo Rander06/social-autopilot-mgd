@@ -247,6 +247,13 @@ export async function POST(request: NextRequest) {
       const adAccountId =
         typeof body.adAccountId === "string" ? body.adAccountId : null;
       const aiProvider = parseAIProviderPreference(body.aiProvider);
+      const creatives = Array.isArray(body.creatives)
+        ? (body.creatives as CreativePostInput[])
+        : undefined;
+      const currentConfig =
+        body.currentConfig && typeof body.currentConfig === "object"
+          ? (body.currentConfig as Partial<ParsedCampaignPlan>)
+          : undefined;
 
       if (!postId) {
         return NextResponse.json(
@@ -258,10 +265,12 @@ export async function POST(request: NextRequest) {
       const plan = await CampaignOrchestratorService.previewCampaignPlan({
         companyId,
         postId,
+        creatives,
         channel,
         userPrompt,
         adAccountId,
         aiProvider,
+        currentConfig,
       });
       return NextResponse.json({ plan });
     }

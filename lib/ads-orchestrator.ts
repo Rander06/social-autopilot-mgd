@@ -40,6 +40,7 @@ import {
 import {
   AdAccountConfig,
   AdCampaignAdRecord,
+  AdCampaignConversionType,
   AdCampaignRecord,
   AdCampaignStatus,
   AdChannel,
@@ -59,6 +60,7 @@ import {
   PostChannelOrganicMetrics,
   PostOrganicMetrics,
 } from "./types";
+import { buildPostFullPrimaryText } from "./ads-report-helpers";
 
 const ALLOWED_OBJECTIVES: MetaAdObjective[] = [
   "OUTCOME_TRAFFIC",
@@ -84,6 +86,23 @@ function normalizeObjective(raw?: string | null): MetaAdObjective {
     return upper as MetaAdObjective;
   }
   return "OUTCOME_TRAFFIC";
+}
+
+function resolveWelcomeAutofillForAd(
+  template: string | null | undefined,
+  adHeadline?: string | null
+): string | null {
+  const cleanTemplate = (template || "").trim();
+  const fallback = "Olá! Vi seu anúncio e gostaria de mais informações.";
+  if (!cleanTemplate) return fallback;
+
+  if (/\{\{anuncio\}\}|\{anuncio\}/i.test(cleanTemplate)) {
+    const cleanTitle = (adHeadline || "").trim().slice(0, 55);
+    if (!cleanTitle) return fallback;
+    return cleanTemplate.replace(/\{\{anuncio\}\}|\{anuncio\}/gi, cleanTitle);
+  }
+
+  return cleanTemplate;
 }
 
 function defaultGoalForObjective(
@@ -572,12 +591,148 @@ async function searchNominatimPins(
   }
 }
 
+function buildPrelaunchAuditAlerts(params: {
+  objective: MetaAdObjective;
+  destinationType: string | null;
+  dailyBudgetCents: number;
+  currency: string;
+  destinationUrl?: string | null;
+  pixelId?: string | null;
+  creativesCount: number;
+  uniqueHeadlinesCount: number;
+  cpaMaximo?: number | null;
+  ticketMedio?: number | null;
+  tipoConversao?: AdCampaignConversionType | null;
+  amostraMinimaCliques?: number | null;
+}): Array<{ severity: "error" | "warning" | "ok"; title: string; detail: string }> {
+  const alerts: Array<{
+    severity: "error" | "warning" | "ok";
+    title: string;
+    detail: string;
+  }> = [];
+  const budgetVal = params.dailyBudgetCents / 100;
+  const cpa = Number(params.cpaMaximo || 0);
+  const ticket = Number(params.ticketMedio || 0);
+  const isWhatsappDest =
+    params.destinationType === "WHATSAPP" ||
+    params.tipoConversao === "whatsapp_lead";
+  const isWebsiteOrSales =
+    params.destinationType === "WEBSITE" ||
+    params.objective === "OUTCOME_TRAFFIC" ||
+    params.objective === "OUTCOME_SALES" ||
+    params.tipoConversao === "pixel_purchase";
+
+  // 1. CPA / Pausa Automática
+  if (cpa > 0) {
+    if (isWhatsappDest && cpa <= 3.5) {
+      alerts.push({
+        severity: "warning",
+        title: `CPA Máximo muito baixo (${params.currency} ${cpa.toFixed(2)}) para WhatsApp`,
+        detail: `O custo médio por conversa no WhatsApp costuma variar entre R$ 4,00 e R$ 15,00. Como o robô pausa após gastar 3× o CPA (${params.currency} ${(cpa * 3).toFixed(2)}), os anúncios correm o risco de serem pausados prematuramente antes da Meta otimizar. Avalie ajustar o Ticket/LTV ou definir um CPA máximo realista.`,
+      });
+    }
+    if (budgetVal > 0 && budgetVal < cpa * 2) {
+      alerts.push({
+        severity: "warning",
+        title: `Orçamento diário apertado em relação ao CPA (${params.currency} ${cpa.toFixed(2)})`,
+        detail: `Com ${params.currency} ${budgetVal.toFixed(2)}/dia, o conjunto consegue gerar menos de 2 conversões no alvo por dia, o que pode deixar o aprendizado lento.`,
+      });
+    }
+  } else if (ticket <= 0) {
+    alerts.push({
+      severity: "warning",
+      title: "Nenhuma meta de CPA / Ticket definida",
+      detail:
+        "Sem Ticket Médio ou CPA Máximo configurado, o monitoramento automático da IA não terá teto de custo para pausar criativos ruins sozinho.",
+    });
+  }
+
+  if (
+    typeof params.amostraMinimaCliques === "number" &&
+    params.amostraMinimaCliques > 0 &&
+    params.amostraMinimaCliques < 15
+  ) {
+    alerts.push({
+      severity: "warning",
+      title: `Amostra mínima de ${params.amostraMinimaCliques} cliques muito baixa`,
+      detail:
+        "Recomendamos pelo menos 20 a 30 cliques por anúncio antes de avaliar pausa para evitar decisões baseadas em sorte ou azar inicial.",
+    });
+  }
+
+  // 2. Link Destino e Meta Pixel
+  if (
+    (params.destinationType === "WEBSITE" || params.objective === "OUTCOME_TRAFFIC") &&
+    !params.destinationUrl?.trim()
+  ) {
+    alerts.push({
+      severity: "error",
+      title: "Link Destino obrigatório não preenchido",
+      detail:
+        "Campanhas com objetivo de Tráfego ou destino Site precisam de uma URL válida (https://...) no campo Link Destino.",
+    });
+  }
+
+  if (isWebsiteOrSales && !params.pixelId?.trim()) {
+    alerts.push({
+      severity: "warning",
+      title: "Meta Pixel não selecionado para Site/Vendas",
+      detail:
+        "Para acompanhar compras, leads no site ou ROAS real, selecione o Meta Pixel da conta em 'Eventos do Site (Meta Pixel)'.",
+    });
+  }
+
+  // 3. Orçamento vs. Quantidade de criativos e variação
+  if (params.creativesCount >= 2) {
+    const perAd = budgetVal / params.creativesCount;
+    if (perAd < 8) {
+      alerts.push({
+        severity: "warning",
+        title: `Orçamento diluído (${params.currency} ${perAd.toFixed(2)}/dia por criativo)`,
+        detail: `Você colocou ${params.creativesCount} criativos para dividir ${params.currency} ${budgetVal.toFixed(2)}/dia. Para validar rápido sem fragmentar demais a entrega, mantenha pelo menos R$ 10–15/dia por criativo ou reduza para 2–3 anúncios.`,
+      });
+    }
+    if (params.uniqueHeadlinesCount <= 1) {
+      alerts.push({
+        severity: "warning",
+        title: "Criativos com títulos idênticos",
+        detail:
+          "Todos os anúncios selecionados usam o mesmo título. Recomendamos variar os títulos/ganchos para identificar com clareza qual abordagem atrai o menor CPA.",
+      });
+    }
+  } else if (params.creativesCount === 1) {
+    alerts.push({
+      severity: "warning",
+      title: "Apenas 1 criativo no conjunto",
+      detail:
+        "Incluir de 2 a 4 criativos diferentes ajuda o algoritmo da Meta a evitar fadiga de anúncio e reduzir o custo por mensagem.",
+    });
+  }
+
+  if (alerts.length === 0) {
+    alerts.push({
+      severity: "ok",
+      title: "Configuração validada sem erros críticos",
+      detail:
+        "Orçamento, meta de CPA, destino e conjunto de criativos estão coerentes para subir pausada e testar na Meta Ads.",
+    });
+  }
+
+  return alerts;
+}
+
 export class CampaignLauncherService {
   static async parseCampaignPromptWithAI(params: {
     companyName: string;
     userPrompt: string;
     postHeadline: string;
     postCaption: string;
+    creativesSummary?: string | null;
+    creativesMeta?: {
+      count: number;
+      uniqueHeadlinesCount: number;
+    };
+    currentConfig?: Partial<ParsedCampaignPlan>;
     adAccount: AdAccountConfig | null;
     channel: AdChannel;
     aiProvider?: AdsAIProviderPreference;
@@ -596,9 +751,10 @@ export class CampaignLauncherService {
     const minCents = getMinimumDailyBudgetCents(currency);
     const defaultLocation = params.adAccount?.localizacao_base || "Brasil";
     const defaultLink = params.adAccount?.link_destino_padrao || "";
+    const cfg = params.currentConfig;
 
     const systemPrompt = `Você é um gestor de tráfego pago sênior especialista na Meta Marketing API v26.0.
-Converta o pedido em linguagem natural do cliente em parâmetros técnicos estruturados de campanha para impulsionar um post orgânico existente no ${params.channel}.
+Analise os criativos selecionados e a configuração atual da campanha para estruturar e validar os parâmetros no ${params.channel}.
 Regras obrigatórias:
 - objective deve ser exatamente um de: OUTCOME_TRAFFIC, OUTCOME_LEADS, OUTCOME_SALES, OUTCOME_ENGAGEMENT.
 - optimization_goal deve ser compatível com objective (ex: LINK_CLICKS, LANDING_PAGE_VIEWS, CONVERSATIONS, LEAD_GENERATION, OFFSITE_CONVERSIONS, POST_ENGAGEMENT).
@@ -607,14 +763,40 @@ Regras obrigatórias:
 - Se mencionar engajamento, curtidas ou alcance sem WhatsApp, use objective="OUTCOME_ENGAGEMENT", destination_type="" e optimization_goal="POST_ENGAGEMENT".
 - Se mencionar tráfego para site ou link https://wa.me, use objective="OUTCOME_TRAFFIC", destination_type="WEBSITE" e optimization_goal="LINK_CLICKS".
 - Se não mencionar cidade/estado específico, use "${defaultLocation}" em location_query.
-- Idade padrão segura se não informada: age_min=22, age_max=55.`;
+- Idade padrão segura se não informada: age_min=22, age_max=55.
+- IMPORTANTE sobre o campo "name": nomeie a campanha com base no TEMA/OFERTA REAL dos criativos selecionados (ex.: "Chácara/Rancho — WhatsApp" se os anúncios forem sobre chácara/rancho), NÃO invente outro assunto e NÃO use apenas o nome genérico da empresa se os criativos tratarem de uma oferta específica.
+- IMPORTANTE sobre o campo "reasoning": aja como um auditor sênior rigoroso! Analise TODOS os parâmetros (orçamento vs. quantidade de criativos, CPA máximo vs. custo médio de WhatsApp, Pixel/Link Destino, títulos repetidos e público) e APONTE CLARAMENTE erros, riscos (ex.: se o CPA estiver muito baixo como R$ 2,00 para WhatsApp, alerte que o robô pausará cedo demais!) e melhorias práticas antes de o usuário clicar em Criar Campanha. Nunca invente "7 dias" se a campanha for contínua nem ignore riscos informados.`;
+
+    const cfgBudgetReais = cfg?.daily_budget_cents
+      ? cfg.daily_budget_cents / 100
+      : null;
+    const cfgCpa = cfg?.cpa_maximo_custom ?? null;
+    const configBlock = cfg
+      ? `\nConfiguração atual preenchida na tela:
+- Objetivo selecionado: ${cfg.objective || "(não definido)"}
+- Destino / Otimização: ${cfg.destination_type || "ON_AD"} / ${cfg.optimization_goal || "(padrão)"}
+- Link Destino: ${cfg.destination_url || "(vazio)"}
+- Meta Pixel: ${cfg.pixel_id || "(não selecionado)"}
+- Orçamento diário: ${cfgBudgetReais !== null ? `${cfgBudgetReais.toFixed(2)} ${currency}` : "(não definido)"}
+- Localização: ${cfg.location_query || defaultLocation}
+- Idade: ${cfg.age_min ?? 22} a ${cfg.age_max ?? 55} anos
+- Duração: ${cfg.no_end_date ? "Contínua (sem data de término)" : `${cfg.duration_days || 7} dias`}
+- Tipo de conversão (Meta IA): ${cfg.tipo_conversao || "(não informado)"}
+- Ticket Médio: ${cfg.ticket_medio ? `${cfg.ticket_medio} ${currency}` : "(não informado)"}
+- CPA Máximo configurado: ${cfgCpa ? `${cfgCpa.toFixed(2)} ${currency}` : "(não configurado)"}
+- Amostra mínima p/ avaliação: ${cfg.amostra_minima_cliques_custom ?? "(padrão)"} cliques`
+      : "";
 
     const userPrompt = `Empresa: ${params.companyName}
-Headline do post orgânico: "${params.postHeadline}"
-Resumo da legenda: "${params.postCaption.slice(0, 280)}"
+Headline do criativo principal: "${params.postHeadline}"
+Resumo da legenda principal: "${params.postCaption.slice(0, 280)}"${
+      params.creativesSummary
+        ? `\nTodos os criativos atualmente selecionados no conjunto:\n${params.creativesSummary}`
+        : ""
+    }
 Localização padrão da conta: "${defaultLocation}"
-Link destino padrão: "${defaultLink}"
-Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais visitas e contatos"}"`;
+Link destino padrão: "${defaultLink}"${configBlock}
+Instrução/contexto atual: "${params.userPrompt || "Analisar os criativos selecionados e a configuração atual da campanha."}"`;
 
     interface RawAiPlan {
       name: string;
@@ -740,25 +922,77 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
         ? [1]
         : [];
 
+    const mergedObjective = cfg?.objective
+      ? normalizeObjective(cfg.objective)
+      : objective;
+    const mergedDestType =
+      cfg?.destination_type !== undefined
+        ? cfg.destination_type || null
+        : destinationType;
+    const mergedOptGoal =
+      cfg?.optimization_goal && ALLOWED_GOALS.has(cfg.optimization_goal)
+        ? cfg.optimization_goal
+        : cfg?.objective
+          ? defaultGoalForObjective(mergedObjective, mergedDestType)
+          : optimizationGoal;
+    const mergedBudgetCents =
+      typeof cfg?.daily_budget_cents === "number" && cfg.daily_budget_cents >= minCents
+        ? Math.round(cfg.daily_budget_cents)
+        : budgetCents;
+    const mergedAgeMin =
+      typeof cfg?.age_min === "number"
+        ? Math.max(18, Math.min(65, Math.round(cfg.age_min)))
+        : ageMin;
+    const mergedAgeMax =
+      typeof cfg?.age_max === "number"
+        ? Math.max(mergedAgeMin, Math.min(65, Math.round(cfg.age_max)))
+        : ageMax;
+    const mergedGenders = Array.isArray(cfg?.genders) ? cfg.genders : promptGenders;
+    const mergedLocation =
+      typeof cfg?.location_query === "string" && cfg.location_query.trim()
+        ? cfg.location_query.trim()
+        : String(raw.location_query || defaultLocation).trim() || "Brasil";
+    const mergedDestUrl =
+      cfg?.destination_url !== undefined
+        ? cfg.destination_url
+        : params.adAccount?.link_destino_padrao || null;
+
+    const auditAlerts = buildPrelaunchAuditAlerts({
+      objective: mergedObjective,
+      destinationType: mergedDestType,
+      dailyBudgetCents: mergedBudgetCents,
+      currency,
+      destinationUrl: mergedDestUrl,
+      pixelId: cfg?.pixel_id ?? null,
+      creativesCount: params.creativesMeta?.count ?? 1,
+      uniqueHeadlinesCount: params.creativesMeta?.uniqueHeadlinesCount ?? 1,
+      cpaMaximo: cfg?.cpa_maximo_custom ?? null,
+      ticketMedio: cfg?.ticket_medio ?? null,
+      tipoConversao: cfg?.tipo_conversao ?? null,
+      amostraMinimaCliques: cfg?.amostra_minima_cliques_custom ?? null,
+    });
+
     return {
       name:
         String(raw.name || "").trim() ||
         `[PilotFlow] ${params.postHeadline.slice(0, 48)}`,
       buying_type: "AUCTION",
       budget_strategy: "ADSET_BUDGET",
-      objective,
-      optimization_goal: optimizationGoal,
-      destination_type: destinationType,
-      daily_budget_cents: budgetCents,
+      objective: mergedObjective,
+      optimization_goal: mergedOptGoal,
+      destination_type: mergedDestType,
+      daily_budget_cents: mergedBudgetCents,
       duration_days: durationDays,
-      location_query: String(raw.location_query || defaultLocation).trim() || "Brasil",
-      age_min: ageMin,
-      age_max: ageMax,
-      genders: promptGenders,
-      destination_url: params.adAccount?.link_destino_padrao || null,
+      no_end_date: cfg?.no_end_date ?? undefined,
+      location_query: mergedLocation,
+      age_min: mergedAgeMin,
+      age_max: mergedAgeMax,
+      genders: mergedGenders,
+      destination_url: mergedDestUrl,
       reasoning:
         String(raw.reasoning || "").trim() ||
         "Parâmetros estruturados automaticamente via IA.",
+      audit_alerts: auditAlerts,
       parser_provider: aiRes.provider,
       ai_provider_preference: effectiveAI,
     };
@@ -1012,8 +1246,7 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
           postHeadline: selectedEntries[0].input.headline?.trim() || post.headline,
           postCaption:
             selectedEntries[0].input.primaryText?.trim() ||
-            post.content_json?.legenda ||
-            "",
+            buildPostFullPrimaryText(post),
           adAccount: selectedAccount,
           channel: params.channel,
           aiProvider: effectiveAI,
@@ -1088,9 +1321,12 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
           null,
         postHeadline: itemInput.headline?.trim() || itemPost.headline,
         postCaption:
-          itemInput.primaryText?.trim() || itemPost.content_json?.legenda || "",
+          itemInput.primaryText?.trim() || buildPostFullPrimaryText(itemPost),
         welcomeGreeting: params.overridePlan?.welcome_greeting ?? null,
-        welcomeAutofill: params.overridePlan?.welcome_autofill ?? null,
+        welcomeAutofill: resolveWelcomeAutofillForAd(
+          params.overridePlan?.welcome_autofill,
+          itemInput.headline?.trim() || itemPost.headline
+        ),
       })
     );
 
@@ -1141,7 +1377,10 @@ Pedido do usuário: "${params.userPrompt || "Impulsionar post para gerar mais vi
         postHeadline: creativeItems[0].postHeadline,
         postCaption: creativeItems[0].postCaption,
         welcomeGreeting: params.overridePlan?.welcome_greeting ?? null,
-        welcomeAutofill: params.overridePlan?.welcome_autofill ?? null,
+        welcomeAutofill: resolveWelcomeAutofillForAd(
+          params.overridePlan?.welcome_autofill,
+          creativeItems[0].postHeadline
+        ),
         pixelId: params.overridePlan?.pixel_id ?? null,
         urlTags: params.overridePlan?.url_tags ?? null,
         creatives: creativeItems,
@@ -2813,10 +3052,12 @@ export class CampaignOrchestratorService {
   static async previewCampaignPlan(params: {
     companyId: string;
     postId: string;
+    creatives?: CreativePostInput[];
     channel: AdChannel;
     userPrompt: string;
     adAccountId?: string | null;
     aiProvider?: AdsAIProviderPreference;
+    currentConfig?: Partial<ParsedCampaignPlan>;
   }) {
     if (params.channel === "TIKTOK") {
       throw new Error(
@@ -2833,10 +3074,39 @@ export class CampaignOrchestratorService {
         listPostsHistory(params.companyId, 120),
       ]);
 
-    const post = posts.find((p) => p.id === params.postId);
+    const creativeItems =
+      Array.isArray(params.creatives) && params.creatives.length > 0
+        ? params.creatives
+        : [{ postId: params.postId }];
+    const primaryPostId = creativeItems[0]?.postId || params.postId;
+    const post = posts.find((p) => p.id === primaryPostId) || posts.find((p) => p.id === params.postId);
     if (!post) {
       throw new Error("Post orgânico não encontrado.");
     }
+
+    const primaryHeadline =
+      creativeItems[0]?.headline?.trim() || post.headline;
+    const primaryCaption =
+      creativeItems[0]?.primaryText?.trim() || buildPostFullPrimaryText(post);
+
+    const uniqueHeadlines = new Set<string>();
+    const creativesSummary = creativeItems
+      .map((item, idx) => {
+        const dbPost = posts.find((p) => p.id === item.postId);
+        const h = item.headline?.trim() || dbPost?.headline || "(sem título)";
+        uniqueHeadlines.add(h.toLowerCase());
+        const cap = (
+          item.primaryText?.trim() ||
+          buildPostFullPrimaryText(dbPost)
+        )
+          .replace(/\s+/g, " ")
+          .slice(0, 320);
+        const tags = (dbPost?.content_json?.hashtags || "").trim();
+        return `- Anúncio #${idx + 1}: Título "${h}" | Texto: "${cap}"${
+          tags ? ` | Hashtags: ${tags}` : ""
+        }`;
+      })
+      .join("\n");
 
     const requestedAccId = params.adAccountId
       ? normalizeAdAccountId(params.adAccountId)
@@ -2860,8 +3130,14 @@ export class CampaignOrchestratorService {
     return CampaignLauncherService.parseCampaignPromptWithAI({
       companyName: company?.name || "Empresa",
       userPrompt: params.userPrompt,
-      postHeadline: post.headline,
-      postCaption: post.content_json?.legenda || "",
+      postHeadline: primaryHeadline,
+      postCaption: primaryCaption,
+      creativesSummary,
+      creativesMeta: {
+        count: creativeItems.length,
+        uniqueHeadlinesCount: uniqueHeadlines.size,
+      },
+      currentConfig: params.currentConfig,
       adAccount: selectedAccount,
       channel: params.channel,
       aiProvider: effectiveAI,
@@ -3145,9 +3421,12 @@ export class CampaignOrchestratorService {
             null,
           postHeadline: input.headline?.trim() || post.headline,
           postCaption:
-            input.primaryText?.trim() || post.content_json?.legenda || "",
+            input.primaryText?.trim() || buildPostFullPrimaryText(post),
           welcomeGreeting: defaultsRaw.welcome_greeting ?? null,
-          welcomeAutofill: defaultsRaw.welcome_autofill ?? null,
+          welcomeAutofill: resolveWelcomeAutofillForAd(
+            defaultsRaw.welcome_autofill,
+            input.headline?.trim() || post.headline
+          ),
         },
       });
       stepsLog.push(...adResult.stepsLog);
@@ -3870,7 +4149,7 @@ export class CampaignOrchestratorService {
       adRecord?.headline || linkedPost?.headline || campaign.name;
     const currentPrimaryText =
       adRecord?.primary_text ||
-      linkedPost?.content_json?.legenda ||
+      buildPostFullPrimaryText(linkedPost) ||
       campaign.user_prompt ||
       "";
     const imageUrl =
@@ -3919,7 +4198,10 @@ export class CampaignOrchestratorService {
         defaultsRaw.destination_url || accCfg?.link_destino_padrao || null,
       urlTags: defaultsRaw.url_tags ?? null,
       welcomeGreeting: defaultsRaw.welcome_greeting ?? null,
-      welcomeAutofill: defaultsRaw.welcome_autofill ?? null,
+      welcomeAutofill: resolveWelcomeAutofillForAd(
+        defaultsRaw.welcome_autofill,
+        nextHeadline || nextAdName
+      ),
       creativeChanged,
     });
 
@@ -5387,9 +5669,12 @@ export class CampaignOrchestratorService {
           null,
         postHeadline: ad.headline || matchedPost?.headline || sourceCampaign.name,
         postCaption:
-          ad.primary_text || matchedPost?.content_json?.legenda || "",
+          ad.primary_text || buildPostFullPrimaryText(matchedPost),
         welcomeGreeting: defaultsRaw.welcome_greeting ?? null,
-        welcomeAutofill: defaultsRaw.welcome_autofill ?? null,
+        welcomeAutofill: resolveWelcomeAutofillForAd(
+          defaultsRaw.welcome_autofill,
+          ad.headline || matchedPost?.headline || sourceCampaign.name
+        ),
       });
     }
 
@@ -5407,7 +5692,12 @@ export class CampaignOrchestratorService {
           fallbackPost?.content_json?.story_image_urls?.[0] ||
           null,
         postHeadline: fallbackPost?.headline || sourceCampaign.name,
-        postCaption: fallbackPost?.content_json?.legenda || "",
+        postCaption: buildPostFullPrimaryText(fallbackPost),
+        welcomeGreeting: defaultsRaw.welcome_greeting ?? null,
+        welcomeAutofill: resolveWelcomeAutofillForAd(
+          defaultsRaw.welcome_autofill,
+          fallbackPost?.headline || sourceCampaign.name
+        ),
       });
     }
 

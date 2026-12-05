@@ -536,6 +536,11 @@ export interface ParsedCampaignPlan {
   roas_minimo_custom?: number | null;
   amostra_minima_cliques_custom?: number | null;
   reasoning: string;
+  audit_alerts?: Array<{
+    severity: "error" | "warning" | "ok";
+    title: string;
+    detail: string;
+  }>;
   parser_provider: string;
   ai_provider_preference?: AdsAIProviderPreference;
 }
