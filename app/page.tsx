@@ -11059,40 +11059,92 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
 
                     <div className="rounded-xl bg-slate-50 p-3.5">
                       <p className="font-extrabold text-indigo-700">
-                        4. Meta Graph API (Token, IG_USER_ID e FB_PAGE_ID)
+                        4. Meta Graph API (BM, App, Token Permanente, IG_USER_ID e FB_PAGE_ID)
                       </p>
-                      <ol className="mt-1.5 list-decimal space-y-1 pl-4">
+                      <ol className="mt-2 list-decimal space-y-2 pl-4 leading-relaxed">
                         <li>
-                          Garanta que seu Instagram seja{" "}
+                          <strong>Vincular Instagram e Página:</strong> garanta
+                          que seu Instagram seja{" "}
                           <strong>Conta Profissional (Comercial/Criador)</strong>{" "}
-                          e esteja vinculado à sua <strong>Página do Facebook</strong>.
+                          e abra sua{" "}
+                          <em>
+                            Página do Facebook → Configurações → Contas vinculadas →
+                            Instagram
+                          </em>{" "}
+                          para confirmar que está conectado (sem aviso{" "}
+                          <em>&quot;Revisar conexão&quot;</em>).
                         </li>
                         <li>
-                          No{" "}
+                          <strong>Criar/Conferir o App na mesma BM:</strong> no{" "}
+                          <a
+                            href="https://developers.facebook.com/apps/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-semibold text-indigo-600 underline"
+                          >
+                            Meta for Developers
+                          </a>
+                          , crie um aplicativo (Tipo: <strong>Empresa</strong>)
+                          e vincule ao{" "}
+                          <strong>mesmo Portfólio Empresarial (BM)</strong>{" "}
+                          onde estão sua Página, Instagram e Conta de Anúncios{" "}
+                          <em>
+                            (confira em Configurações do app → Básico →
+                            Portfólio empresarial)
+                          </em>
+                          . Adicione os produtos{" "}
+                          <strong>API de Marketing</strong> e{" "}
+                          <strong>Login do Facebook para Empresas</strong>,
+                          preencha Privacidade/Termos e mude o modo do App para{" "}
+                          <strong>Ao vivo</strong>.
+                        </li>
+                        <li>
+                          <strong>Usuário do Sistema e Ativos na BM:</strong>{" "}
+                          abra{" "}
                           <a
                             href="https://business.facebook.com/settings/system-users"
                             target="_blank"
                             rel="noreferrer"
                             className="font-semibold text-indigo-600 underline"
                           >
-                            Meta Business Manager → Usuários do Sistema
-                          </a>
-                          , crie um usuário Admin, vincule a Página e a conta do
-                          Instagram e clique em <strong>Gerar novo token</strong>{" "}
-                          (sem expiração) marcando:{" "}
-                          <code>
-                            instagram_basic, instagram_content_publish,
-                            pages_show_list, pages_read_engagement,
-                            pages_manage_posts
-                          </code>
-                          . Cole em <code>META_ACCESS_TOKEN</code>.
+                            Configurações do Negócio → Usuários do Sistema
+                          </a>{" "}
+                          nessa BM, clique em <strong>+ Adicionar</strong> (nome{" "}
+                          <code>PilotFlow</code>, função{" "}
+                          <strong>Administrador</strong>). Depois clique em{" "}
+                          <strong>Atribuir ativos</strong> e dê{" "}
+                          <strong>Controle total</strong> em:{" "}
+                          <strong>App</strong>,{" "}
+                          <strong>Página do Facebook</strong>,{" "}
+                          <strong>Conta do Instagram</strong>,{" "}
+                          <strong>Conta de Anúncios</strong> e{" "}
+                          <strong>Pixel / Conjunto de dados</strong>.{" "}
+                          <em>
+                            (Se o botão Gerar token ficar cinza, confira se o
+                            App foi atribuído e atualize a página com F5. Se os
+                            ativos estiverem em outra BM, compartilhe antes via
+                            Usuários → Parceiros.)
+                          </em>
+                        </li>
+                        <li>
+                          <strong>Gerar Token Permanente:</strong> clique em{" "}
+                          <strong>Gerar token</strong>, selecione o seu{" "}
+                          <strong>App</strong>, marque expiração{" "}
+                          <strong>Nunca</strong> e{" "}
+                          <strong>
+                            marque todas as permissões disponíveis
+                          </strong>{" "}
+                          na janela (se alguma opção bloquear a geração por exigir
+                          análise separada, desmarque apenas ela). Copie o token
+                          gerado (<code>EAA...</code>) e cole em{" "}
+                          <code>META_ACCESS_TOKEN</code>.
                         </li>
                         <li>
                           <strong>FB_PAGE_ID (2º campo à direita):</strong> abra
                           sua Página no Facebook →{" "}
                           <em>Sobre → Transparência da Página</em> (ou no Graph
-                          API Explorer rode <code>/me/accounts</code>) e copie o ID
-                          numérico.
+                          API Explorer rode <code>/me/accounts</code>) e copie o
+                          ID numérico.
                         </li>
                         <li>
                           <strong>IG_USER_ID (1º campo à esquerda):</strong> no{" "}
@@ -11104,11 +11156,20 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           >
                             Graph API Explorer
                           </a>
-                          , consulte{" "}
+                          , cole seu token acima e consulte{" "}
                           <code>
                             /SEU_FB_PAGE_ID?fields=instagram_business_account
                           </code>{" "}
-                          e copie o <code>id</code> retornado.
+                          para copiar o <code>id</code> retornado.
+                        </li>
+                        <li>
+                          <strong>Salvar e Validar:</strong> clique em{" "}
+                          <strong>Salvar Integrações</strong> e depois em{" "}
+                          <strong>Testar Conexões</strong>. Confirme que{" "}
+                          <strong>Token Meta</strong>,{" "}
+                          <strong>Página do Facebook (Postagem)</strong> e{" "}
+                          <strong>Instagram Business (Postagem)</strong> ficaram{" "}
+                          <strong>OK</strong> em verde.
                         </li>
                       </ol>
                     </div>

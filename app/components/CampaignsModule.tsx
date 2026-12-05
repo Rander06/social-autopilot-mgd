@@ -6201,6 +6201,36 @@ export function CampaignsPanel({
           </div>
         </div>
 
+        <details className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-3.5 py-2.5 text-[11px] text-slate-700">
+          <summary className="cursor-pointer font-bold text-indigo-800 hover:underline">
+            Passo a passo: Como vincular BM, App, Token e Contas de Anúncios da Meta
+          </summary>
+          <ol className="mt-2 list-decimal space-y-1.5 pl-4 leading-relaxed">
+            <li>
+              Na aba <strong>Integrações</strong>, gere um token permanente do{" "}
+              <strong>Usuário do Sistema (Administrador)</strong> dentro do{" "}
+              <strong>Portfólio Empresarial (BM)</strong> dono do seu App Meta,
+              atribuindo controle total em <strong>App</strong>,{" "}
+              <strong>Página</strong>, <strong>Instagram</strong>,{" "}
+              <strong>Conta de Anúncios</strong> e <strong>Pixel</strong> e
+              marcando <strong>todas as permissões disponíveis</strong> ao gerar
+              o token.
+            </li>
+            <li>
+              Se usar uma segunda BM apenas como parceira, compartilhe a{" "}
+              <strong>Página, Instagram, Conta de Anúncios e Pixel</strong> via{" "}
+              <em>Usuários → Parceiros</em> antes de gerar o token.
+            </li>
+            <li>
+              Após salvar o token e validar em <strong>Testar Conexões</strong>{" "}
+              (aba Integrações), clique em{" "}
+              <strong>Buscar Contas na Meta</strong> acima para importar
+              automaticamente suas BMs e Contas de Anúncios (<code>act_...</code>
+              ) e definir qual será a conta padrão e a meta de CPA/ROAS.
+            </li>
+          </ol>
+        </details>
+
         {(state?.ad_accounts?.length || 0) > 0 ? (
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
