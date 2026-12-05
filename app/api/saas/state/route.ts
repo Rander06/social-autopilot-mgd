@@ -738,12 +738,39 @@ export async function POST(request: NextRequest) {
       const report: Record<string, unknown> = {};
 
       if (secrets.meta_access_token) {
-        report.meta = await inspectMetaTokenValidity(secrets.meta_access_token);
+        const metaInspection = await inspectMetaTokenValidity(
+          secrets.meta_access_token,
+          {
+            fbPageId: secrets.fb_page_id,
+            igUserId: secrets.ig_user_id,
+          }
+        );
+        report.meta = metaInspection;
+        if (metaInspection.facebook_page) {
+          report.meta_facebook = metaInspection.facebook_page;
+        }
+        if (metaInspection.instagram_account) {
+          report.meta_instagram = metaInspection.instagram_account;
+        }
       } else {
         report.meta = {
           valid: false,
           configured: false,
           warning: "Token Meta não configurado.",
+        };
+        report.meta_facebook = {
+          valid: false,
+          configured: Boolean(secrets.fb_page_id),
+          message: secrets.fb_page_id
+            ? "Token Meta ausente para validar a Página do Facebook."
+            : "Meta Token e FB_PAGE_ID não configurados.",
+        };
+        report.meta_instagram = {
+          valid: false,
+          configured: Boolean(secrets.ig_user_id),
+          message: secrets.ig_user_id
+            ? "Token Meta ausente para validar a conta Instagram."
+            : "Meta Token e IG_USER_ID não configurados.",
         };
       }
 

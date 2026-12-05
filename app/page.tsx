@@ -406,7 +406,9 @@ const INTEG_TEST_ORDER: Array<{ key: string; label: string }> = [
   { key: "openai", label: "Conexão OpenAI" },
   { key: "claude", label: "Conexão Anthropic (Claude)" },
   { key: "gemini", label: "Conexão Google Gemini" },
-  { key: "meta", label: "Conexão Meta (Instagram & Facebook)" },
+  { key: "meta", label: "Token Meta (App & Validade)" },
+  { key: "meta_facebook", label: "Página do Facebook (Postagem)" },
+  { key: "meta_instagram", label: "Instagram Business (Postagem)" },
   { key: "tiktok", label: "Conexão TikTok" },
   { key: "cloudflare_r2", label: "Conexão Cloudflare R2" },
 ];

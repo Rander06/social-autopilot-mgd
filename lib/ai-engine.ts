@@ -1712,13 +1712,33 @@ export async function generateFullCreativeWithAI(params: {
   return null;
 }
 
-export async function inspectMetaTokenValidity(metaToken: string): Promise<{
+export async function inspectMetaTokenValidity(
+  metaToken: string,
+  targets?: {
+    fbPageId?: string | null;
+    igUserId?: string | null;
+  }
+): Promise<{
   valid: boolean;
   name?: string;
   expires_at: string | null;
   days_remaining: number | null;
   warning?: string;
   permissions: string[];
+  facebook_page?: {
+    valid: boolean;
+    configured?: boolean;
+    page_id?: string | null;
+    name?: string | null;
+    message: string;
+  };
+  instagram_account?: {
+    valid: boolean;
+    configured?: boolean;
+    ig_user_id?: string | null;
+    username?: string | null;
+    message: string;
+  };
 }> {
   try {
     const meRes = await fetch(
@@ -1777,6 +1797,147 @@ export async function inspectMetaTokenValidity(metaToken: string): Promise<{
       }
     }
 
+    let facebookPageResult:
+      | {
+          valid: boolean;
+          configured?: boolean;
+          page_id?: string | null;
+          name?: string | null;
+          message: string;
+        }
+      | undefined;
+    let instagramResult:
+      | {
+          valid: boolean;
+          configured?: boolean;
+          ig_user_id?: string | null;
+          username?: string | null;
+          message: string;
+        }
+      | undefined;
+
+    if (targets) {
+      const fbId = (targets.fbPageId || "").trim();
+      const igId = (targets.igUserId || "").trim();
+      const hasFbPerm =
+        permissions.length === 0 || permissions.includes("pages_manage_posts");
+      const hasIgPerm =
+        permissions.length === 0 ||
+        permissions.includes("instagram_content_publish");
+
+      if (!fbId) {
+        facebookPageResult = {
+          valid: false,
+          configured: false,
+          page_id: null,
+          message:
+            "FB_PAGE_ID não configurado — postagem no Facebook indisponível.",
+        };
+      } else {
+        try {
+          const pageRes = await fetch(
+            `${META_GRAPH_BASE_URL}/${fbId}?fields=id,name,access_token&access_token=${encodeURIComponent(
+              metaToken
+            )}`
+          );
+          const pageData = (await pageRes.json()) as {
+            id?: string;
+            name?: string;
+            access_token?: string;
+            error?: { message?: string };
+          };
+          if (!pageRes.ok || !pageData.access_token) {
+            facebookPageResult = {
+              valid: false,
+              page_id: fbId,
+              name: pageData.name || null,
+              message:
+                pageData.error?.message ||
+                "Página do Facebook sem Page Access Token — reconecte a Página ou gere novo token com acesso total à Página.",
+            };
+          } else if (!hasFbPerm) {
+            facebookPageResult = {
+              valid: false,
+              page_id: fbId,
+              name: pageData.name || null,
+              message: `Página "${pageData.name || fbId}" acessível, porém falta permissão pages_manage_posts para publicar.`,
+            };
+          } else {
+            facebookPageResult = {
+              valid: true,
+              page_id: fbId,
+              name: pageData.name || fbId,
+              message: `Página "${pageData.name || fbId}" pronta para publicar.`,
+            };
+          }
+        } catch (pageErr) {
+          facebookPageResult = {
+            valid: false,
+            page_id: fbId,
+            message:
+              pageErr instanceof Error
+                ? pageErr.message
+                : "Erro ao verificar Página do Facebook.",
+          };
+        }
+      }
+
+      if (!igId) {
+        instagramResult = {
+          valid: false,
+          configured: false,
+          ig_user_id: null,
+          message:
+            "IG_USER_ID não configurado — postagem no Instagram indisponível.",
+        };
+      } else {
+        try {
+          const igRes = await fetch(
+            `${META_GRAPH_BASE_URL}/${igId}?fields=id,username&access_token=${encodeURIComponent(
+              metaToken
+            )}`
+          );
+          const igData = (await igRes.json()) as {
+            id?: string;
+            username?: string;
+            error?: { message?: string };
+          };
+          if (!igRes.ok || !igData.id) {
+            instagramResult = {
+              valid: false,
+              ig_user_id: igId,
+              message:
+                igData.error?.message ||
+                "Conta Instagram Business inacessível com este token.",
+            };
+          } else if (!hasIgPerm) {
+            instagramResult = {
+              valid: false,
+              ig_user_id: igId,
+              username: igData.username || null,
+              message: `Conta @${igData.username || igId} acessível, porém falta permissão instagram_content_publish para publicar.`,
+            };
+          } else {
+            instagramResult = {
+              valid: true,
+              ig_user_id: igId,
+              username: igData.username || igId,
+              message: `Instagram @${igData.username || igId} pronto para publicar.`,
+            };
+          }
+        } catch (igErr) {
+          instagramResult = {
+            valid: false,
+            ig_user_id: igId,
+            message:
+              igErr instanceof Error
+                ? igErr.message
+                : "Erro ao verificar conta Instagram.",
+          };
+        }
+      }
+    }
+
     return {
       valid: true,
       name: meData.name,
@@ -1784,6 +1945,8 @@ export async function inspectMetaTokenValidity(metaToken: string): Promise<{
       days_remaining: daysRemaining,
       warning,
       permissions,
+      ...(facebookPageResult ? { facebook_page: facebookPageResult } : {}),
+      ...(instagramResult ? { instagram_account: instagramResult } : {}),
     };
   } catch (err) {
     return {

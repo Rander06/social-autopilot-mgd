@@ -525,7 +525,7 @@ interface SelectedCreativeDraft {
 }
 
 const METRICS_CALCULATOR_XLSX_URL =
-  "https://docs.google.com/spreadsheets/d/1FekiqTg9j2xO0PDR9i157zCPdXmCvYpu/export?format=xlsx";
+  "https://docs.google.com/spreadsheets/d/16bA1RjlGXmXijM6ljMMt6hq9Vt2majMa/export?format=xlsx";
 
 const META_FIELD_DESCRIPTIONS = {
   buying_type:
