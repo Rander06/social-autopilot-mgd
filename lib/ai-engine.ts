@@ -2892,6 +2892,7 @@ export async function publishToTikTok(params: {
   imageUrls: string[];
   caption: string;
   logs: string[];
+  onPublished?: (publishId: string) => Promise<void> | void;
 }): Promise<string | null> {
   if (!params.enabled || !params.tiktokAccessToken?.trim()) {
     return null;
@@ -3033,6 +3034,7 @@ export async function publishToTikTok(params: {
         params.logs,
         `TikTok API concluído (${statusData.data?.status || "PROCESSING"}): publish_id=${publishId}.`
       );
+      await Promise.resolve(params.onPublished?.(publishId)).catch(() => {});
       return publishId;
     } catch {
       // Se a consulta rápida falhar, mantém o publish_id retornado
@@ -3042,5 +3044,8 @@ export async function publishToTikTok(params: {
     params.logs,
     `TikTok API concluído: publish_id=${publishId || "enviado"}.`
   );
+  if (publishId) {
+    await Promise.resolve(params.onPublished?.(publishId)).catch(() => {});
+  }
   return publishId;
 }

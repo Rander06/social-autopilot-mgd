@@ -1039,7 +1039,7 @@ async function runPostPipeline(params: {
   let tiktokPostId: string | null = null;
 
   try {
-    const [metaRes, tkRes] = await Promise.all([
+    const [metaSettled, tkSettled] = await Promise.allSettled([
       publishToMetaChannels({
         igUserId: secrets.ig_user_id,
         fbPageId: secrets.fb_page_id,
@@ -1053,6 +1053,8 @@ async function runPostPipeline(params: {
           publishTargets.ig_stories || publishTargets.fb_stories,
         logs,
         onPartialPublish: async (ids) => {
+          if (ids.instagramPostId) instagramPostId = ids.instagramPostId;
+          if (ids.facebookPostId) facebookPostId = ids.facebookPostId;
           if (!trackedPostId) return;
           const patch: Parameters<typeof updatePostRecord>[1] = {
             logs_json: [...logs],
@@ -1068,12 +1070,31 @@ async function runPostPipeline(params: {
         imageUrls: tiktokImageUrls,
         caption: fullCaption,
         logs,
+        onPublished: async (tkId) => {
+          tiktokPostId = tkId;
+          if (!trackedPostId) return;
+          await updatePostRecord(trackedPostId, {
+            tiktok_post_id: tkId,
+            logs_json: [...logs],
+          }).catch(() => {});
+        },
       }),
     ]);
 
-    instagramPostId = metaRes.instagramPostId;
-    facebookPostId = metaRes.facebookPostId;
-    tiktokPostId = tkRes;
+    if (tkSettled.status === "fulfilled" && tkSettled.value) {
+      tiktokPostId = tkSettled.value;
+    }
+    if (metaSettled.status === "fulfilled") {
+      instagramPostId = metaSettled.value.instagramPostId;
+      facebookPostId = metaSettled.value.facebookPostId;
+    }
+
+    if (metaSettled.status === "rejected") {
+      throw metaSettled.reason;
+    }
+    if (tkSettled.status === "rejected") {
+      throw tkSettled.reason;
+    }
 
     const updated = await updatePostRecord(trackedPostId, {
       status: "PUBLISHED",
@@ -1094,6 +1115,9 @@ async function runPostPipeline(params: {
     if (trackedPostId) {
       await updatePostRecord(trackedPostId, {
         status: "ERROR",
+        ...(instagramPostId ? { ig_post_id: instagramPostId } : {}),
+        ...(facebookPostId ? { fb_post_id: facebookPostId } : {}),
+        ...(tiktokPostId ? { tiktok_post_id: tiktokPostId } : {}),
         logs_json: logs,
       }).catch(() => {});
     }

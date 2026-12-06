@@ -2928,12 +2928,25 @@ export default function SaasAppPage() {
     setIntegTestReport(null);
     setGlobalNotice(null);
     try {
+      const draftSecrets: Record<string, string> = {};
+      if (integMetaToken.trim())
+        draftSecrets.meta_access_token = integMetaToken.trim();
+      if (integFbPageId.trim()) draftSecrets.fb_page_id = integFbPageId.trim();
+      if (integIgUserId.trim()) draftSecrets.ig_user_id = integIgUserId.trim();
+      if (integGeminiKey.trim())
+        draftSecrets.gemini_api_key = integGeminiKey.trim();
+      if (integOpenAiKey.trim())
+        draftSecrets.openai_api_key = integOpenAiKey.trim();
+      if (integAnthropicKey.trim())
+        draftSecrets.anthropic_api_key = integAnthropicKey.trim();
+
       const res = await fetch("/api/saas/state", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "test_integrations",
           companyId: workspace.company.id,
+          draftSecrets,
         }),
       });
       const rawText = await res.text();

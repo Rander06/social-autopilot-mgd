@@ -734,7 +734,29 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === "test_integrations") {
-      const secrets = await getCompanySecrets(targetCompanyId);
+      const storedSecrets = await getCompanySecrets(targetCompanyId);
+      const draftInput =
+        body.draftSecrets && typeof body.draftSecrets === "object"
+          ? (body.draftSecrets as Record<string, unknown>)
+          : {};
+      const pickDraft = (key: string): string | null =>
+        typeof draftInput[key] === "string" && draftInput[key].trim()
+          ? draftInput[key].trim()
+          : null;
+
+      const secrets = {
+        ...storedSecrets,
+        meta_access_token:
+          pickDraft("meta_access_token") ?? storedSecrets.meta_access_token,
+        fb_page_id: pickDraft("fb_page_id") ?? storedSecrets.fb_page_id,
+        ig_user_id: pickDraft("ig_user_id") ?? storedSecrets.ig_user_id,
+        gemini_api_key:
+          pickDraft("gemini_api_key") ?? storedSecrets.gemini_api_key,
+        openai_api_key:
+          pickDraft("openai_api_key") ?? storedSecrets.openai_api_key,
+        anthropic_api_key:
+          pickDraft("anthropic_api_key") ?? storedSecrets.anthropic_api_key,
+      };
       const report: Record<string, unknown> = {};
 
       if (secrets.meta_access_token) {
@@ -1373,8 +1395,12 @@ export async function POST(request: NextRequest) {
         (u) => `${siteBaseUrl}/api/media/proxy?url=${encodeURIComponent(u)}`
       );
 
-      const [{ instagramPostId, facebookPostId }, tiktokPostId] =
-        await Promise.all([
+      let instagramPostId: string | null = null;
+      let facebookPostId: string | null = null;
+      let tiktokPostId: string | null = null;
+
+      try {
+        const [metaSettled, tkSettled] = await Promise.allSettled([
           publishToMetaChannels({
             igUserId: secrets.ig_user_id,
             fbPageId: secrets.fb_page_id,
@@ -1387,6 +1413,16 @@ export async function POST(request: NextRequest) {
             publishToStories:
               publishTargets.ig_stories || publishTargets.fb_stories,
             logs,
+            onPartialPublish: async (ids) => {
+              if (ids.instagramPostId) instagramPostId = ids.instagramPostId;
+              if (ids.facebookPostId) facebookPostId = ids.facebookPostId;
+              const patch: Parameters<typeof updatePostRecord>[1] = {
+                logs_json: [...logs],
+              };
+              if (ids.instagramPostId) patch.ig_post_id = ids.instagramPostId;
+              if (ids.facebookPostId) patch.fb_post_id = ids.facebookPostId;
+              await updatePostRecord(draft.id, patch).catch(() => {});
+            },
           }),
           publishToTikTok({
             tiktokAccessToken: freshTikTokToken,
@@ -1396,8 +1432,45 @@ export async function POST(request: NextRequest) {
             imageUrls: tiktokImageUrls,
             caption: fullCaption,
             logs,
+            onPublished: async (tkId) => {
+              tiktokPostId = tkId;
+              await updatePostRecord(draft.id, {
+                tiktok_post_id: tkId,
+                logs_json: [...logs],
+              }).catch(() => {});
+            },
           }),
         ]);
+
+        if (tkSettled.status === "fulfilled" && tkSettled.value) {
+          tiktokPostId = tkSettled.value;
+        }
+        if (metaSettled.status === "fulfilled") {
+          instagramPostId = metaSettled.value.instagramPostId;
+          facebookPostId = metaSettled.value.facebookPostId;
+        }
+
+        if (metaSettled.status === "rejected") {
+          throw metaSettled.reason;
+        }
+        if (tkSettled.status === "rejected") {
+          throw tkSettled.reason;
+        }
+      } catch (pubErr) {
+        logs.push(
+          `ERRO_PUBLICACAO: ${
+            pubErr instanceof Error ? pubErr.message : String(pubErr)
+          }`
+        );
+        await updatePostRecord(draft.id, {
+          status: "ERROR",
+          ...(instagramPostId ? { ig_post_id: instagramPostId } : {}),
+          ...(facebookPostId ? { fb_post_id: facebookPostId } : {}),
+          ...(tiktokPostId ? { tiktok_post_id: tiktokPostId } : {}),
+          logs_json: logs,
+        }).catch(() => {});
+        throw pubErr;
+      }
 
       const publishedAtIso = new Date().toISOString();
       const updated = await updatePostRecord(draft.id, {
