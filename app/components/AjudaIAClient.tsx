@@ -209,7 +209,8 @@ export function saveStoredAssistantOpen(companyId: string, open: boolean): void 
 
 export function createInitialAssistantMessages(
   companyName: string,
-  hasClientKey: boolean
+  hasClientKey: boolean,
+  isConfigured = false
 ): AssistantChatMessage[] {
   if (!hasClientKey) {
     return [
@@ -219,6 +220,19 @@ export function createInitialAssistantMessages(
         modeUsed: "ONBOARDING_PILOTFLOW",
         providerLabel: "Modo Onboarding PilotFlow",
         content: `Olá! Bem-vindo(a) ao Social PilotFlow SaaS (${companyName}).\n\nAntes de abrir o painel principal, seu 1º passo obrigatório é ativar sua própria chave de API usando a IA de sua preferência:\n• Google Gemini\n• OpenAI (ChatGPT)\n• Anthropic Claude\n\nClique em uma das opções acima aqui no chat para eu te guiar no passo a passo da IA escolhida! Assim que você validar sua chave ao lado, o botão "Iniciar Sistema" será liberado e eu continuo com você dentro do sistema usando a sua própria IA.`,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+  }
+
+  if (isConfigured) {
+    return [
+      {
+        id: "init-client-ready",
+        role: "assistant",
+        modeUsed: "CLIENT_OWN_KEY",
+        providerLabel: "Sua Chave de IA",
+        content: `Olá! Tudo pronto na ${companyName} — suas integrações principais já estão conectadas.\n\nComo posso ajudar hoje?\n• Criar ou revisar um Assunto & Prompt de alta conversão\n• Tirar dúvidas de Campanhas, BMs e Meta Ads\n• Diagnosticar algum erro (pode descrever ou anexar um print em 📷 / Ctrl+V)`,
         createdAt: new Date().toISOString(),
       },
     ];
@@ -279,7 +293,21 @@ export function AjudaIAClient({
     name: string;
   } | null>(null);
   const [preparingImage, setPreparingImage] = useState(false);
+  const [showTokenNotice, setShowTokenNotice] = useState(false);
+  const [activeChipGroup, setActiveChipGroup] = useState<
+    "none" | "setup" | "growth"
+  >("none");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextH = Math.min(el.scrollHeight, 140);
+    el.style.height = `${Math.max(36, nextH)}px`;
+    el.style.overflowY = el.scrollHeight > 140 ? "auto" : "hidden";
+  }, [input]);
   const [remainingOnboarding, setRemainingOnboarding] = useState<number | null>(
     ONBOARDING_DAILY_LIMIT
   );
@@ -431,6 +459,39 @@ export function AjudaIAClient({
       integrations.has_openai_key ||
       integrations.has_anthropic_key
   );
+  const hasMetaConfigured = Boolean(
+    integrations.has_meta_token &&
+      (integrations.ig_user_id?.trim() || integrations.fb_page_id?.trim())
+  );
+  const hasR2Configured = Boolean(
+    integrations.r2_account_id?.trim() &&
+      integrations.r2_bucket_name?.trim() &&
+      integrations.r2_public_url?.trim() &&
+      integrations.has_r2_access_key &&
+      integrations.has_r2_secret_key
+  );
+  const hasTikTokConfigured = Boolean(integrations.has_tiktok_token);
+  const isCoreConfigured = hasAnyOwnKey && hasMetaConfigured && hasR2Configured;
+
+  useEffect(() => {
+    if (
+      variant === "panel" &&
+      isCoreConfigured &&
+      messages.length === 1 &&
+      messages[0].id === "init-client"
+    ) {
+      const upgraded = createInitialAssistantMessages(companyName, true, true);
+      setMessages(upgraded);
+      saveStoredAssistantMessages(companyId, "system", upgraded);
+    }
+  }, [
+    variant,
+    isCoreConfigured,
+    messages,
+    companyName,
+    companyId,
+    setMessages,
+  ]);
   const activeClientKeyLabel = service7Pref
     ? `${service7Pref.provider} · ${service7Pref.model}`
     : integrations.has_gemini_key
@@ -696,103 +757,196 @@ export function AjudaIAClient({
     }
   }
 
-  const quickChips: Array<{
+  const setupGuideChips: Array<{
     label: string;
     prompt: string;
     selectProvider?: AIProvider;
-  }> =
-    variant === "onboarding_gate"
-      ? [
-        {
-          label: "Quero usar Google Gemini",
-          prompt:
-            "Quero usar Google Gemini. Me dê o passo a passo completo para criar e ativar minha chave.",
-          selectProvider: "GEMINI",
-        },
-        {
-          label: "Quero usar OpenAI (ChatGPT)",
-          prompt:
-            "Quero usar OpenAI (ChatGPT). Me dê o passo a passo completo para criar minha chave e conferir o saldo.",
-          selectProvider: "OPENAI",
-        },
-        {
-          label: "Quero usar Anthropic Claude",
-          prompt:
-            "Quero usar Anthropic Claude. Me dê o passo a passo completo para criar minha chave e ativar.",
-          selectProvider: "CLAUDE",
-        },
-        {
-          label: "Comparar as 3 IAs (preço e uso)",
-          prompt:
-            "Compare Google Gemini, OpenAI e Anthropic Claude para eu escolher a melhor para o meu negócio.",
-        },
-      ]
-      : [
-        {
-          label: "O que falta configurar?",
-          prompt: "O que falta configurar na minha empresa?",
-        },
-        {
-          label: "1. Identidade Visual",
-          prompt:
-            "Me dê o passo a passo para configurar a Identidade Visual (logo, cores e CTA).",
-        },
-        {
-          label: "2. Instagram & Facebook (Meta)",
-          prompt:
-            "Me dê o passo a passo para conectar Instagram e Facebook (Token Meta, IG User ID e FB Page ID).",
-        },
-        {
-          label: "3. Cloudflare R2 (Imagens)",
-          prompt:
-            "Me dê o passo a passo completo para configurar o Cloudflare R2 público.",
-        },
-        {
-          label: "4. Conectar TikTok (1 Clique)",
-          prompt:
-            "Me dê o passo a passo completo para conectar a conta do TikTok.",
-        },
-        {
-          label: "5. Criar Assunto e Prompt",
-          prompt:
-            "Me ajude a criar um Assunto e Prompt profissional para o meu negócio.",
-        },
-        {
-          label: "6. Revisar Meu Prompt",
-          prompt:
-            "Quero revisar e melhorar um prompt que já uso para evitar criativos repetidos e aplicar as boas práticas do PilotFlow. Posso colar aqui?",
-        },
-      ];
+  }> = [
+    {
+      label: "O que falta configurar?",
+      prompt: "O que falta configurar na minha empresa?",
+    },
+    {
+      label: "1. Identidade Visual",
+      prompt:
+        "Me dê o passo a passo para configurar a Identidade Visual (logo, cores e CTA).",
+    },
+    {
+      label: "2. Instagram & Facebook (Meta)",
+      prompt:
+        "Me dê o passo a passo para conectar Instagram e Facebook (Token Meta, IG User ID e FB Page ID).",
+    },
+    {
+      label: "3. Cloudflare R2 (Imagens)",
+      prompt:
+        "Me dê o passo a passo completo para configurar o Cloudflare R2 público.",
+    },
+    {
+      label: "4. Conectar TikTok (1 Clique)",
+      prompt:
+        "Me dê o passo a passo completo para conectar a conta do TikTok.",
+    },
+  ];
+
+  const growthGuideChips: Array<{
+    label: string;
+    prompt: string;
+    selectProvider?: AIProvider;
+  }> = [
+    {
+      label: "Criar Assunto e Prompt",
+      prompt:
+        "Me ajude a criar um Assunto e Prompt profissional para o meu negócio.",
+    },
+    {
+      label: "Revisar Meu Prompt",
+      prompt:
+        "Quero revisar e melhorar um prompt que já uso para evitar criativos repetidos e aplicar as boas práticas do PilotFlow. Posso colar aqui?",
+    },
+    {
+      label: "Campanhas & BMs",
+      prompt:
+        "Como configurar múltiplas BMs, CPA máximo e criar campanhas na aba Campanhas?",
+    },
+    {
+      label: "Erro na Meta / Token",
+      prompt:
+        "Estou com erro na Meta (token expirado, Gerar token bloqueado ou permissão). Como corrigir?",
+    },
+    {
+      label: "WhatsApp & Relatórios",
+      prompt:
+        "Como funciona o envio para WhatsApp dos posts e os relatórios de campanhas?",
+    },
+  ];
+
+  const onboardingChips: Array<{
+    label: string;
+    prompt: string;
+    selectProvider?: AIProvider;
+  }> = [
+    {
+      label: "Quero usar Google Gemini",
+      prompt:
+        "Quero usar Google Gemini. Me dê o passo a passo completo para criar e ativar minha chave.",
+      selectProvider: "GEMINI",
+    },
+    {
+      label: "Quero usar OpenAI (ChatGPT)",
+      prompt:
+        "Quero usar OpenAI (ChatGPT). Me dê o passo a passo completo para criar minha chave e conferir o saldo.",
+      selectProvider: "OPENAI",
+    },
+    {
+      label: "Quero usar Anthropic Claude",
+      prompt:
+        "Quero usar Anthropic Claude. Me dê o passo a passo completo para criar minha chave e ativar.",
+      selectProvider: "CLAUDE",
+    },
+    {
+      label: "Comparar as 3 IAs (preço e uso)",
+      prompt:
+        "Compare Google Gemini, OpenAI e Anthropic Claude para eu escolher a melhor para o meu negócio.",
+    },
+  ];
 
   const renderChatBody = (compactHeight: boolean) => (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* Atalhos rápidos */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-100 bg-slate-50/80 px-3 py-2.5">
-        {quickChips.map((chip) => (
-          <button
-            key={chip.label}
-            type="button"
-            disabled={sending}
-            onClick={() => {
-              if (chip.selectProvider) {
-                setSelectedProvider(chip.selectProvider);
-                setKeyStatus(null);
-              }
-              void handleSendQuestion(chip.prompt);
-            }}
-            className="rounded-full border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50"
-          >
-            {chip.label}
-          </button>
-        ))}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Barra superior centralizada com apenas 2 botões de categoria */}
+      <div className="flex shrink-0 flex-col gap-2 border-b border-slate-100 bg-slate-50/80 px-2.5 py-2 sm:px-3">
+        {variant === "onboarding_gate" ? (
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {onboardingChips.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                disabled={sending}
+                onClick={() => {
+                  if (chip.selectProvider) {
+                    setSelectedProvider(chip.selectProvider);
+                    setKeyStatus(null);
+                  }
+                  void handleSendQuestion(chip.prompt);
+                }}
+                className="shrink-0 whitespace-nowrap rounded-full border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50 sm:text-[11px]"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveChipGroup((prev) =>
+                    prev === "setup" ? "none" : "setup"
+                  )
+                }
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-bold transition ${
+                  activeChipGroup === "setup"
+                    ? "border-indigo-500 bg-indigo-600 text-white shadow-xs"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                }`}
+              >
+                <span>Passos iniciais</span>
+                <span className="text-[10px]">
+                  {activeChipGroup === "setup" ? "▴" : "▾"}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveChipGroup((prev) =>
+                    prev === "growth" ? "none" : "growth"
+                  )
+                }
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-bold transition ${
+                  activeChipGroup === "growth"
+                    ? "border-indigo-500 bg-indigo-600 text-white shadow-xs"
+                    : "border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50"
+                }`}
+              >
+                <span>Assuntos, Prompts &amp; Ads</span>
+                <span className="text-[10px]">
+                  {activeChipGroup === "growth" ? "▴" : "▾"}
+                </span>
+              </button>
+            </div>
+
+            {activeChipGroup !== "none" && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5 border-t border-slate-200/70 pt-2">
+                {(activeChipGroup === "setup"
+                  ? setupGuideChips
+                  : growthGuideChips
+                ).map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    disabled={sending}
+                    onClick={() => {
+                      setActiveChipGroup("none");
+                      void handleSendQuestion(chip.prompt);
+                    }}
+                    className="shrink-0 whitespace-nowrap rounded-full border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50 sm:text-[11px]"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Lista de mensagens (abre direto nas mais novas e carrega anteriores ao rolar para cima) */}
       <div
         ref={listContainerRef}
         onScroll={handleMessagesScroll}
-        className={`flex-1 space-y-3 overflow-y-auto p-3.5 ${compactHeight ? "max-h-[48vh] min-h-[260px]" : "min-h-[320px] max-h-[430px]"
-          }`}
+        className={`min-h-0 flex-1 space-y-3 overflow-y-auto p-3 sm:p-3.5 ${
+          compactHeight ? "" : "min-h-[240px] max-h-[55dvh] sm:max-h-[430px]"
+        }`}
       >
         {hiddenMessagesCount > 0 && (
           <div className="flex justify-center pb-1">
@@ -911,53 +1065,71 @@ export function AjudaIAClient({
       </div>
 
       {chatError && (
-        <div className="mx-3 mb-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-800">
+        <div className="mx-2.5 mb-2 shrink-0 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-800 sm:mx-3">
           {chatError}
         </div>
       )}
 
-      {/* Aviso de consumo de tokens + valores médios aproximados */}
-      <div className="border-t border-amber-200/80 bg-amber-50/70 px-3 py-1.5 text-[10px] leading-snug text-amber-950">
-        {hasAnyOwnKey ? (
-          <span>
-            <strong>Aviso de tokens (valores aproximados):</strong> usa sua
-            chave própria e consome créditos/tokens. Texto simples:{" "}
-            <strong>~US$ 0,0002 a US$ 0,001</strong>/pergunta (~R$ 0,001–0,006) ·
-            Com print/imagem: <strong>~US$ 0,001 a US$ 0,005</strong>/envio{" "}
-            <em>(3× a 10× mais tokens que texto)</em>.
+      {/* Aviso de consumo de tokens com encolher/estender */}
+      <div className="shrink-0 border-t border-amber-200/80 bg-amber-50/70 px-2.5 py-1 text-[10px] leading-snug text-amber-950 sm:px-3">
+        <button
+          type="button"
+          onClick={() => setShowTokenNotice((prev) => !prev)}
+          className="flex w-full items-center justify-between gap-2 py-0.5 text-left font-bold text-amber-950 hover:text-amber-800"
+        >
+          <span className="truncate">
+            {hasAnyOwnKey
+              ? "⚠️ Aviso de tokens (média aprox.)"
+              : `ℹ️ Modo Onboarding (${
+                  remainingOnboarding ?? ONBOARDING_DAILY_LIMIT
+                }/${ONBOARDING_DAILY_LIMIT} grátis hoje)`}
           </span>
-        ) : (
-          <span>
-            <strong>Modo Onboarding:</strong> perguntas grátis hoje (
-            {remainingOnboarding ?? ONBOARDING_DAILY_LIMIT}/
-            {ONBOARDING_DAILY_LIMIT}). Após ativar sua chave, consome tokens{" "}
-            <em>
-              (média aprox.: ~US$ 0,0002–0,001 texto · ~US$ 0,001–0,005 com
-              print/imagem)
-            </em>
-            .
+          <span className="shrink-0 text-[10px] font-extrabold text-amber-800">
+            {showTokenNotice ? "Encolher ▴" : "Estender ▾"}
           </span>
+        </button>
+        {showTokenNotice && (
+          <p className="mt-1 border-t border-amber-200/70 pt-1 text-[10px] leading-relaxed text-amber-950">
+            {hasAnyOwnKey ? (
+              <>
+                Usa sua chave própria e consome tokens. Texto simples:{" "}
+                <strong>~US$ 0,0002–0,001</strong>/pergunta · Com print/imagem:{" "}
+                <strong>~US$ 0,001–0,005</strong>/envio{" "}
+                <em>(3× a 10× mais tokens que texto)</em>.
+              </>
+            ) : (
+              <>
+                Durante o Onboarding você tem até {ONBOARDING_DAILY_LIMIT}{" "}
+                perguntas/dia grátis. Após ativar sua chave própria, o chat
+                consome tokens{" "}
+                <em>
+                  (média aprox.: ~US$ 0,0002–0,001 texto · ~US$ 0,001–0,005 com
+                  print/imagem)
+                </em>
+                .
+              </>
+            )}
+          </p>
         )}
       </div>
 
       {/* Preview da imagem temporária + aviso de gasto de tokens */}
       {attachedImage && (
-        <div className="flex items-start gap-2.5 border-t border-amber-200 bg-amber-50/90 px-3 py-2">
+        <div className="flex shrink-0 items-start gap-2 border-t border-amber-200 bg-amber-50/90 px-2.5 py-2 sm:gap-2.5 sm:px-3">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={attachedImage.dataUrl}
             alt={attachedImage.name}
-            className="h-12 w-12 shrink-0 rounded-lg border border-amber-300 bg-white object-cover"
+            className="h-11 w-11 shrink-0 rounded-lg border border-amber-300 bg-white object-cover sm:h-12 sm:w-12"
           />
           <div className="min-w-0 flex-1 text-[10px] leading-snug text-amber-950">
             <p className="truncate font-extrabold">
               Print anexado: {attachedImage.name}
             </p>
             <p className="mt-0.5">
-              ⚠️ <strong>Gasto extra de tokens:</strong> enviar imagem consome
-              mais tokens (média aprox. <strong>US$ 0,001 a US$ 0,005</strong>).
-              Uso momentâneo apenas agora —{" "}
-              <strong>não é salva no sistema nem no R2</strong>.
+              ⚠️ <strong>Gasto extra de tokens:</strong> imagem consome mais
+              tokens (~<strong>US$ 0,001–0,005</strong>). Uso momentâneo —{" "}
+              <strong>não salva no sistema nem no R2</strong>.
             </p>
           </div>
           <button
@@ -976,7 +1148,7 @@ export function AjudaIAClient({
           e.preventDefault();
           void handleSendQuestion();
         }}
-        className="flex items-end gap-2 border-t border-slate-200 bg-white p-3"
+        className="flex shrink-0 items-end gap-1.5 border-t border-slate-200 bg-white p-2.5 sm:gap-2 sm:p-3"
       >
         <input
           ref={fileInputRef}
@@ -992,12 +1164,30 @@ export function AjudaIAClient({
           disabled={sending || preparingImage}
           onClick={() => fileInputRef.current?.click()}
           title="Anexar print temporário (aviso: enviar imagem consome ~3x a 10x mais tokens; não salva no sistema nem no R2)"
-          className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
+          aria-label="Anexar imagem ou print temporário"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
         >
-          {preparingImage ? "..." : "📷"}
+          {preparingImage ? (
+            <span className="text-[11px] font-bold">...</span>
+          ) : (
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-4 w-4"
+              aria-hidden="true"
+            >
+              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+            </svg>
+          )}
         </button>
         <textarea
-          rows={2}
+          ref={textareaRef}
+          rows={1}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onPaste={(e) => {
@@ -1023,12 +1213,12 @@ export function AjudaIAClient({
           }}
           placeholder="Pergunte, cole um print (Ctrl+V) ou peça um prompt..."
           maxLength={12000}
-          className="min-w-0 flex-1 resize-y rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
+          className="min-w-0 flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs leading-relaxed text-slate-800 outline-none focus:border-indigo-500 focus:bg-white sm:px-3"
         />
         <button
           type="submit"
           disabled={sending || preparingImage || (!input.trim() && !attachedImage)}
-          className="shrink-0 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-50"
+          className="h-9 shrink-0 rounded-xl bg-indigo-600 px-3 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-50 sm:px-3.5"
         >
           Enviar
         </button>
@@ -1498,9 +1688,9 @@ export function AjudaIAClient({
           type="button"
           onClick={() => onOpenChange?.(true)}
           aria-label="Abrir Ajuda IA"
-          className="fixed bottom-20 right-4 z-30 inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-indigo-500/30 transition hover:scale-[1.02] sm:bottom-5 sm:right-6"
+          className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] right-3 z-20 inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 px-3 py-2 text-[11px] font-extrabold text-white shadow-lg shadow-indigo-500/30 transition hover:scale-[1.02] sm:bottom-5 sm:right-6 sm:z-30 sm:gap-2 sm:px-4 sm:py-2.5 sm:text-xs"
         >
-          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-white/20 text-[11px]">
+          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-white/20 text-[10px] sm:text-[11px]">
             IA
           </span>
           <span>Ajuda IA</span>
@@ -1511,9 +1701,9 @@ export function AjudaIAClient({
         <div
           role="dialog"
           aria-label="Ajuda IA"
-          className="fixed bottom-16 right-2 left-2 z-40 flex max-h-[82vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:left-auto sm:bottom-5 sm:right-6 sm:w-[430px]"
+          className="fixed inset-x-2 top-2 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-50 flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:inset-auto sm:bottom-4 sm:right-5 sm:h-[min(620px,calc(100dvh-5.75rem))] sm:max-h-[calc(100dvh-5.75rem)] sm:w-[420px] sm:max-w-[calc(100vw-2rem)]"
         >
-          <div className="flex items-center justify-between gap-2 bg-slate-900 px-4 py-3 text-white">
+          <div className="flex shrink-0 items-center justify-between gap-2 bg-slate-900 px-3.5 py-2.5 text-white sm:px-4 sm:py-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-sm font-extrabold">Ajuda IA</span>
@@ -1541,7 +1731,8 @@ export function AjudaIAClient({
                       onConfirm: () => {
                         const fresh = createInitialAssistantMessages(
                           companyName,
-                          true
+                          true,
+                          isCoreConfigured
                         );
                         saveStoredAssistantMessages(companyId, "system", fresh);
                         setMessages(fresh);

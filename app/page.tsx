@@ -1698,7 +1698,13 @@ export default function SaasAppPage() {
         workspace.integrations.r2_bucket_name?.trim() &&
         workspace.integrations.r2_public_url?.trim()
     );
+    const hasMetaConfigured = Boolean(
+      workspace.integrations.has_meta_token &&
+        (workspace.integrations.ig_user_id?.trim() ||
+          workspace.integrations.fb_page_id?.trim())
+    );
     const onboardingDone = hasKey && hasR2;
+    const isCoreConfigured = onboardingDone && hasMetaConfigured;
     if (assistantCompanyRef.current !== workspace.company.id) {
       assistantCompanyRef.current = workspace.company.id;
       const scope = onboardingDone ? "system" : "onboarding";
@@ -1706,7 +1712,11 @@ export default function SaasAppPage() {
       setAssistantMessages(
         restored && restored.length > 0
           ? restored
-          : createInitialAssistantMessages(workspace.company.name, onboardingDone)
+          : createInitialAssistantMessages(
+              workspace.company.name,
+              onboardingDone,
+              isCoreConfigured
+            )
       );
       setHoldingOnboardingGate(!onboardingDone);
       setKeyValidatedInOnboarding(false);
@@ -5194,9 +5204,15 @@ export default function SaasAppPage() {
             return;
           }
           clearStoredAssistantMessages(workspace.company.id, "onboarding");
+          const isMetaReady = Boolean(
+            workspace.integrations.has_meta_token &&
+              (workspace.integrations.ig_user_id?.trim() ||
+                workspace.integrations.fb_page_id?.trim())
+          );
           const welcomeMsgs = createInitialAssistantMessages(
             workspace.company.name,
-            true
+            true,
+            isMetaReady
           );
           saveStoredAssistantMessages(workspace.company.id, "system", welcomeMsgs);
           saveStoredAssistantOpen(workspace.company.id, true);
@@ -5274,7 +5290,7 @@ export default function SaasAppPage() {
   }
 
   return (
-    <div className="min-h-screen overflow-x-clip pb-24 sm:pb-16">
+    <div className="min-h-screen overflow-x-clip pb-36 sm:pb-16">
       {/* Barra Superior Glass */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-xl">
         <div
@@ -5528,18 +5544,20 @@ export default function SaasAppPage() {
 
         {globalNotice && (
           <div
-            className={`flex items-center justify-between rounded-2xl border px-4 py-3 text-sm font-semibold shadow-sm ${globalNotice.type === "success"
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-semibold shadow-sm sm:text-sm ${globalNotice.type === "success"
               ? "border-emerald-200 bg-emerald-50 text-emerald-800"
               : globalNotice.type === "warning"
                 ? "border-amber-200 bg-amber-50 text-amber-900"
                 : "border-rose-200 bg-rose-50 text-rose-800"
               }`}
           >
-            <span>{globalNotice.text}</span>
+            <span className="min-w-0 flex-1 break-words">
+              {globalNotice.text}
+            </span>
             <button
               type="button"
               onClick={() => setGlobalNotice(null)}
-              className="ml-4 text-xs underline opacity-75"
+              className="shrink-0 text-xs underline opacity-75"
             >
               Fechar
             </button>
@@ -12365,7 +12383,10 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
         </nav>
       )}
 
-      {viewScope === "client" && !lightboxState && !boostModalPost && (
+      {viewScope === "client" &&
+        !lightboxState &&
+        !boostModalPost &&
+        !deletePostModalState && (
         <AjudaIAClient
           variant="panel"
           companyId={workspace.company.id}

@@ -1461,7 +1461,7 @@ export function BoostCampaignModal({
                   key={item.post.id}
                   className="rounded-xl border border-slate-200 bg-white p-2.5"
                 >
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5 sm:flex-nowrap">
                     {item.post.image_urls_json[0] && (
                       <ZoomableCreativeThumb
                         images={item.post.image_urls_json}
@@ -1478,16 +1478,16 @@ export function BoostCampaignModal({
                         <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-700">
                           Anúncio #{idx + 1}
                         </span>
-                        <p className="truncate font-extrabold text-slate-900">
+                        <p className="min-w-0 truncate font-extrabold text-slate-900">
                           {item.headline || item.post.headline}
                         </p>
                       </div>
-                      <p className="mt-0.5 font-mono text-[10px] text-slate-500">
+                      <p className="mt-0.5 break-all font-mono text-[10px] text-slate-500">
                         IG: {item.post.ig_post_id || "—"} • FB:{" "}
                         {item.post.fb_post_id || "—"}
                       </p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-1 sm:w-auto">
                       <button
                         type="button"
                         onClick={() =>
