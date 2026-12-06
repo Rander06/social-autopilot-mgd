@@ -114,12 +114,63 @@ export function saveStoredAssistantMessages(
 ): void {
   if (typeof window === "undefined" || !companyId) return;
   try {
+    const sanitized = msgs.slice(-80).map((m) => {
+      if (!m.ephemeralImagePreview) return m;
+      const { ephemeralImagePreview: _ignored, ...rest } = m;
+      void _ignored;
+      return rest;
+    });
     window.localStorage.setItem(
       getMessagesStorageKey(companyId, scope),
-      JSON.stringify(msgs.slice(-80))
+      JSON.stringify(sanitized)
     );
   } catch {
     // Ignora quota/modo privado sem quebrar a interface
+  }
+}
+
+async function compressEphemeralImage(file: File): Promise<{
+  dataUrl: string;
+  name: string;
+}> {
+  const MAX_EDGE = 1280;
+  const readAsDataUrl = (blob: Blob) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Falha ao ler imagem."));
+      reader.readAsDataURL(blob);
+    });
+
+  const rawDataUrl = await readAsDataUrl(file);
+  if (file.type === "image/gif" || typeof document === "undefined") {
+    return { dataUrl: rawDataUrl, name: file.name || "print.png" };
+  }
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Imagem inválida."));
+      el.src = rawDataUrl;
+    });
+
+    const scale = Math.min(1, MAX_EDGE / Math.max(img.width || 1, img.height || 1));
+    const targetW = Math.max(1, Math.round(img.width * scale));
+    const targetH = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { dataUrl: rawDataUrl, name: file.name || "print.jpg" };
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const compressedUrl = canvas.toDataURL("image/jpeg", 0.82);
+    return {
+      dataUrl: compressedUrl.length < rawDataUrl.length ? compressedUrl : rawDataUrl,
+      name: file.name || "print.jpg",
+    };
+  } catch {
+    return { dataUrl: rawDataUrl, name: file.name || "print.png" };
   }
 }
 
@@ -223,6 +274,12 @@ export function AjudaIAClient({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [attachedImage, setAttachedImage] = useState<{
+    dataUrl: string;
+    name: string;
+  } | null>(null);
+  const [preparingImage, setPreparingImage] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [remainingOnboarding, setRemainingOnboarding] = useState<number | null>(
     ONBOARDING_DAILY_LIMIT
   );
@@ -369,6 +426,11 @@ export function AjudaIAClient({
   }
 
   const service7Pref = integrations.ai_service_preferences?.assistant_chat;
+  const hasAnyOwnKey = Boolean(
+    integrations.has_gemini_key ||
+      integrations.has_openai_key ||
+      integrations.has_anthropic_key
+  );
   const activeClientKeyLabel = service7Pref
     ? `${service7Pref.provider} · ${service7Pref.model}`
     : integrations.has_gemini_key
@@ -379,17 +441,53 @@ export function AjudaIAClient({
           ? `Anthropic Claude (${integrations.anthropic_key_mask || "Ativa"})`
           : "Sua Chave de IA";
 
+  async function handleSelectEphemeralImage(file: File | null | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setChatError("Selecione apenas uma imagem/print (PNG, JPG ou WebP).");
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setChatError("Imagem muito grande. Envie um arquivo de até 12 MB.");
+      return;
+    }
+    setChatError(null);
+    setPreparingImage(true);
+    try {
+      const prepared = await compressEphemeralImage(file);
+      setAttachedImage(prepared);
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : "Não foi possível ler a imagem."
+      );
+    } finally {
+      setPreparingImage(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
   async function handleSendQuestion(customPrompt?: string) {
-    const text = (customPrompt ?? input).trim();
-    if (!text || sending) return;
+    const rawText = (customPrompt ?? input).trim();
+    const currentAttachment = customPrompt ? null : attachedImage;
+    if ((!rawText && !currentAttachment) || sending) return;
+
+    const text =
+      rawText ||
+      "Analise este print/imagem e me ajude a resolver o que aparece na tela.";
 
     setChatError(null);
-    if (!customPrompt) setInput("");
+    if (!customPrompt) {
+      setInput("");
+      setAttachedImage(null);
+    }
 
     const userMsg: AssistantChatMessage = {
       id: `usr-${Date.now()}`,
       role: "user",
       content: text,
+      ...(currentAttachment
+        ? { ephemeralImagePreview: currentAttachment.dataUrl }
+        : {}),
       createdAt: new Date().toISOString(),
     };
 
@@ -404,6 +502,9 @@ export function AjudaIAClient({
         body: JSON.stringify({
           companyId,
           message: text,
+          ...(currentAttachment
+            ? { image: { dataUrl: currentAttachment.dataUrl } }
+            : {}),
           history: messages.slice(-12).map((m) => ({
             role: m.role,
             content: m.content,
@@ -724,6 +825,19 @@ export function AjudaIAClient({
                       {msg.providerLabel}
                     </div>
                   )}
+                {msg.ephemeralImagePreview && (
+                  <div className="mb-2 space-y-1">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={msg.ephemeralImagePreview}
+                      alt="Print temporário enviado na pergunta"
+                      className="max-h-40 w-auto rounded-lg border border-white/30 object-contain"
+                    />
+                    <span className="block text-[9px] font-semibold opacity-80">
+                      Print temporário (não salvo no sistema nem no R2)
+                    </span>
+                  </div>
+                )}
                 <div className="whitespace-pre-line">{msg.content}</div>
 
                 {/* Botão de navegação sugerida (apenas quando já dentro do sistema) */}
@@ -802,7 +916,61 @@ export function AjudaIAClient({
         </div>
       )}
 
-      {/* Formulário de pergunta (suporta colar prompts completos multilinha) */}
+      {/* Aviso de consumo de tokens + valores médios aproximados */}
+      <div className="border-t border-amber-200/80 bg-amber-50/70 px-3 py-1.5 text-[10px] leading-snug text-amber-950">
+        {hasAnyOwnKey ? (
+          <span>
+            <strong>Aviso de tokens (valores aproximados):</strong> usa sua
+            chave própria e consome créditos/tokens. Texto simples:{" "}
+            <strong>~US$ 0,0002 a US$ 0,001</strong>/pergunta (~R$ 0,001–0,006) ·
+            Com print/imagem: <strong>~US$ 0,001 a US$ 0,005</strong>/envio{" "}
+            <em>(3× a 10× mais tokens que texto)</em>.
+          </span>
+        ) : (
+          <span>
+            <strong>Modo Onboarding:</strong> perguntas grátis hoje (
+            {remainingOnboarding ?? ONBOARDING_DAILY_LIMIT}/
+            {ONBOARDING_DAILY_LIMIT}). Após ativar sua chave, consome tokens{" "}
+            <em>
+              (média aprox.: ~US$ 0,0002–0,001 texto · ~US$ 0,001–0,005 com
+              print/imagem)
+            </em>
+            .
+          </span>
+        )}
+      </div>
+
+      {/* Preview da imagem temporária + aviso de gasto de tokens */}
+      {attachedImage && (
+        <div className="flex items-start gap-2.5 border-t border-amber-200 bg-amber-50/90 px-3 py-2">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={attachedImage.dataUrl}
+            alt={attachedImage.name}
+            className="h-12 w-12 shrink-0 rounded-lg border border-amber-300 bg-white object-cover"
+          />
+          <div className="min-w-0 flex-1 text-[10px] leading-snug text-amber-950">
+            <p className="truncate font-extrabold">
+              Print anexado: {attachedImage.name}
+            </p>
+            <p className="mt-0.5">
+              ⚠️ <strong>Gasto extra de tokens:</strong> enviar imagem consome
+              mais tokens (média aprox. <strong>US$ 0,001 a US$ 0,005</strong>).
+              Uso momentâneo apenas agora —{" "}
+              <strong>não é salva no sistema nem no R2</strong>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAttachedImage(null)}
+            className="shrink-0 rounded-lg border border-amber-300 bg-white px-2 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+          >
+            Remover
+          </button>
+        </div>
+      )}
+
+      {/* Formulário de pergunta (suporta colar prompts multilinha e prints com Ctrl+V) */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -810,23 +978,56 @@ export function AjudaIAClient({
         }}
         className="flex items-end gap-2 border-t border-slate-200 bg-white p-3"
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          className="hidden"
+          onChange={(e) =>
+            void handleSelectEphemeralImage(e.target.files?.[0] || null)
+          }
+        />
+        <button
+          type="button"
+          disabled={sending || preparingImage}
+          onClick={() => fileInputRef.current?.click()}
+          title="Anexar print temporário (aviso: enviar imagem consome ~3x a 10x mais tokens; não salva no sistema nem no R2)"
+          className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
+        >
+          {preparingImage ? "..." : "📷"}
+        </button>
         <textarea
           rows={2}
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          onPaste={(e) => {
+            const items = e.clipboardData?.items;
+            if (!items) return;
+            for (let i = 0; i < items.length; i++) {
+              const item = items[i];
+              if (item.type.startsWith("image/")) {
+                const file = item.getAsFile();
+                if (file) {
+                  e.preventDefault();
+                  void handleSelectEphemeralImage(file);
+                  break;
+                }
+              }
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               void handleSendQuestion();
             }
           }}
-          placeholder="Pergunte, peça um novo prompt ou cole o seu prompt para revisar..."
+          placeholder="Pergunte, cole um print (Ctrl+V) ou peça um prompt..."
           maxLength={12000}
           className="min-w-0 flex-1 resize-y rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
         />
         <button
           type="submit"
-          disabled={sending || !input.trim()}
+          disabled={sending || preparingImage || (!input.trim() && !attachedImage)}
           className="shrink-0 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-50"
         >
           Enviar

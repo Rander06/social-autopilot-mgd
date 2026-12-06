@@ -106,6 +106,60 @@ interface ConversationTurn {
   content: string;
 }
 
+interface EphemeralImageInput {
+  mimeType: "image/jpeg" | "image/png" | "image/webp" | "image/gif";
+  base64: string;
+  dataUrl: string;
+}
+
+const ALLOWED_IMAGE_MIME = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+
+function parseEphemeralImage(raw: unknown): {
+  image: EphemeralImageInput | null;
+  error?: string;
+} {
+  if (!raw) return { image: null };
+  if (typeof raw !== "object") {
+    return { image: null, error: "Formato de imagem inválido." };
+  }
+  const dataUrl =
+    typeof (raw as { dataUrl?: unknown }).dataUrl === "string"
+      ? (raw as { dataUrl: string }).dataUrl.trim()
+      : "";
+  if (!dataUrl) return { image: null };
+
+  const match = dataUrl.match(
+    /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/i
+  );
+  if (!match) {
+    return {
+      image: null,
+      error: "Envie apenas imagem JPG, PNG, WebP ou GIF.",
+    };
+  }
+  const mimeType = match[1].toLowerCase() as EphemeralImageInput["mimeType"];
+  if (!ALLOWED_IMAGE_MIME.has(mimeType)) {
+    return {
+      image: null,
+      error: "Tipo de imagem não suportado.",
+    };
+  }
+  const base64 = match[2];
+  // Limite de ~4.5 MB base64 (~3.3 MB binário) para envio rápido e seguro
+  if (base64.length > 4_800_000) {
+    return {
+      image: null,
+      error: "Imagem muito grande. Reduza ou recorte o print (máx. 3 MB).",
+    };
+  }
+  return { image: { mimeType, base64, dataUrl } };
+}
+
 function buildNormalizedConversationTurns(
   history: unknown,
   currentMessage: string
@@ -148,6 +202,7 @@ async function runGeminiAssistant(params: {
   preferredModel?: string | null;
   systemPrompt: string;
   turns: ConversationTurn[];
+  currentImage?: EphemeralImageInput | null;
 }): Promise<{ text: string; modelUsed: string }> {
   const ai = new GoogleGenAI({ apiKey: params.apiKey });
   const explicit = params.preferredModel?.trim();
@@ -163,10 +218,25 @@ async function runGeminiAssistant(params: {
       "gemini-3.5-flash-lite",
     ])
   );
-  const geminiContents = params.turns.map((t) => ({
-    role: t.role === "assistant" ? ("model" as const) : ("user" as const),
-    parts: [{ text: t.content }],
-  }));
+  const geminiContents = params.turns.map((t, idx) => {
+    const isLastUser = idx === params.turns.length - 1 && t.role === "user";
+    const parts: Array<
+      | { text: string }
+      | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: t.content }];
+    if (isLastUser && params.currentImage) {
+      parts.push({
+        inlineData: {
+          mimeType: params.currentImage.mimeType,
+          data: params.currentImage.base64,
+        },
+      });
+    }
+    return {
+      role: t.role === "assistant" ? ("model" as const) : ("user" as const),
+      parts,
+    };
+  });
   let lastErr: Error | null = null;
 
   for (const model of models) {
@@ -201,6 +271,7 @@ async function runOpenAIAssistant(params: {
   preferredModel?: string | null;
   systemPrompt: string;
   turns: ConversationTurn[];
+  currentImage?: EphemeralImageInput | null;
 }): Promise<{ text: string; modelUsed: string }> {
   const explicit = params.preferredModel?.trim();
   const normalizedExplicit = explicit
@@ -210,6 +281,22 @@ async function runOpenAIAssistant(params: {
     normalizedExplicit && normalizedExplicit.startsWith("gpt-")
       ? normalizedExplicit
       : defaultModelForTextProvider("OPENAI");
+  const openAiMessages = params.turns.map((t, idx) => {
+    const isLastUser = idx === params.turns.length - 1 && t.role === "user";
+    if (isLastUser && params.currentImage) {
+      return {
+        role: t.role,
+        content: [
+          { type: "text", text: t.content },
+          {
+            type: "image_url",
+            image_url: { url: params.currentImage.dataUrl, detail: "auto" },
+          },
+        ],
+      };
+    }
+    return { role: t.role, content: t.content };
+  });
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -222,10 +309,10 @@ async function runOpenAIAssistant(params: {
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: params.systemPrompt },
-        ...params.turns.map((t) => ({ role: t.role, content: t.content })),
+        ...openAiMessages,
       ],
     }),
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(25_000),
   });
 
   const data = (await res.json()) as {
@@ -245,6 +332,7 @@ async function runClaudeAssistant(params: {
   preferredModel?: string | null;
   systemPrompt: string;
   turns: ConversationTurn[];
+  currentImage?: EphemeralImageInput | null;
 }): Promise<{ text: string; modelUsed: string }> {
   const explicit = params.preferredModel?.trim();
   const normalizedExplicit = explicit
@@ -254,6 +342,26 @@ async function runClaudeAssistant(params: {
     normalizedExplicit && normalizedExplicit.startsWith("claude-")
       ? normalizedExplicit
       : defaultModelForTextProvider("CLAUDE");
+  const claudeMessages = params.turns.map((t, idx) => {
+    const isLastUser = idx === params.turns.length - 1 && t.role === "user";
+    if (isLastUser && params.currentImage) {
+      return {
+        role: t.role,
+        content: [
+          {
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: params.currentImage.mimeType,
+              data: params.currentImage.base64,
+            },
+          },
+          { type: "text", text: t.content },
+        ],
+      };
+    }
+    return { role: t.role, content: t.content };
+  });
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -266,9 +374,9 @@ async function runClaudeAssistant(params: {
       max_tokens: 4096,
       temperature: 0.45,
       system: params.systemPrompt,
-      messages: params.turns.map((t) => ({ role: t.role, content: t.content })),
+      messages: claudeMessages,
     }),
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(25_000),
   });
 
   const data = (await res.json()) as {
@@ -293,6 +401,7 @@ export async function POST(request: NextRequest) {
     companyId?: string;
     message?: string;
     history?: Array<{ role?: string; content?: string }>;
+    image?: { dataUrl?: string } | null;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -312,10 +421,22 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const message = typeof body.message === "string" ? body.message.trim() : "";
+  const { image: currentImage, error: imageErr } = parseEphemeralImage(
+    body.image
+  );
+  if (imageErr) {
+    return NextResponse.json({ error: imageErr }, { status: 400 });
+  }
+
+  const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
+  const message =
+    rawMessage ||
+    (currentImage
+      ? "Analise este print/imagem e me ajude a resolver o que aparece na tela."
+      : "");
   if (!message) {
     return NextResponse.json(
-      { error: "Digite sua dúvida ou o que deseja configurar." },
+      { error: "Digite sua dúvida, anexe um print ou informe o que deseja configurar." },
       { status: 400 }
     );
   }
@@ -413,6 +534,7 @@ export async function POST(request: NextRequest) {
         apiKey: platformGeminiKey,
         systemPrompt,
         turns,
+        currentImage,
       });
 
       await appendAuditLog({
@@ -485,6 +607,7 @@ export async function POST(request: NextRequest) {
               preferredModel: candidate.model,
               systemPrompt,
               turns,
+              currentImage,
             })
           : candidate.provider === "OPENAI"
             ? await runOpenAIAssistant({
@@ -492,12 +615,14 @@ export async function POST(request: NextRequest) {
                 preferredModel: candidate.model,
                 systemPrompt,
                 turns,
+                currentImage,
               })
             : await runClaudeAssistant({
                 apiKey: candidate.apiKey,
                 preferredModel: candidate.model,
                 systemPrompt,
                 turns,
+                currentImage,
               });
 
       const parsed = parseAssistantOutput(res.text);

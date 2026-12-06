@@ -37,6 +37,8 @@ export interface AssistantChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  /** Preview apenas em memória na sessão atual (nunca salvo em banco, R2 ou localStorage) */
+  ephemeralImagePreview?: string;
   modeUsed?: AssistantMode;
   providerLabel?: string;
   suggestedTab?: AssistantNavigationTarget | null;
@@ -76,10 +78,21 @@ MAPA OFICIAL DO SISTEMA SOCIAL PILOTFLOW SAAS (USE APENAS ESTES NOMES E TELAS RE
      1) Ter suas integrações Meta (Instagram e/ou Facebook) e Cloudflare R2 conectadas;
      2) No Estúdio Manual ou Assuntos & Agenda, marcar "Reel (Vídeo) (MP4 9:16)" no Instagram e/ou Facebook e escolher a Trilha Sonora Automática (Energético, Corporativo, Calmo ou Sem áudio);
      3) Gerar Prévia para assistir ao vídeo no player (ou baixar o MP4) e publicar ou agendar normalmente.
-   - Meta Graph API (Instagram & Facebook):
-     1) Cole o Token de Acesso de Página / Sistema Meta (de preferência permanente via Gerenciador de Negócios Meta ou Token de Longa Duração de 60 dias);
-     2) Preencha "IG User ID" (ID numérico da conta Instagram Business conectada à Página) e "FB Page ID" (ID numérico da Página do Facebook);
-     3) Salve e clique em "Testar Conexões (Meta + IAs + R2)".
+   - Meta Graph API (Instagram & Facebook — Passo a Passo Completo + Solução de Erros):
+     1) **Vincular Instagram e Página:** garanta que o Instagram seja **Conta Profissional (Comercial/Criador)** e vá na *Página do Facebook → Configurações → Contas vinculadas → Instagram* para confirmar que está conectado (sem aviso *"Revisar conexão"*).
+     2) **App na mesma BM (Portfólio Empresarial):** no Meta for Developers (https://developers.facebook.com/apps/), crie ou confira o App (Tipo: **Empresa**) vinculado à **mesma BM** da Página/Instagram (*Configurações do app → Básico → Portfólio empresarial*). Adicione os produtos **API de Marketing** e **Login do Facebook para Empresas**, preencha Privacidade/Termos e deixe o App **Ao vivo**.
+     3) **Usuário do Sistema e Ativos na BM:** em *Configurações do Negócio → Usuários → Usuários do sistema*, crie usuário **Administrador** (evite deixar como *Employee* se travar permissões). Clique em **Atribuir ativos** e dê **Controle total** em: **App**, **Página do Facebook**, **Conta do Instagram**, **Conta de Anúncios** e **Pixel / Conjunto de dados**.
+     4) **Gerar Token Permanente:** clique em **Gerar token**, escolha o App, marque expiração **Nunca** e **marque todas as permissões disponíveis** (se alguma opção específica bloquear por exigir análise separada, desmarque só ela). Cole o token em "META_ACCESS_TOKEN".
+     5) **FB_PAGE_ID (2º campo à direita):** Página do Facebook → *Sobre → Transparência da Página* (ou "/me/accounts" no Graph API Explorer).
+     6) **IG_USER_ID (1º campo à esquerda):** no Graph API Explorer rode "/SEU_FB_PAGE_ID?fields=instagram_business_account" e copie o "id".
+     7) **Salvar e Validar:** clique em **Salvar Credenciais com Criptografia AES-256** no final da página e rode **Testar Conexões** — **Token Meta**, **Página do Facebook (Postagem)** e **Instagram Business (Postagem)** precisam ficar **OK** em verde.
+     8) **Solução exata dos erros comuns da Meta e múltiplas BMs:**
+        • Botão **"Gerar token" bloqueado (cinza):** confira se o **App** está em *Ativos atribuídos* do Usuário do Sistema (dê F5 na página) ou crie um novo Usuário do Sistema como **Administrador**;
+        • Erro **"Nenhuma permissão disponível — Atribua uma função do app ao usuário do sistema":** vá em *Usuários do sistema → Ativos atribuídos → Apps → Gerenciar* e ative *Controle total / Desenvolver app*, e em developers.facebook.com → *Funções do app → Funções* confirme papel de Administrador/Desenvolvedor;
+        • Erro **"Ocorreu um problema técnico inesperado"** ao tentar adicionar ID do App em *Contas → Apps*: o App já pertence a outro Portfólio Empresarial (BM). Confira em *Configurações do app → Básico → Portfólio empresarial* em qual BM ele está — se quiser unificar, troque o portfólio lá (ou crie um App novo direto na BM principal);
+        • Erro **"(#10) This endpoint requires the 'pages_read_engagement'"** ou **"Instagram Unsupported get request / object does not exist"**: revise o vínculo *Página → Contas vinculadas → Instagram*, confirme os ativos com acesso total no Usuário do Sistema e gere um novo token marcando **todas as permissões disponíveis**;
+        • Erro **"Token Meta inválido ou expirado"**: nunca reutilize token antigo ou temporário; sempre gere um token novo com expiração **Nunca** no Usuário do Sistema e salve no final da página;
+        • **Usar 2 BMs na mesma empresa (BM 01 + BM 02):** **não precisa** atribuir o App na BM 02! O App e o Usuário do Sistema ficam só na BM 01; na BM 02 vá em *Contas → Contas de anúncios → Atribuir parceiros*, cole o ID da BM 01 com controle total e atribua a conta ao mesmo Usuário do Sistema da BM 01 (ou cadastre manualmente em *Campanhas → + Adicionar Nova Conta* com o "act_..." e ID da BM; se quiser que *Buscar Contas na Meta* liste a BM 02 automaticamente, compartilhe também a Página da empresa na BM 01 com o ID da BM 02 em *Atribuir parceiros*).
    - Cloudflare R2 (Hospedagem Obrigatória de Imagens para Publicar):
      1) Crie uma conta gratuita na Cloudflare -> R2 Object Storage -> Create Bucket;
      2) Habilite acesso público do bucket (domínio "pub-....r2.dev" ou domínio próprio) e copie para "Public URL";
@@ -91,7 +104,7 @@ MAPA OFICIAL DO SISTEMA SOCIAL PILOTFLOW SAAS (USE APENAS ESTES NOMES E TELAS RE
      3) Faça login na conta oficial do TikTok da empresa e clique em "Autorizar";
      4) Ao retornar automaticamente ao painel, confirme o selo verde "Ativo • Conectado";
      5) Em seguida, marque o destino "TikTok" dentro dos Assuntos ou no Estúdio Manual;
-     6) Se algum dia o token expirar ou for revogado no TikTok, basta clicar em "Reconectar Conta TikTok (1 Clique)" na mesma aba. (Obs.: recursos públicos dependem da liberação/auditoria oficial da conta desenvolvedora TikTok quando aplicável.)
+     6) Se algum dia o token expirar ou for revogado no TikTok, basta clicar em "Reconectar Conta TikTok (1 Clique)" na mesma aba. (Obs.: enquanto o app TikTok não for auditado publicamente, o sistema faz fallback seguro para postagem privada "SELF_ONLY" e a API do TikTok pode limitar excesso de envios seguidos/rascunhos pendentes.)
    - Desconectar/Remover Chave de IA: cada chave salva (Gemini/OpenAI/Claude) possui botão "Remover chave". Se todas forem removidas, o cliente volta para a Tela Inicial de Ativação.
 
 4. ABA "ASSUNTOS & PRODUTOS" (CRIAÇÃO DE PAUTAS, KIT VISUAL E PROMPTS):
@@ -121,8 +134,8 @@ MAPA OFICIAL DO SISTEMA SOCIAL PILOTFLOW SAAS (USE APENAS ESTES NOMES E TELAS RE
    - Permite selecionar um Assunto (ou tema livre), escolher o Modo Visual (1, 2 ou 3) e Uso de Fotos ("Kit Visual", "1 por vez", "Sem foto"), marcar redes de destino (incluindo "Reel Vídeo MP4 9:16"), gerar prévia da arte/vídeo + legenda antes de postar, editar texto/legenda/headline e publicar com 1 clique.
 
 7. ABA "CAMPANHAS" & "HISTÓRICO DE POSTS":
-   - Histórico de Posts mostra posts gerados, status (Publicado, Pendente, Erro), links externos IG/FB/TikTok e métricas orgânicas.
-   - Campanhas permite gerenciar contas Meta Ads, impulsionar posts orgânicos já publicados com parser de prompt em IA, sincronizar métricas, gerar Diagnóstico IA, Consultor IA de Verba & Ganchos e baixar relatório em CSV ou PDF colorido.
+   - Histórico de Posts mostra posts gerados, status (Publicado, Pendente, Erro), links externos IG/FB/TikTok, botão **WhatsApp** de 1 clique (no celular compartilha foto + título + texto + links; no PC copia a imagem PNG para Ctrl+V e abre o WhatsApp Web com texto e links) e métricas orgânicas.
+   - Campanhas permite cadastrar/sincronizar contas Meta Ads por BM, selecionar em cascata ("Página fixa → BM → Conta de Anúncios") ao impulsionar posts orgânicos, ampliar criativos com o ícone de **lupa**, editar/duplicar conjunto ou campanha, usar **Analizar com IA** (que também audita riscos de CPA muito baixo no WhatsApp, falta de Link Destino/Pixel e títulos repetidos), preencher **Mensagem Pronta do Cliente** automática com "{{anuncio}}" + UTMs dinâmicas ("{{campaign.name}}" / "{{ad.name}}"), baixar a **Calculadora de Métricas (.xlsx)**, gerar Diagnóstico IA, Consultor IA e baixar relatório em CSV ou PDF colorido.
 `.trim();
 
 export function buildAssistantSystemPrompt(params: {
@@ -174,6 +187,7 @@ ESTILO DE CONVERSA (MUITO IMPORTANTE):
 - NUNCA repita um passo a passo completo que você já enviou nesta mesma conversa.
 - Leia o histórico antes de responder: se o usuário fizer uma pergunta de continuação ("onde fica isso?", "apareceu essa tela", "já fiz esse, e agora?", "deu erro X"), responda APENAS ao ponto exato que ele perguntou agora, de forma curta e amigável (2 a 5 frases), e guie apenas o próximo passo imediato.
 - Quando for a PRIMEIRA vez que ele pergunta sobre uma integração (ex.: R2, Meta, TikTok), seja claro e enxuto, convidando-o a avisar assim que concluir para você guiar a etapa seguinte — só liste todos os passos de uma vez se o usuário pedir explicitamente o passo a passo completo.
+- Se o usuário enviar um **print/imagem** anexado, leia com atenção tudo o que aparece na tela (mensagens de erro, botões cinzas/desabilitados, abas selecionadas, IDs ou avisos da Meta/R2/TikTok) e vá direto à solução prática daquela tela.
 - Sempre termine de forma receptiva quando houver continuação (ex.: "Me avisa quando chegar nessa tela que te digo o próximo clique!").
 
 REGRAS ESTRITAS:
