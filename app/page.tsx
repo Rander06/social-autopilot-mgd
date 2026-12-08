@@ -5138,9 +5138,23 @@ export default function SaasAppPage() {
       }
     }
 
+    const baseTitle = draft.title.trim() || "Novo Assunto";
+    const existingTitleSet = new Set(
+      workspace.topics.map((t) => t.title.trim().toLowerCase())
+    );
+    let resolvedTitle = baseTitle;
+    if (existingTitleSet.has(resolvedTitle.toLowerCase())) {
+      resolvedTitle = `${baseTitle} (Cópia IA)`;
+      let counter = 2;
+      while (existingTitleSet.has(resolvedTitle.toLowerCase())) {
+        resolvedTitle = `${baseTitle} (Cópia IA ${counter})`;
+        counter += 1;
+      }
+    }
+
     setEditingTopicId(null);
     setTopicCategoryName(resolvedCategoryName);
-    setTopicTitle(draft.title);
+    setTopicTitle(resolvedTitle);
     setTopicPrompt(draft.prompt_instructions);
     setTopicPrice(draft.offer_price || "");
     setViewScope("client");
@@ -5148,7 +5162,10 @@ export default function SaasAppPage() {
     focusTopicEditor();
     setGlobalNotice({
       type: "success",
-      text: `Assunto "${draft.title}" preenchido na categoria "${resolvedCategoryName}"! Revise os horários e clique em Salvar Assunto.`,
+      text:
+        resolvedTitle !== baseTitle
+          ? `Assunto preenchido como "${resolvedTitle}" (diferenciado do existente) na categoria "${resolvedCategoryName}". Revise os horários e clique em Salvar Assunto.`
+          : `Assunto "${resolvedTitle}" preenchido na categoria "${resolvedCategoryName}"! Revise os horários e clique em Salvar Assunto.`,
     });
   }
 
@@ -7537,6 +7554,41 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                   <h3 className="break-words text-sm font-extrabold leading-snug text-slate-900">
                                     {t.title}
                                   </h3>
+
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-400">
+                                    <span>
+                                      Criado em{" "}
+                                      {new Date(t.created_at).toLocaleString(
+                                        "pt-BR",
+                                        {
+                                          day: "2-digit",
+                                          month: "2-digit",
+                                          year: "numeric",
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        }
+                                      )}
+                                    </span>
+                                    {t.last_posted_at && (
+                                      <span>
+                                        • Último post:{" "}
+                                        {new Date(
+                                          t.last_posted_at
+                                        ).toLocaleString("pt-BR", {
+                                          day: "2-digit",
+                                          month: "2-digit",
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        })}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {t.prompt_instructions?.trim() && (
+                                    <p className="line-clamp-2 break-words rounded-lg bg-slate-50 px-2 py-1 text-[11px] leading-snug text-slate-500">
+                                      {t.prompt_instructions.trim()}
+                                    </p>
+                                  )}
 
                                   <p className="break-words text-xs text-slate-600">
                                     Dias:{" "}
