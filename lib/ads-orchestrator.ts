@@ -14,6 +14,7 @@ import {
   normalizeAdAccountId,
   normalizeFbObjectStoryId,
 } from "./meta-ads";
+import { formatMetaRejectionReasonPtBr } from "./ads-report-helpers";
 import {
   appendAuditLog,
   createAdCampaignAdRecord,
@@ -1773,6 +1774,135 @@ function mapMetaEntityStatus(
   return null;
 }
 
+function normalizeMetaEffectiveStatus(effectiveStatus?: unknown): string {
+  return String(effectiveStatus || "").trim().toUpperCase();
+}
+
+function isFlaggedMetaAdEffectiveStatus(eff: string): boolean {
+  return eff === "DISAPPROVED" || eff === "WITH_ISSUES";
+}
+
+function collectFeedbackStrings(node: unknown, out: string[], depth = 0): void {
+  if (!node || depth > 4) return;
+  if (typeof node === "string") {
+    const clean = node.trim();
+    if (clean && !out.includes(clean)) out.push(clean);
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      if (item && typeof item === "object") {
+        const rec = item as Record<string, unknown>;
+        const summary =
+          typeof rec.error_summary === "string" ? rec.error_summary.trim() : "";
+        const message =
+          typeof rec.error_message === "string" ? rec.error_message.trim() : "";
+        const combined =
+          summary && message && summary !== message
+            ? `${summary}: ${message}`
+            : summary || message;
+        if (combined && !out.includes(combined)) {
+          out.push(combined);
+        }
+        continue;
+      }
+      collectFeedbackStrings(item, out, depth + 1);
+    }
+    return;
+  }
+  if (typeof node === "object") {
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (typeof v === "string") {
+        const cleanV = v.trim();
+        if (cleanV) {
+          const line = k && !/^\d+$/.test(k) ? `${k}: ${cleanV}` : cleanV;
+          if (!out.includes(line)) out.push(line);
+        }
+      } else {
+        collectFeedbackStrings(v, out, depth + 1);
+      }
+    }
+  }
+}
+
+function extractMetaAdIssueMessage(
+  eff: string,
+  feedbackMeta?: Record<string, unknown>
+): string | null {
+  if (!isFlaggedMetaAdEffectiveStatus(eff)) return null;
+  const reasons: string[] = [];
+  if (feedbackMeta) {
+    collectFeedbackStrings(feedbackMeta.ad_review_feedback, reasons);
+    collectFeedbackStrings(feedbackMeta.issues_info, reasons);
+  }
+  if (reasons.length > 0) {
+    return formatMetaRejectionReasonPtBr(reasons.slice(0, 3).join(" | "));
+  }
+  return eff === "DISAPPROVED"
+    ? "Anúncio rejeitado pela política da Meta Ads."
+    : "Anúncio com alerta ou restrição na Meta Ads.";
+}
+
+function resolveRemoteAdStatusAndMeta(params: {
+  status?: unknown;
+  effectiveStatus?: unknown;
+  feedbackMeta?: Record<string, unknown>;
+}): {
+  status: AdCampaignAdRecord["status"] | null;
+  metaEffectiveStatus: string | null;
+  errorMessage: string | null;
+} {
+  const eff = normalizeMetaEffectiveStatus(params.effectiveStatus);
+  if (eff === "DISAPPROVED") {
+    return {
+      status: "ERROR",
+      metaEffectiveStatus: "DISAPPROVED",
+      errorMessage: extractMetaAdIssueMessage(eff, params.feedbackMeta),
+    };
+  }
+  const baseStatus = mapMetaEntityStatus(params.status, params.effectiveStatus);
+  if (eff === "WITH_ISSUES") {
+    return {
+      status: baseStatus,
+      metaEffectiveStatus: "WITH_ISSUES",
+      errorMessage: extractMetaAdIssueMessage(eff, params.feedbackMeta),
+    };
+  }
+  return {
+    status: baseStatus,
+    metaEffectiveStatus:
+      eff === "PENDING_REVIEW" || eff === "IN_PROCESS" ? eff : null,
+    errorMessage: null,
+  };
+}
+
+async function fetchFlaggedMetaAdFeedback(
+  metaAds: MetaAdsService,
+  adIds: string[]
+): Promise<Record<string, Record<string, unknown>>> {
+  const uniqueIds = Array.from(new Set(adIds.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return {};
+  try {
+    const primary = await metaAds.fetchEntitiesMetadata(
+      uniqueIds,
+      "id,ad_review_feedback,issues_info",
+      { locale: "pt_BR" }
+    );
+    if (Object.keys(primary).length > 0) return primary;
+  } catch {
+    // tenta fallback somente com ad_review_feedback caso issues_info falhe
+  }
+  try {
+    return await metaAds.fetchEntitiesMetadata(
+      uniqueIds,
+      "id,ad_review_feedback",
+      { locale: "pt_BR" }
+    );
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Módulo 3 (equiv. meta-metrics-fetcher): coleta insights nas janelas 4d, 7d, 14d e 30d,
  * sincroniza alterações feitas no Gerenciador da Meta, aplica decide() e executa auto-pause.
@@ -1850,6 +1980,17 @@ export class MetricsFetcherWorker {
           ),
         ]);
 
+        const flaggedExistingAdIds = existingAdIds.filter((id) => {
+          const eff = normalizeMetaEffectiveStatus(
+            existingAdMeta[id]?.effective_status
+          );
+          return isFlaggedMetaAdEffectiveStatus(eff);
+        });
+        const existingAdFeedback = await fetchFlaggedMetaAdFeedback(
+          metaAds,
+          flaggedExistingAdIds
+        );
+
         for (const cmp of syncableCampaigns) {
           const rCamp = cmp.meta_campaign_id
             ? campaignMeta[cmp.meta_campaign_id]
@@ -1905,7 +2046,9 @@ export class MetricsFetcherWorker {
 
             const adPatch: Partial<{
               ad_name: string;
-              status: "ACTIVE" | "PAUSED" | "ARCHIVED";
+              status: AdCampaignAdRecord["status"];
+              error_message: string | null;
+              last_insights_json: AdInsightsSnapshot;
             }> = {};
             const remoteAdName =
               typeof rAd.name === "string" ? rAd.name.trim() : "";
@@ -1913,13 +2056,36 @@ export class MetricsFetcherWorker {
               adPatch.ad_name = remoteAdName;
               ch.ad_name = remoteAdName;
             }
-            const mappedAdStatus = mapMetaEntityStatus(
-              rAd.status,
-              rAd.effective_status
-            );
-            if (mappedAdStatus && mappedAdStatus !== ch.status) {
-              adPatch.status = mappedAdStatus;
-              ch.status = mappedAdStatus;
+            const resolvedAd = resolveRemoteAdStatusAndMeta({
+              status: rAd.status,
+              effectiveStatus: rAd.effective_status,
+              feedbackMeta: existingAdFeedback[ch.meta_ad_id],
+            });
+            if (resolvedAd.status && resolvedAd.status !== ch.status) {
+              adPatch.status = resolvedAd.status;
+              ch.status = resolvedAd.status;
+            }
+            const currentMetaEff =
+              ch.last_insights_json?.meta_effective_status ?? null;
+            if (resolvedAd.metaEffectiveStatus !== currentMetaEff) {
+              const nextInsightsJson: AdInsightsSnapshot = {
+                ...(ch.last_insights_json || {}),
+                meta_effective_status: resolvedAd.metaEffectiveStatus,
+              };
+              adPatch.last_insights_json = nextInsightsJson;
+              ch.last_insights_json = nextInsightsJson;
+            }
+            if (resolvedAd.errorMessage !== null) {
+              if (resolvedAd.errorMessage !== (ch.error_message || null)) {
+                adPatch.error_message = resolvedAd.errorMessage;
+                ch.error_message = resolvedAd.errorMessage;
+              }
+            } else if (
+              ch.error_message &&
+              ch.status !== "ERROR"
+            ) {
+              adPatch.error_message = null;
+              ch.error_message = null;
             }
             if (Object.keys(adPatch).length > 0) {
               await updateAdCampaignAdRecord(ch.id, adPatch);
@@ -2001,11 +2167,16 @@ export class MetricsFetcherWorker {
                   continue;
                 }
 
-                const rStatus = mapMetaEntityStatus(
-                  rAd.status,
-                  rAd.effective_status
-                );
-                if (rStatus === "ARCHIVED") continue;
+                const rEff = normalizeMetaEffectiveStatus(rAd.effective_status);
+                const rFeedback = isFlaggedMetaAdEffectiveStatus(rEff)
+                  ? await fetchFlaggedMetaAdFeedback(metaAds, [rAd.id])
+                  : {};
+                const resolvedImport = resolveRemoteAdStatusAndMeta({
+                  status: rAd.status,
+                  effectiveStatus: rAd.effective_status,
+                  feedbackMeta: rFeedback[rAd.id],
+                });
+                if (resolvedImport.status === "ARCHIVED") continue;
 
                 const imported = await createAdCampaignAdRecord({
                   campaign_id: cmp.id,
@@ -2023,8 +2194,23 @@ export class MetricsFetcherWorker {
                   meta_ad_id: rAd.id,
                   meta_adset_id: rSet.id,
                   adset_name: rSet.name,
-                  status: rStatus === "ACTIVE" ? "ACTIVE" : "PAUSED",
+                  status:
+                    resolvedImport.status === "ERROR"
+                      ? "ERROR"
+                      : resolvedImport.status === "ACTIVE"
+                        ? "ACTIVE"
+                        : "PAUSED",
+                  error_message: resolvedImport.errorMessage,
                 });
+                if (resolvedImport.metaEffectiveStatus) {
+                  const importedSnap: AdInsightsSnapshot = {
+                    meta_effective_status: resolvedImport.metaEffectiveStatus,
+                  };
+                  await updateAdCampaignAdRecord(imported.id, {
+                    last_insights_json: importedSnap,
+                  });
+                  imported.last_insights_json = importedSnap;
+                }
                 children.push(imported);
                 byMetaAdId.set(rAd.id, imported);
                 adsByCampaign.set(cmp.id, children);
@@ -2204,14 +2390,21 @@ export class MetricsFetcherWorker {
                 }
               }
 
+              const mergedAdInsights: AdInsightsSnapshot = {
+                ...adSnap,
+                creative_fatigue: adDecision.creativeFatigue,
+                ...(ch.last_insights_json?.meta_effective_status !== undefined
+                  ? {
+                      meta_effective_status:
+                        ch.last_insights_json.meta_effective_status,
+                    }
+                  : {}),
+              };
               await updateAdCampaignAdRecord(ch.id, {
                 status: effectiveAdStatus,
                 last_verdict: adDecision.verdict,
                 last_verdict_reason: adDecision.reason,
-                last_insights_json: {
-                  ...adSnap,
-                  creative_fatigue: adDecision.creativeFatigue,
-                },
+                last_insights_json: mergedAdInsights,
                 last_insights_at: nowIso,
               });
 

@@ -39,12 +39,15 @@ import {
   buildTopicMetaMap,
   CampaignAdSetGroup,
   extractRangeMetrics,
+  formatAdStatusBadgeLabel,
+  formatMetaRejectionReasonPtBr,
   getEntityCardSurfaceClass,
   getEntityStatusBadgeClass,
   getLocalIsoDate,
   getPostCategoryKey,
   getPostSpecificTopicKey,
   getPostTopicDisplay,
+  isAdRejected,
   resolveDateRangeMeta,
   verdictBadgeClass,
 } from "@/lib/ads-report-helpers";
@@ -7318,6 +7321,13 @@ export function CampaignsPanel({
               const activeAdsCount = (cmp.ads || []).filter(
                 (a) => a.status !== "ARCHIVED"
               ).length;
+              const rejectedAdsCount = (cmp.ads || []).filter((a) =>
+                isAdRejected(
+                  a.status,
+                  a.last_insights_json?.meta_effective_status,
+                  a.error_message
+                )
+              ).length;
 
               return (
                 <div
@@ -7446,7 +7456,11 @@ export function CampaignsPanel({
                         <span className="font-bold text-indigo-600">
                           {isCampaignExpanded
                             ? "Encolher ▲"
-                            : `Estender conjuntos (${adSetGroups.length}) e anúncios (${activeAdsCount}) ▼`}
+                            : `Estender conjuntos (${adSetGroups.length}) e anúncios (${activeAdsCount}${
+                                rejectedAdsCount > 0
+                                  ? ` • ${rejectedAdsCount} rejeitado${rejectedAdsCount > 1 ? "s" : ""}`
+                                  : ""
+                              }) ▼`}
                         </span>
                       </p>
                     </button>
@@ -7689,8 +7703,15 @@ export function CampaignsPanel({
 
                       {adSetGroups.length > 0 && (
                         <div className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3">
-                          <p className="text-[11px] font-extrabold text-slate-700">
-                            Conjuntos ({adSetGroups.length}) &amp; Anúncios ({activeAdsCount})
+                          <p className="flex flex-wrap items-center gap-1.5 text-[11px] font-extrabold text-slate-700">
+                            <span>
+                              Conjuntos ({adSetGroups.length}) &amp; Anúncios ({activeAdsCount})
+                            </span>
+                            {rejectedAdsCount > 0 && (
+                              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-extrabold text-rose-800">
+                                {rejectedAdsCount} anúncio{rejectedAdsCount > 1 ? "s" : ""} rejeitado{rejectedAdsCount > 1 ? "s" : ""}
+                              </span>
+                            )}
                           </p>
                           <div className="min-w-0 max-w-full divide-y divide-violet-200/70 overflow-hidden rounded-xl border border-violet-200/80 bg-white">
                             {adSetGroups.map((grp) => {
@@ -7895,6 +7916,20 @@ export function CampaignsPanel({
                                               const isAdExpanded = Boolean(
                                                 expandedAdIds[ad.id]
                                               );
+                                              const adMetaEff =
+                                                ad.last_insights_json
+                                                  ?.meta_effective_status ?? null;
+                                              const adRejected = isAdRejected(
+                                                ad.status,
+                                                adMetaEff,
+                                                ad.error_message
+                                              );
+                                              const adStatusLabel =
+                                                formatAdStatusBadgeLabel(
+                                                  ad.status,
+                                                  adMetaEff,
+                                                  ad.error_message
+                                                );
 
                                               return (
                                                 <div
@@ -7953,10 +7988,11 @@ export function CampaignsPanel({
                                                           </span>
                                                           <span
                                                             className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${getEntityStatusBadgeClass(
-                                                              ad.status
+                                                              ad.status,
+                                                              adMetaEff
                                                             )}`}
                                                           >
-                                                            {ad.status}
+                                                            {adStatusLabel}
                                                           </span>
                                                           <span className="min-w-0 max-w-full break-words font-bold text-slate-900">
                                                             {ad.headline ||
@@ -8009,6 +8045,17 @@ export function CampaignsPanel({
                                                               : "Detalhes ▼"}
                                                           </span>
                                                         </p>
+                                                        {adRejected && (
+                                                          <p className="mt-1 rounded bg-rose-100/80 px-2 py-1 text-[10px] font-semibold leading-snug text-rose-800">
+                                                            <strong>
+                                                              Rejeitado pela Meta:
+                                                            </strong>{" "}
+                                                            {formatMetaRejectionReasonPtBr(
+                                                              ad.error_message
+                                                            ) ||
+                                                              "Este anúncio foi reprovado na revisão da Meta Ads."}
+                                                          </p>
+                                                        )}
                                                       </button>
                                                     </div>
 
@@ -8193,8 +8240,14 @@ export function CampaignsPanel({
                                                       )}
                                                       {ad.error_message && (
                                                         <p className="font-bold text-rose-700">
-                                                          Erro:{" "}
-                                                          {ad.error_message}
+                                                          {adRejected
+                                                            ? "Motivo da rejeição:"
+                                                            : "Erro:"}{" "}
+                                                          {adRejected
+                                                            ? formatMetaRejectionReasonPtBr(
+                                                                ad.error_message
+                                                              )
+                                                            : ad.error_message}
                                                         </p>
                                                       )}
                                                     </div>

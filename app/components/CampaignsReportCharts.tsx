@@ -15,6 +15,8 @@ import {
   buildCampaignAdSetGroups,
   buildDateRangeList,
   extractRangeMetrics,
+  formatAdStatusBadgeLabel,
+  formatMetaRejectionReasonPtBr,
   getEntityCardSurfaceClass,
   getEntityStatusBadgeClass,
   getLocalIsoDate,
@@ -72,6 +74,8 @@ interface HierarchyReportRow {
   name: string;
   channel: string;
   status: AdCampaignStatus;
+  metaEffectiveStatus?: string | null;
+  errorMessage?: string | null;
   currency: string;
   objective: string;
   dailyBudgetCents: number;
@@ -534,6 +538,9 @@ export function CampaignsReportCharts({
             name: adDisplayName,
             channel: cmp.channel,
             status: item.ad.status,
+            metaEffectiveStatus:
+              item.ad.last_insights_json?.meta_effective_status ?? null,
+            errorMessage: item.ad.error_message ?? null,
             currency: cmpCurrency,
             objective: cmp.objective,
             dailyBudgetCents: cmp.daily_budget_cents,
@@ -1842,10 +1849,17 @@ export function CampaignsReportCharts({
                                 </span>
                                 <span
                                   className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${getEntityStatusBadgeClass(
-                                    h.status
+                                    h.status,
+                                    h.level === "AD" ? h.metaEffectiveStatus : null
                                   )}`}
                                 >
-                                  {h.status}
+                                  {h.level === "AD"
+                                    ? formatAdStatusBadgeLabel(
+                                        h.status,
+                                        h.metaEffectiveStatus,
+                                        h.errorMessage
+                                      )
+                                    : h.status}
                                 </span>
                                 <span className="break-words font-bold text-slate-900">
                                   {h.name}
@@ -1860,6 +1874,12 @@ export function CampaignsReportCharts({
                                   {getHierarchyToggleLabel(h, rowExpanded)}
                                 </span>
                               </p>
+                              {h.level === "AD" && h.errorMessage && (
+                                <p className="mt-1 rounded bg-rose-100/80 px-2 py-1 text-[10px] font-semibold leading-snug text-rose-800">
+                                  <strong>Rejeição/Aviso:</strong>{" "}
+                                  {formatMetaRejectionReasonPtBr(h.errorMessage)}
+                                </p>
+                              )}
                               {h.level === "AD" && rowExpanded && h.verdictReason && (
                                 <p className="mt-1 rounded bg-white/80 px-2 py-1 text-[10px] leading-snug text-slate-600">
                                   <strong>Análise:</strong> {h.verdictReason}
@@ -1999,10 +2019,17 @@ export function CampaignsReportCharts({
                           </span>
                           <span
                             className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${getEntityStatusBadgeClass(
-                              h.status
+                              h.status,
+                              h.level === "AD" ? h.metaEffectiveStatus : null
                             )}`}
                           >
-                            {h.status}
+                            {h.level === "AD"
+                              ? formatAdStatusBadgeLabel(
+                                  h.status,
+                                  h.metaEffectiveStatus,
+                                  h.errorMessage
+                                )
+                              : h.status}
                           </span>
                         </div>
 
@@ -2035,6 +2062,12 @@ export function CampaignsReportCharts({
                               {getHierarchyToggleLabel(h, rowExpanded)}
                             </span>
                           </p>
+                          {h.level === "AD" && h.errorMessage && (
+                            <p className="mt-1 rounded bg-rose-100/80 px-2 py-1 text-[10px] font-semibold leading-snug text-rose-800">
+                              <strong>Rejeição/Aviso:</strong>{" "}
+                              {formatMetaRejectionReasonPtBr(h.errorMessage)}
+                            </p>
+                          )}
                         </div>
                       </div>
                     </button>

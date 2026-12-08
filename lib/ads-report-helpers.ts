@@ -824,9 +824,145 @@ export function buildCampaignAdSetGroups(params: {
   });
 }
 
-export function getEntityStatusBadgeClass(status?: string | null): string {
+export function isAdRejected(
+  status?: string | null,
+  metaEffectiveStatus?: string | null,
+  errorMessage?: string | null
+): boolean {
+  const eff = String(metaEffectiveStatus || "").trim().toUpperCase();
+  if (eff === "DISAPPROVED") return true;
+  return (
+    status === "ERROR" && /rejeitad|disapproved/i.test(errorMessage || "")
+  );
+}
+
+export function formatAdStatusBadgeLabel(
+  status?: string | null,
+  metaEffectiveStatus?: string | null,
+  errorMessage?: string | null
+): string {
+  if (isAdRejected(status, metaEffectiveStatus, errorMessage)) {
+    return "REJEITADO";
+  }
+  const eff = String(metaEffectiveStatus || "").trim().toUpperCase();
+  if (eff === "WITH_ISSUES") return "COM AVISO";
+  if (eff === "PENDING_REVIEW") return "EM ANÁLISE";
+  return status || "PAUSED";
+}
+
+const META_REJECTION_CATEGORY_MAP: Array<[RegExp, string]> = [
+  [/\bCircumventing Systems\b/gi, "Evasão de sistemas"],
+  [/\bUnacceptable Business Practices\b/gi, "Práticas comerciais inaceitáveis"],
+  [/\bMisleading Claims\b/gi, "Alegações enganosas"],
+  [/\bDeceptive Content\b/gi, "Conteúdo enganoso"],
+  [/\bPersonal Attributes\b/gi, "Atributos pessoais"],
+  [/\bAdult Content\b/gi, "Conteúdo adulto"],
+  [/\bAdult Nudity\b/gi, "Nudez adulta"],
+  [/\bLow Quality or Disruptive Content\b/gi, "Conteúdo de baixa qualidade ou disruptivo"],
+  [/\bUnrealistic Outcomes\b/gi, "Resultados irreais"],
+  [/\bThird-Party Infringement\b/gi, "Violação de direitos de terceiros"],
+  [/\bHealth and Wellness\b/gi, "Saúde e bem-estar"],
+  [/\bPersonal Health\b/gi, "Saúde pessoal"],
+  [/\bProhibited Financial Products and Services\b/gi, "Produtos e serviços financeiros proibidos"],
+  [/\bFinancial Products and Services\b/gi, "Produtos e serviços financeiros"],
+  [/\bCryptocurrency\b/gi, "Criptomoedas"],
+  [/\bGambling\b/gi, "Jogos de azar e apostas"],
+  [/\bAlcohol\b/gi, "Álcool"],
+  [/\bWeapons, Ammunition, or Explosives\b/gi, "Armas, munições ou explosivos"],
+  [/\bTobacco and Related Products\b/gi, "Tabaco e produtos relacionados"],
+  [/\bNon-Functional Landing Page\b/gi, "Página de destino não funcional"],
+  [/\bGrammar and Profanity\b/gi, "Gramática e linguagem imprópria"],
+  [/\bSensational Content\b/gi, "Conteúdo sensacionalista"],
+  [/\bSocial Issues, Elections or Politics\b/gi, "Temas sociais, eleições ou política"],
+  [/\bDiscriminatory Practices\b/gi, "Práticas discriminatórias"],
+  [/\bMulti-Level Marketing\b/gi, "Marketing multinível"],
+  [/\bSpyware or Malware\b/gi, "Spyware ou malware"],
+];
+
+const META_REJECTION_SENTENCE_MAP: Array<[RegExp, string]> = [
+  [
+    /It looks like your ad contains content that is not allowed on Meta(?:'|’)?s Advertising platforms\.?/gi,
+    "Parece que seu anúncio contém conteúdo que não é permitido nas plataformas de anúncios da Meta.",
+  ],
+  [
+    /This goes against our Advertising Standards,\s*Community Standards or Terms of Service\.?/gi,
+    "Isso viola nossos Padrões de Publicidade, Padrões da Comunidade ou Termos de Serviço.",
+  ],
+  [
+    /This goes against our Advertising Standards or Community Standards\.?/gi,
+    "Isso viola nossos Padrões de Publicidade ou Padrões da Comunidade.",
+  ],
+  [
+    /This goes against our Advertising Standards\.?/gi,
+    "Isso viola nossos Padrões de Publicidade.",
+  ],
+  [
+    /This doesn(?:'|’)t follow our Advertising Standards\.?/gi,
+    "Isso não segue nossos Padrões de Publicidade.",
+  ],
+  [
+    /Visit Business Support Home to understand why your ad was removed and how to fix it\.?/gi,
+    "Acesse a Central de Suporte para Empresas (Business Support Home) para entender por que seu anúncio foi removido e como corrigi-lo.",
+  ],
+  [
+    /Visit Account Quality to understand why your ad was removed and how to fix it\.?/gi,
+    "Acesse Qualidade da Conta para entender por que seu anúncio foi removido e como corrigi-lo.",
+  ],
+  [
+    /Your ad was rejected because it doesn(?:'|’)t follow our Advertising Policies\.?/gi,
+    "Seu anúncio foi rejeitado porque não segue nossas Políticas de Publicidade.",
+  ],
+  [
+    /Your ad wasn(?:'|’)t approved because it doesn(?:'|’)t follow our Advertising Standards\.?/gi,
+    "Seu anúncio não foi aprovado porque não segue nossos Padrões de Publicidade.",
+  ],
+  [
+    /Ads must not assert or imply personal attributes\.?/gi,
+    "Os anúncios não devem afirmar nem insinuar atributos pessoais.",
+  ],
+  [
+    /Ads must not contain misleading or deceptive claims\.?/gi,
+    "Os anúncios não devem conter alegações enganosas ou falsas.",
+  ],
+  [
+    /Ads cannot promote products or services using unrealistic outcomes\.?/gi,
+    "Os anúncios não podem promover produtos ou serviços usando promessas de resultados irreais.",
+  ],
+  [
+    /Your ad(?:'|’)s landing page isn(?:'|’)t working properly or doesn(?:'|’)t match the ad\.?/gi,
+    "A página de destino do seu anúncio não está funcionando corretamente ou não corresponde ao anúncio.",
+  ],
+  [/Advertising Standards/gi, "Padrões de Publicidade"],
+  [/Advertising Policies/gi, "Políticas de Publicidade"],
+  [/Community Standards/gi, "Padrões da Comunidade"],
+  [/Terms of Service/gi, "Termos de Serviço"],
+  [/Business Support Home/gi, "Central de Suporte para Empresas"],
+  [/Account Quality/gi, "Qualidade da Conta"],
+];
+
+export function formatMetaRejectionReasonPtBr(raw?: string | null): string {
+  const clean = String(raw || "").trim();
+  if (!clean) return "";
+  let translated = clean;
+  for (const [pattern, replacement] of META_REJECTION_CATEGORY_MAP) {
+    translated = translated.replace(pattern, replacement);
+  }
+  for (const [pattern, replacement] of META_REJECTION_SENTENCE_MAP) {
+    translated = translated.replace(pattern, replacement);
+  }
+  return translated.replace(/\s{2,}/g, " ").trim();
+}
+
+export function getEntityStatusBadgeClass(
+  status?: string | null,
+  metaEffectiveStatus?: string | null
+): string {
+  const eff = String(metaEffectiveStatus || "").trim().toUpperCase();
+  if (eff === "DISAPPROVED" || status === "ERROR") {
+    return "bg-rose-100 text-rose-800";
+  }
+  if (eff === "WITH_ISSUES") return "bg-amber-100 text-amber-800";
   if (status === "ACTIVE") return "bg-emerald-100 text-emerald-800";
-  if (status === "ERROR") return "bg-rose-100 text-rose-800";
   if (status === "ARCHIVED") return "bg-slate-200 text-slate-600";
   return "bg-amber-100 text-amber-800";
 }

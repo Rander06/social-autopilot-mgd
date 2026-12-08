@@ -2184,7 +2184,8 @@ export class MetaAdsService {
 
   async fetchEntitiesMetadata(
     ids: string[],
-    fields: string
+    fields: string,
+    extraQuery?: Record<string, string>
   ): Promise<Record<string, Record<string, unknown>>> {
     const uniqueIds = Array.from(
       new Set(ids.map((id) => id.trim()).filter(Boolean))
@@ -2201,6 +2202,7 @@ export class MetaAdsService {
             query: {
               ids: chunk.join(","),
               fields,
+              ...(extraQuery || {}),
             },
           }
         );
@@ -2215,7 +2217,7 @@ export class MetaAdsService {
           try {
             const item = await this.request<Record<string, unknown>>(
               `/${encodeURIComponent(singleId)}`,
-              { query: { fields } }
+              { query: { fields, ...(extraQuery || {}) } }
             );
             if (item && typeof item === "object") {
               out[singleId] = item;

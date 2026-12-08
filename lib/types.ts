@@ -352,6 +352,8 @@ export interface AdInsightsSnapshot {
   cpa?: number | null;
   roas?: number | null;
   creative_fatigue?: boolean;
+  /** Status efetivo reportado pela Meta Ads no anúncio (ex.: DISAPPROVED, WITH_ISSUES) */
+  meta_effective_status?: string | null;
   windows?: Partial<Record<AdInsightsWindow, AdInsightsWindowMetrics>>;
   daily?: AdInsightsDailyPoint[];
   raw_actions?: Array<{ action_type: string; value: string }>;
