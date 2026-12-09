@@ -24,6 +24,10 @@ import {
 import { renderArtSlidesBuffers } from "@/lib/art-renderer";
 import { getSessionFromRequest } from "@/lib/crypto";
 import {
+  buildDemoStudioPreviewResult,
+  isDemoCompany,
+} from "@/lib/demo-mode";
+import {
   generateVeoBackgroundClip,
   ReelsAudioMood,
   renderReelsMp4WithCloudRun,
@@ -1187,7 +1191,10 @@ export async function GET(request: NextRequest) {
     if (source === "supabase_cron") {
       const currentBr = getSaoPauloSlotAndDow();
       const targetSlot = slotParam || currentBr.slot;
-      const dueList = await findDueScheduledTopics(targetSlot, currentBr.dow);
+      const rawDueList = await findDueScheduledTopics(targetSlot, currentBr.dow);
+      const dueList = rawDueList.filter(
+        (item) => !isDemoCompany(item.company.id)
+      );
 
       if (dueList.length > 0) {
         await appendAuditLog({
@@ -1320,6 +1327,41 @@ export async function POST(request: NextRequest) {
       typeof body.topicId === "string" ? body.topicId.trim() : "";
     const topics = await listTopicsByCompany(companyId);
     const topic = topicId ? topics.find((t) => t.id === topicId) || null : null;
+
+    if (isDemoCompany(companyId)) {
+      const brand = await getBrandSettings(companyId);
+      const simulated = buildDemoStudioPreviewResult({
+        companyId,
+        brand,
+        topic,
+        customTitle:
+          typeof body.customTitle === "string" ? body.customTitle : undefined,
+        customPrompt:
+          typeof body.customPrompt === "string" ? body.customPrompt : undefined,
+        format:
+          body.format === "CAROUSEL" || body.format === "SINGLE"
+            ? body.format
+            : undefined,
+        slidesCount:
+          typeof body.slidesCount === "number" ? body.slidesCount : undefined,
+        aspectRatio:
+          body.aspectRatio === "1:1" ||
+          body.aspectRatio === "4:5" ||
+          body.aspectRatio === "9:16"
+            ? body.aspectRatio
+            : undefined,
+        editedContent:
+          body.editedContent && typeof body.editedContent === "object"
+            ? (body.editedContent as GeneratedContentPayload)
+            : null,
+        publishTargets:
+          body.publishTargets && typeof body.publishTargets === "object"
+            ? (body.publishTargets as Partial<PublishTargets>)
+            : null,
+        previewOnly: Boolean(body.previewOnly),
+      });
+      return NextResponse.json(simulated, { status: 200 });
+    }
 
     const result = await runPostPipeline({
       companyId,

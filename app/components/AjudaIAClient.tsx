@@ -44,7 +44,7 @@ const PROVIDER_SETUP_INFO: Record<
     steps: [
       "Acesse o Google AI Studio com sua conta Google.",
       "Clique em Get API key -> Create API key.",
-      "Copie a chave (AIza...), cole abaixo e clique em Testar e Validar.",
+      "Copie a chave da Gemini API (AIza...), cole abaixo e clique em Testar e Validar. Evite chaves do Vertex AI Express (AQ...).",
     ],
   },
   OPENAI: {
@@ -624,10 +624,13 @@ export function AjudaIAClient({
 
     setValidatingKey(true);
     setKeyStatus(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25_000);
     try {
       const res = await fetch("/api/saas/state", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           action: "validate_and_save_ai_key",
           companyId,
@@ -671,12 +674,17 @@ export function AjudaIAClient({
         },
       ]);
     } catch (err) {
+      const isAbort = err instanceof Error && err.name === "AbortError";
       setKeyStatus({
         type: "error",
-        text:
-          err instanceof Error ? err.message : "Falha ao testar chave de IA.",
+        text: isAbort
+          ? "Tempo esgotado ao testar conexão na API (25s). Tente novamente."
+          : err instanceof Error
+            ? err.message
+            : "Falha ao testar chave de IA.",
       });
     } finally {
+      clearTimeout(timeoutId);
       setValidatingKey(false);
     }
   }
@@ -1405,6 +1413,7 @@ export function AjudaIAClient({
                         </label>
                         <input
                           type="password"
+                          autoComplete="new-password"
                           value={apiKeyInput}
                           onChange={(e) => setApiKeyInput(e.target.value)}
                           placeholder={provInfo.placeholder}

@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { CampaignOrchestratorService } from "@/lib/ads-orchestrator";
 import { getSessionFromRequest, SessionPayload } from "@/lib/crypto";
 import {
+  DEMO_MODE_READONLY_MESSAGE,
+  isDemoVisitorSession,
+} from "@/lib/demo-mode";
+import {
   AdChannel,
   AdGeoLocationSelection,
   AdInsightsWindow,
@@ -74,6 +78,36 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: "Empresa não identificada." },
         { status: 400 }
+      );
+    }
+
+    if (isDemoVisitorSession(session.role, companyId)) {
+      if (action === "refresh_metrics") {
+        const refreshed =
+          await CampaignOrchestratorService.getAdsDashboardState(companyId);
+        return NextResponse.json({
+          ok: true,
+          simulated: true,
+          synced: 0,
+          message:
+            "Métricas demonstrativas carregadas (sem consumo da API Meta nesta conta modelo).",
+          state: refreshed,
+        });
+      }
+      if (action === "get_advisor") {
+        return NextResponse.json({
+          ok: true,
+          simulated: true,
+          report: {
+            summary:
+              "Modo Demonstração: os criativos 'Sandália Verão' (CPA R$ 12,95) e 'Jeans Cintura Alta' estão dentro da meta. Em uma conta real, o Consultor IA analisa seus últimos 5 anúncios e gera novos ganchos de copy.",
+            suggestions: [],
+          },
+        });
+      }
+      return NextResponse.json(
+        { error: DEMO_MODE_READONLY_MESSAGE },
+        { status: 403 }
       );
     }
 

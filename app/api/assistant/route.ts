@@ -13,6 +13,7 @@ import {
   ONBOARDING_DAILY_LIMIT,
 } from "@/lib/assistant-knowledge";
 import { getSessionFromRequest } from "@/lib/crypto";
+import { buildDemoAssistantReply, isDemoCompany } from "@/lib/demo-mode";
 import {
   appendAuditLog,
   countCompanyAuditActionsSince,
@@ -465,6 +466,17 @@ export async function POST(request: NextRequest) {
   const hasClientClaudeKey = Boolean(clientKeys.anthropic_api_key);
   const hasAnyClientKey =
     hasClientGeminiKey || hasClientOpenAiKey || hasClientClaudeKey;
+
+  if (isDemoCompany(targetCompanyId) && !hasAnyClientKey) {
+    const demoReply = buildDemoAssistantReply(message);
+    return NextResponse.json({
+      mode: "CLIENT_OWN_KEY",
+      providerLabel: "Modo Demonstração (Sem Custo)",
+      reply: demoReply.reply,
+      suggestedTab: demoReply.suggestedTab,
+      topicDraft: null,
+    });
+  }
 
   const mode: AssistantMode = hasAnyClientKey
     ? "CLIENT_OWN_KEY"

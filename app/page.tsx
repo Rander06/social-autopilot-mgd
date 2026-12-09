@@ -16,6 +16,7 @@ import {
   SCHEDULE_TIME_SLOTS,
   WEEKDAY_LABELS,
 } from "@/lib/presets";
+import { isDemoCompany } from "@/lib/demo-mode";
 import {
   buildSupportWhatsappPreviewText,
   buildSupportWhatsappUrl,
@@ -175,6 +176,7 @@ interface StudioPreviewState {
   storyImageUrls?: string[];
   videoUrl?: string | null;
   publishTargets?: PublishTargets;
+  demoSimulated?: boolean;
   post: GeneratedContentPayload;
   logs: string[];
 }
@@ -3988,8 +3990,9 @@ export default function SaasAppPage() {
         }
         setGlobalNotice({
           type: "success",
-          text:
-            options.useEditedContent && previewData.draftPostId
+          text: data.demoSimulated
+            ? "Modo Demonstração: este post não foi gerado realmente — ele está mostrando apenas como o Estúdio funciona. Para gerar um post verdadeiro, crie sua própria conta."
+            : options.useEditedContent && previewData.draftPostId
               ? "Arte atualizada e salva como rascunho (sem publicar ainda)!"
               : previewData.draftPostId
                 ? "Prévia gerada e salva automaticamente nos Rascunhos Pendentes! Revise ou edite abaixo antes de publicar."
@@ -4003,7 +4006,9 @@ export default function SaasAppPage() {
         await loadState(workspace.company.id);
         setGlobalNotice({
           type: "success",
-          text: "Post publicado com sucesso no Instagram e Página do Facebook!",
+          text: data.demoSimulated
+            ? "Simulação de Demonstração: este post não foi gerado nem publicado realmente — está mostrando apenas como funciona. Para gerar um post verdadeiro, crie sua própria conta."
+            : "Post publicado com sucesso no Instagram e Página do Facebook!",
         });
       }
     } catch (err) {
@@ -4445,7 +4450,10 @@ export default function SaasAppPage() {
       await loadState(workspace.company.id);
       setGlobalNotice({
         type: "success",
-        text: "Rascunho aprovado e publicado no Instagram e Facebook!",
+        text:
+          typeof data.message === "string" && (data.demoSimulated || data.simulated)
+            ? data.message
+            : "Rascunho aprovado e publicado no Instagram e Facebook!",
       });
     } catch (err) {
       setGlobalNotice({
@@ -5188,10 +5196,13 @@ export default function SaasAppPage() {
         workspace.integrations.fb_page_id?.trim())) ||
       workspace.integrations.has_tiktok_token
   );
+  const isDemoAccount = isDemoCompany(workspace.company.id);
   const hasAllMandatoryIntegrations =
     hasClientOwnAiKey && hasClientOwnR2 && hasAnySocialNetworkConnected;
+  const canUseDemoOrReady = hasAllMandatoryIntegrations || isDemoAccount;
   const shouldShowOnboardingGate =
-    (user.role !== "SUPER_ADMIN" &&
+    (!isDemoAccount &&
+      user.role !== "SUPER_ADMIN" &&
       (!hasClientOwnAiKey || !hasClientOwnR2 || holdingOnboardingGate)) ||
     (user.role === "SUPER_ADMIN" && previewOnboardingGate);
 
@@ -5547,6 +5558,14 @@ export default function SaasAppPage() {
       </header>
 
       <main className="mx-auto w-full max-w-7xl space-y-6 px-4 pt-6 md:px-8">
+        {isDemoAccount && (
+          <div className="rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50 via-violet-50 to-cyan-50 p-4 text-xs text-indigo-950 shadow-sm">
+            <strong>Vitrine Demonstração ({workspace.company.name}):</strong>{" "}
+            explore livremente Assuntos, Histórico, Campanhas e simule gerações no Estúdio{" "}
+            <strong>sem custo de IA ou R2</strong>. Alterações em senhas, integrações e exclusões ficam protegidas nesta conta modelo.
+          </div>
+        )}
+
         {databaseMode === "memory" && (
           <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-900 shadow-sm">
             <strong>Modo Demonstração:</strong> As variáveis{" "}
@@ -8580,28 +8599,34 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     )}
                   </div>
 
-                  {!hasAllMandatoryIntegrations && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                      <span>
-                        <strong>Integração pendente:</strong> para salvar
-                        assuntos no agendador automático, conecte{" "}
-                        {!hasClientOwnAiKey
-                          ? "sua Chave de IA, "
-                          : ""}
-                        {!hasClientOwnR2 ? "seu Cloudflare R2 próprio, " : ""}
-                        {!hasAnySocialNetworkConnected
-                          ? "pelo menos 1 rede social (Instagram/Facebook ou TikTok)"
-                          : ""}
-                        .
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setClientTab("integrations")}
-                        className="rounded-lg bg-amber-700 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-800"
-                      >
-                        Ir para Integrações →
-                      </button>
+                  {isDemoAccount ? (
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/80 p-3 text-xs text-indigo-900">
+                      <strong>Conta Demonstração protegida:</strong> os assuntos e horários modelo (Sistema PilotFlow, Calçados, Moda Íntima e Jeans) já estão configurados na agenda semanal. Vá na aba <strong>Estúdio</strong> para simular gerações com custo zero.
                     </div>
+                  ) : (
+                    !hasAllMandatoryIntegrations && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                        <span>
+                          <strong>Integração pendente:</strong> para salvar
+                          assuntos no agendador automático, conecte{" "}
+                          {!hasClientOwnAiKey
+                            ? "sua Chave de IA, "
+                            : ""}
+                          {!hasClientOwnR2 ? "seu Cloudflare R2 próprio, " : ""}
+                          {!hasAnySocialNetworkConnected
+                            ? "pelo menos 1 rede social (Instagram/Facebook ou TikTok)"
+                            : ""}
+                          .
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setClientTab("integrations")}
+                          className="rounded-lg bg-amber-700 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-800"
+                        >
+                          Ir para Integrações →
+                        </button>
+                      </div>
+                    )
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -9200,26 +9225,32 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </div>
                   )}
 
-                  {!hasAllMandatoryIntegrations && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                      <span>
-                        <strong>Integrações obrigatórias pendentes:</strong>{" "}
-                        conecte{" "}
-                        {!hasClientOwnAiKey ? "sua Chave de IA, " : ""}
-                        {!hasClientOwnR2 ? "seu Cloudflare R2 próprio, " : ""}
-                        {!hasAnySocialNetworkConnected
-                          ? "pelo menos 1 rede social (Instagram/Facebook ou TikTok)"
-                          : ""}{" "}
-                        antes de gerar ou publicar posts.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setClientTab("integrations")}
-                        className="rounded-lg bg-amber-700 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-800"
-                      >
-                        Ir para Integrações →
-                      </button>
+                  {isDemoAccount ? (
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/80 p-3 text-xs text-indigo-900">
+                      <strong>Modo Demonstração (Sem Custo):</strong> escolha um assunto ou preencha um título e clique em <strong>Gerar Nova Prévia</strong> para testar a experiência do Estúdio sem consumir tokens de IA.
                     </div>
+                  ) : (
+                    !hasAllMandatoryIntegrations && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                        <span>
+                          <strong>Integrações obrigatórias pendentes:</strong>{" "}
+                          conecte{" "}
+                          {!hasClientOwnAiKey ? "sua Chave de IA, " : ""}
+                          {!hasClientOwnR2 ? "seu Cloudflare R2 próprio, " : ""}
+                          {!hasAnySocialNetworkConnected
+                            ? "pelo menos 1 rede social (Instagram/Facebook ou TikTok)"
+                            : ""}{" "}
+                          antes de gerar ou publicar posts.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setClientTab("integrations")}
+                          className="rounded-lg bg-amber-700 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-800"
+                        >
+                          Ir para Integrações →
+                        </button>
+                      </div>
+                    )
                   )}
 
                   <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs text-slate-700">
@@ -9246,7 +9277,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       disabled={
                         studioAction !== "idle" ||
                         Boolean(approvingPostId) ||
-                        !hasAllMandatoryIntegrations
+                        !canUseDemoOrReady
                       }
                       onClick={() =>
                         handleRunStudio({
@@ -9258,14 +9289,16 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     >
                       {studioAction === "generating_preview"
                         ? "Gerando Prévia..."
-                        : "Gerar Nova Prévia (IA)"}
+                        : isDemoAccount
+                          ? "Gerar Nova Prévia (Demo)"
+                          : "Gerar Nova Prévia (IA)"}
                     </button>
                     <button
                       type="button"
                       disabled={
                         studioAction !== "idle" ||
                         Boolean(approvingPostId) ||
-                        !hasAllMandatoryIntegrations
+                        !canUseDemoOrReady
                       }
                       onClick={() =>
                         studioPreview?.draftPostId
@@ -9282,7 +9315,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     >
                       {studioAction === "publishing" || Boolean(approvingPostId)
                         ? "Publicando..."
-                        : "Aprovar e Publicar Agora"}
+                        : isDemoAccount
+                          ? "Simular Publicação (Demo)"
+                          : "Aprovar e Publicar Agora"}
                     </button>
                   </div>
                 </div>
@@ -9312,6 +9347,15 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </div>
                   ) : (
                     <div className="space-y-4">
+                      {(studioPreview.demoSimulated || isDemoAccount) && (
+                        <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-950">
+                          <strong>Simulação de Demonstração:</strong> este post{" "}
+                          <strong>não foi gerado realmente por IA</strong> — ele
+                          mostra apenas como o Estúdio funciona na prática. Para
+                          gerar um post verdadeiro com sua marca,{" "}
+                          <strong>crie a sua própria conta</strong>.
+                        </div>
+                      )}
                       <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 space-y-2">
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
                           <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-bold text-indigo-800">

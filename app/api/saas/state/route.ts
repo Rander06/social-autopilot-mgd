@@ -25,6 +25,11 @@ import {
   signSession,
 } from "@/lib/crypto";
 import {
+  buildDemoTestConnectionReport,
+  DEMO_MODE_READONLY_MESSAGE,
+  isDemoVisitorSession,
+} from "@/lib/demo-mode";
+import {
   addTopicPhoto,
   appendAuditLog,
   authenticateLogin,
@@ -255,6 +260,13 @@ export async function POST(request: NextRequest) {
 
   if (action === "forgot_password") {
     try {
+      const targetEmail = String(body.email || "").trim().toLowerCase();
+      if (targetEmail === "contato@lojafashion.exemplo") {
+        return NextResponse.json(
+          { error: DEMO_MODE_READONLY_MESSAGE },
+          { status: 403 }
+        );
+      }
       const result = await sendSupabasePasswordRecoveryEmail(
         String(body.email || ""),
         typeof body.redirectTo === "string" ? body.redirectTo : undefined
@@ -349,6 +361,31 @@ export async function POST(request: NextRequest) {
       : session.companyId || "comp-mgd";
 
   try {
+    if (isDemoVisitorSession(session.role, targetCompanyId)) {
+      if (action === "test_integrations") {
+        return NextResponse.json({
+          ok: true,
+          simulated: true,
+          report: buildDemoTestConnectionReport(),
+        });
+      }
+      if (action === "approve_draft_post") {
+        return NextResponse.json({
+          ok: true,
+          simulated: true,
+          demoSimulated: true,
+          message:
+            "Publicação simulada no Modo Demonstração! Em uma conta real, este rascunho seria publicado no Instagram e Facebook.",
+        });
+      }
+      if (action !== "mark_tips_seen") {
+        return NextResponse.json(
+          { error: DEMO_MODE_READONLY_MESSAGE },
+          { status: 403 }
+        );
+      }
+    }
+
     if (action === "switch_company") {
       if (session.role !== "SUPER_ADMIN") {
         return NextResponse.json({ error: "Acesso negado." }, { status: 403 });

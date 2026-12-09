@@ -16,6 +16,14 @@ import {
 } from "./ai-catalog";
 import { LUMINOUS_THEME_PRESETS, NICHE_TOPIC_TEMPLATES } from "./presets";
 import {
+  buildDemoMirrorPostFromMgd,
+  enrichDemoWorkspaceCategories,
+  enrichDemoWorkspaceTopics,
+  getDemoShowcasePosts,
+  isDemoCompany,
+  MGD_SOURCE_COMPANY_ID,
+} from "./demo-mode";
+import {
   AdAccountConfig,
   AdCampaignAdRecord,
   AdCampaignRecord,
@@ -2269,6 +2277,7 @@ export async function getCompanyWorkspace(companyId: string) {
     posts,
     audits,
     tips,
+    mgdPostsForDemo,
   ] = await Promise.all([
     getCompanyById(companyId),
     listPlans(),
@@ -2280,11 +2289,20 @@ export async function getCompanyWorkspace(companyId: string) {
     listPostsHistory(companyId, 250),
     listAuditLogs(companyId, 30),
     listImprovementTips(companyId, 100),
+    isDemoCompany(companyId)
+      ? listPostsHistory(MGD_SOURCE_COMPANY_ID, 20).catch(() => [])
+      : Promise.resolve([]),
   ]);
 
   if (!company) return null;
   const plan = plans.find((p) => p.id === company.plan_id) || plans[0];
-  const topicById = new Map(topics.map((t) => [t.id, t]));
+  const finalTopics = isDemoCompany(companyId)
+    ? enrichDemoWorkspaceTopics(topics)
+    : topics;
+  const finalCategories = isDemoCompany(companyId)
+    ? enrichDemoWorkspaceCategories(topic_categories, finalTopics)
+    : topic_categories;
+  const topicById = new Map(finalTopics.map((t) => [t.id, t]));
   const enrichedPosts = posts.map((p) => {
     const matchedTopic = p.topic_id ? topicById.get(p.topic_id) : undefined;
     return {
@@ -2294,16 +2312,28 @@ export async function getCompanyWorkspace(companyId: string) {
     };
   });
 
+  const basePosts =
+    enrichedPosts.length === 0 && isDemoCompany(companyId)
+      ? getDemoShowcasePosts(finalTopics)
+      : enrichedPosts;
+  const mirroredMgdPost = isDemoCompany(companyId)
+    ? buildDemoMirrorPostFromMgd(mgdPostsForDemo)
+    : null;
+  const finalPosts =
+    mirroredMgdPost && !basePosts.some((p) => p.id === mirroredMgdPost.id)
+      ? [mirroredMgdPost, ...basePosts]
+      : basePosts;
+
   return {
     database_mode: getDatabaseMode(),
     company,
     plan,
     brand,
     integrations: toPublicIntegrations(integrations),
-    topic_categories,
-    topics,
+    topic_categories: finalCategories,
+    topics: finalTopics,
     photos,
-    posts: enrichedPosts,
+    posts: finalPosts,
     audits,
     tips,
   };

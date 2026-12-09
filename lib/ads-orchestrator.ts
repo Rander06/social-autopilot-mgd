@@ -14,6 +14,7 @@ import {
   normalizeAdAccountId,
   normalizeFbObjectStoryId,
 } from "./meta-ads";
+import { getDemoShowcaseAdsState, isDemoCompany } from "./demo-mode";
 import { formatMetaRejectionReasonPtBr } from "./ads-report-helpers";
 import {
   appendAuditLog,
@@ -2935,6 +2936,14 @@ export class CampaignOrchestratorService {
       listAdCampaignsByCompany(companyId, 100),
       listAdCampaignAdsByCompany(companyId),
     ]);
+
+    if (
+      isDemoCompany(companyId) &&
+      adAccounts.length === 0 &&
+      rawCampaigns.length === 0
+    ) {
+      return getDemoShowcaseAdsState(companyId, secrets);
+    }
 
     const adsByCampaign = new Map<string, AdCampaignAdRecord[]>();
     for (const ad of rawAds) {
