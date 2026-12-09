@@ -37,6 +37,7 @@ export interface Plan {
   allow_carousel: boolean;
   allow_ai_photo: boolean;
   allow_multi_ai: boolean;
+  allow_campaigns: boolean;
 }
 
 export interface Company {

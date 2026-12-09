@@ -1989,17 +1989,50 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
       }
       const p = (body.plan || {}) as Record<string, unknown>;
-      const plan = await updatePlanByAdmin({
-        id: String(p.id),
-        name: String(p.name),
-        price_brl: Number(p.price_brl || 0),
-        max_posts_month: Number(p.max_posts_month || 12),
-        allow_carousel: Boolean(p.allow_carousel),
-        allow_ai_photo: Boolean(p.allow_ai_photo),
-        allow_multi_ai: Boolean(p.allow_multi_ai),
-      });
-      const adminSnapshot = await getSuperAdminSnapshot();
-      return NextResponse.json({ plan, adminSnapshot });
+      const rawName = String(p.name || "").trim();
+      if (!rawName) {
+        return NextResponse.json(
+          { error: "Informe o nome do plano." },
+          { status: 400 }
+        );
+      }
+      const slug = rawName
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      const planId =
+        typeof p.id === "string" && p.id.trim()
+          ? p.id.trim()
+          : `plan-${slug || Date.now()}`;
+      const priceBrl = Math.max(0, Number(p.price_brl ?? 0) || 0);
+      const maxPosts = Math.max(1, Math.round(Number(p.max_posts_month ?? 12) || 12));
+
+      try {
+        const plan = await updatePlanByAdmin({
+          id: planId,
+          name: rawName,
+          price_brl: priceBrl,
+          max_posts_month: maxPosts,
+          allow_carousel: Boolean(p.allow_carousel),
+          allow_ai_photo: Boolean(p.allow_ai_photo),
+          allow_multi_ai: Boolean(p.allow_multi_ai),
+          allow_campaigns: Boolean(p.allow_campaigns),
+        });
+        const adminSnapshot = await getSuperAdminSnapshot();
+        return NextResponse.json({ plan, adminSnapshot });
+      } catch (err) {
+        return NextResponse.json(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : "Erro ao salvar alterações do plano.",
+          },
+          { status: 400 }
+        );
+      }
     }
 
     if (action === "admin_set_reels_engine") {

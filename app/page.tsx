@@ -1588,6 +1588,10 @@ export default function SaasAppPage() {
   const [adminSnapshot, setAdminSnapshot] = useState<AdminSnapshot | null>(
     null
   );
+  const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
+  const [planDraft, setPlanDraft] = useState<Plan | null>(null);
+  const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
+  const [creatingNewPlan, setCreatingNewPlan] = useState(false);
   const [adminReelsTargetCompanyId, setAdminReelsTargetCompanyId] =
     useState<string>("ALL");
   const [adminReelsPref, setAdminReelsPref] = useState<AIServicePreference>(
@@ -4533,19 +4537,43 @@ export default function SaasAppPage() {
     if (res.ok && data.adminSnapshot) setAdminSnapshot(data.adminSnapshot);
   }
 
-  async function handleAdminSavePlan(p: Plan) {
-    const res = await fetch("/api/saas/state", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "admin_save_plan", plan: p }),
-    });
-    const data = await res.json();
-    if (res.ok && data.adminSnapshot) {
-      setAdminSnapshot(data.adminSnapshot);
+  async function handleAdminSavePlan(p: Plan): Promise<boolean> {
+    setSavingPlanId(p.id || "__new__");
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "admin_save_plan", plan: p }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setGlobalNotice({
+          type: "error",
+          text: data.error || `Erro ao salvar plano "${p.name}".`,
+        });
+        return false;
+      }
+      if (data.adminSnapshot) {
+        setAdminSnapshot(data.adminSnapshot);
+      }
+      if (workspace && workspace.plan.id === p.id && data.plan) {
+        setWorkspace((prev) => (prev ? { ...prev, plan: data.plan } : prev));
+      }
       setGlobalNotice({
         type: "success",
         text: `Plano "${p.name}" atualizado!`,
       });
+      return true;
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text:
+          err instanceof Error ? err.message : "Erro ao salvar alterações do plano.",
+      });
+      return false;
+    } finally {
+      setSavingPlanId(null);
     }
   }
 
@@ -5197,6 +5225,9 @@ export default function SaasAppPage() {
       workspace.integrations.has_tiktok_token
   );
   const isDemoAccount = isDemoCompany(workspace.company.id);
+  const allowCampaignsInPlan = workspace.plan.allow_campaigns !== false;
+  const effectiveClientTab: ClientTab =
+    !allowCampaignsInPlan && clientTab === "campaigns" ? "dashboard" : clientTab;
   const hasAllMandatoryIntegrations =
     hasClientOwnAiKey && hasClientOwnR2 && hasAnySocialNetworkConnected;
   const canUseDemoOrReady = hasAllMandatoryIntegrations || isDemoAccount;
@@ -5257,7 +5288,7 @@ export default function SaasAppPage() {
     user.role !== "SUPER_ADMIN" && viewScope === "client";
 
   function renderClientDesktopNav(compact: boolean) {
-    const items: Array<[ClientTab, string]> = compact
+    const baseItems: Array<[ClientTab, string]> = compact
       ? [
           ["dashboard", "Dashboard"],
           ["topics", "Assuntos"],
@@ -5272,6 +5303,9 @@ export default function SaasAppPage() {
           ["history", "Histórico de Posts"],
           ["campaigns", "Campanhas"],
         ];
+    const items = allowCampaignsInPlan
+      ? baseItems
+      : baseItems.filter(([k]) => k !== "campaigns");
 
     return (
       <nav
@@ -5281,7 +5315,7 @@ export default function SaasAppPage() {
         }`}
       >
         {items.map(([tabKey, label]) => {
-          const active = clientTab === tabKey;
+          const active = effectiveClientTab === tabKey;
           return (
             <button
               key={tabKey}
@@ -6321,52 +6355,384 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
             )}
 
             {adminTab === "plans" && (
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                {adminSnapshot.plans.map((p) => (
-                  <div
-                    key={p.id}
-                    className="space-y-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
-                  >
-                    <h3 className="text-lg font-extrabold text-slate-900">
-                      {p.name}
-                    </h3>
-                    <p className="text-2xl font-extrabold text-indigo-600">
-                      R$ {Number(p.price_brl).toFixed(2)}/mês
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:px-6">
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900">
+                      Planos &amp; Limites do Sistema
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Altere valores, limites mensais ou clique em{" "}
+                      <strong>Liberado / Bloqueado</strong> para ativar ou
+                      bloquear Carrosséis, Foto com IA, Multi-IA e a aba{" "}
+                      <strong>Campanhas (Tráfego Pago)</strong> em qualquer
+                      plano.
                     </p>
-                    <ul className="space-y-1 text-xs text-slate-600">
-                      <li>Limite: {p.max_posts_month} posts/mês</li>
-                      <li>
-                        Carrosséis: {p.allow_carousel ? "Liberado" : "Bloqueado"}
-                      </li>
-                      <li>
-                        Foto com IA:{" "}
-                        {p.allow_ai_photo ? "Liberado" : "Bloqueado"}
-                      </li>
-                      <li>
-                        Multi-IA (Claude/GPT/Gemini):{" "}
-                        {p.allow_multi_ai ? "Liberado" : "Bloqueado"}
-                      </li>
-                    </ul>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const newLimit = prompt(
-                          `Novo limite mensal para ${p.name}:`,
-                          String(p.max_posts_month)
-                        );
-                        if (newLimit && !Number.isNaN(Number(newLimit))) {
-                          void handleAdminSavePlan({
-                            ...p,
-                            max_posts_month: Number(newLimit),
-                          });
-                        }
-                      }}
-                      className="w-full rounded-xl border border-indigo-200 bg-indigo-50 py-2 text-xs font-bold text-indigo-700"
-                    >
-                      Ajustar Limite Mensal
-                    </button>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingNewPlan(true);
+                      setEditingPlanId("__new__");
+                      setPlanDraft({
+                        id: "",
+                        name: "",
+                        price_brl: 197,
+                        max_posts_month: 20,
+                        allow_carousel: true,
+                        allow_ai_photo: false,
+                        allow_multi_ai: false,
+                        allow_campaigns: false,
+                      });
+                    }}
+                    className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:opacity-95"
+                  >
+                    + Novo Plano
+                  </button>
+                </div>
+
+                {creatingNewPlan && editingPlanId === "__new__" && planDraft && (
+                  <div className="space-y-4 rounded-2xl border-2 border-indigo-300 bg-white p-6 shadow-sm">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-extrabold text-indigo-900">
+                        Criar Novo Plano
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreatingNewPlan(false);
+                          setEditingPlanId(null);
+                          setPlanDraft(null);
+                        }}
+                        className="text-xs font-bold text-slate-500 hover:text-slate-700"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600">
+                          Nome do Plano
+                        </label>
+                        <input
+                          type="text"
+                          value={planDraft.name}
+                          onChange={(e) =>
+                            setPlanDraft({ ...planDraft, name: e.target.value })
+                          }
+                          placeholder="Ex: Essencial Plus"
+                          className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600">
+                          Preço mensal (R$)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={planDraft.price_brl}
+                          onChange={(e) =>
+                            setPlanDraft({
+                              ...planDraft,
+                              price_brl: Number(e.target.value),
+                            })
+                          }
+                          className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600">
+                          Limite de posts/mês
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={planDraft.max_posts_month}
+                          onChange={(e) =>
+                            setPlanDraft({
+                              ...planDraft,
+                              max_posts_month: Number(e.target.value),
+                            })
+                          }
+                          className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {(
+                        [
+                          ["allow_carousel", "Carrosséis"],
+                          ["allow_ai_photo", "Foto com IA"],
+                          ["allow_multi_ai", "Multi-IA"],
+                          ["allow_campaigns", "Aba Campanhas"],
+                        ] as const
+                      ).map(([fieldKey, fieldLabel]) => {
+                        const enabled = Boolean(planDraft[fieldKey]);
+                        return (
+                          <button
+                            key={fieldKey}
+                            type="button"
+                            onClick={() =>
+                              setPlanDraft({
+                                ...planDraft,
+                                [fieldKey]: !enabled,
+                              })
+                            }
+                            className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                              enabled
+                                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                : "border-rose-200 bg-rose-50 text-rose-800"
+                            }`}
+                          >
+                            <span>{fieldLabel}</span>
+                            <span>{enabled ? "Liberado" : "Bloqueado"}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={savingPlanId === "__new__"}
+                        onClick={async () => {
+                          const ok = await handleAdminSavePlan(planDraft);
+                          if (ok) {
+                            setCreatingNewPlan(false);
+                            setEditingPlanId(null);
+                            setPlanDraft(null);
+                          }
+                        }}
+                        className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-60"
+                      >
+                        {savingPlanId === "__new__"
+                          ? "Salvando..."
+                          : "Criar Plano"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  {adminSnapshot.plans.map((p) => {
+                    const isEditingThis =
+                      !creatingNewPlan && editingPlanId === p.id && planDraft;
+                    const isBusy = savingPlanId === p.id;
+
+                    return (
+                      <div
+                        key={p.id}
+                        className="flex flex-col justify-between space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+                      >
+                        {isEditingThis ? (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-600">
+                                Editando Plano
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingPlanId(null);
+                                  setPlanDraft(null);
+                                }}
+                                className="text-xs font-bold text-slate-500 hover:text-slate-700"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-600">
+                                Nome do Plano
+                              </label>
+                              <input
+                                type="text"
+                                value={planDraft.name}
+                                onChange={(e) =>
+                                  setPlanDraft({
+                                    ...planDraft,
+                                    name: e.target.value,
+                                  })
+                                }
+                                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                              />
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-600">
+                                  Preço (R$/mês)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  value={planDraft.price_brl}
+                                  onChange={(e) =>
+                                    setPlanDraft({
+                                      ...planDraft,
+                                      price_brl: Number(e.target.value),
+                                    })
+                                  }
+                                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-600">
+                                  Limite posts/mês
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={planDraft.max_posts_month}
+                                  onChange={(e) =>
+                                    setPlanDraft({
+                                      ...planDraft,
+                                      max_posts_month: Number(e.target.value),
+                                    })
+                                  }
+                                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                                />
+                              </div>
+                            </div>
+                            <div className="space-y-1.5 pt-1">
+                              {(
+                                [
+                                  ["allow_carousel", "Carrosséis"],
+                                  ["allow_ai_photo", "Foto com IA"],
+                                  [
+                                    "allow_multi_ai",
+                                    "Multi-IA (Claude/GPT/Gemini)",
+                                  ],
+                                  ["allow_campaigns", "Aba Campanhas"],
+                                ] as const
+                              ).map(([fieldKey, fieldLabel]) => {
+                                const enabled = Boolean(planDraft[fieldKey]);
+                                return (
+                                  <button
+                                    key={fieldKey}
+                                    type="button"
+                                    onClick={() =>
+                                      setPlanDraft({
+                                        ...planDraft,
+                                        [fieldKey]: !enabled,
+                                      })
+                                    }
+                                    className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <span>{fieldLabel}</span>
+                                    <span
+                                      className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                        enabled
+                                          ? "bg-emerald-100 text-emerald-800"
+                                          : "bg-rose-100 text-rose-800"
+                                      }`}
+                                    >
+                                      {enabled ? "Liberado" : "Bloqueado"}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                const ok = await handleAdminSavePlan(planDraft);
+                                if (ok) {
+                                  setEditingPlanId(null);
+                                  setPlanDraft(null);
+                                }
+                              }}
+                              className="w-full rounded-xl bg-indigo-600 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60"
+                            >
+                              {isBusy ? "Salvando..." : "Salvar Alterações"}
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="space-y-3">
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <h3 className="text-lg font-extrabold text-slate-900">
+                                    {p.name}
+                                  </h3>
+                                  <p className="text-2xl font-extrabold text-indigo-600">
+                                    R$ {Number(p.price_brl).toFixed(2)}/mês
+                                  </p>
+                                </div>
+                                <span className="rounded-lg bg-slate-100 px-2 py-1 font-mono text-[10px] text-slate-500">
+                                  {p.id}
+                                </span>
+                              </div>
+
+                              <ul className="space-y-1.5 text-xs text-slate-600">
+                                <li className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                                  <span>Limite mensal:</span>
+                                  <strong className="text-slate-900">
+                                    {p.max_posts_month} posts/mês
+                                  </strong>
+                                </li>
+                                {(
+                                  [
+                                    ["allow_carousel", "Carrosséis"],
+                                    ["allow_ai_photo", "Foto com IA"],
+                                    [
+                                      "allow_multi_ai",
+                                      "Multi-IA (Claude/GPT/Gemini)",
+                                    ],
+                                    ["allow_campaigns", "Aba Campanhas"],
+                                  ] as const
+                                ).map(([fieldKey, fieldLabel]) => {
+                                  const enabled = Boolean(p[fieldKey]);
+                                  return (
+                                    <li
+                                      key={fieldKey}
+                                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 hover:bg-slate-50"
+                                    >
+                                      <span>{fieldLabel}:</span>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        title="Clique para alternar entre Liberado e Bloqueado"
+                                        onClick={() =>
+                                          void handleAdminSavePlan({
+                                            ...p,
+                                            [fieldKey]: !enabled,
+                                          })
+                                        }
+                                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold transition hover:opacity-85 disabled:opacity-50 ${
+                                          enabled
+                                            ? "bg-emerald-100 text-emerald-800"
+                                            : "bg-rose-100 text-rose-800"
+                                        }`}
+                                      >
+                                        {enabled ? "Liberado" : "Bloqueado"}
+                                      </button>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setCreatingNewPlan(false);
+                                setEditingPlanId(p.id);
+                                setPlanDraft({ ...p });
+                              }}
+                              className="w-full rounded-xl border border-indigo-200 bg-indigo-50 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+                            >
+                              Alterar Plano, Valor e Limite
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -6566,7 +6932,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
         {viewScope === "client" && (
           <div className="space-y-6">
             {/* ---------- ABA 1: DASHBOARD DA EMPRESA ---------- */}
-            {clientTab === "dashboard" && (
+            {effectiveClientTab === "dashboard" && (
               <div className="space-y-6">
                 {unseenCompletedTips.length > 0 && (
                   <div className="space-y-2 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950 shadow-xs">
@@ -6682,6 +7048,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         "pt-BR"
                       )}{" "}
                       ({planDaysLeft ?? 0} dias)
+                    </p>
+                    <p className="mt-1 text-[11px] font-semibold text-slate-600">
+                      Campanhas:{" "}
+                      <span
+                        className={
+                          allowCampaignsInPlan
+                            ? "text-emerald-700"
+                            : "text-rose-700"
+                        }
+                      >
+                        {allowCampaignsInPlan ? "Liberado" : "Bloqueado"}
+                      </span>
                     </p>
                   </div>
 
@@ -11883,7 +12261,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                     ? "Visualizar & Editar Rascunho"
                                     : "Visualizar"}
                                 </button>
-                                {p.status === "PUBLISHED" &&
+                                {allowCampaignsInPlan &&
+                                  p.status === "PUBLISHED" &&
                                   (p.ig_post_id || p.fb_post_id) && (
                                     <button
                                       type="button"
@@ -11988,7 +12367,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
               })()}
 
             {/* ---------- ABA 7: CAMPANHAS (TRÁFEGO PAGO) ---------- */}
-            {clientTab === "campaigns" && (
+            {effectiveClientTab === "campaigns" && allowCampaignsInPlan && (
               <CampaignsPanel
                 companyId={workspace.company.id}
                 companyName={workspace.company.name}
@@ -12195,7 +12574,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                 </div>
               </div>
             )}
-            {boostModalPost && workspace && (
+            {boostModalPost && allowCampaignsInPlan && workspace && (
               <BoostCampaignModal
                 companyId={workspace.company.id}
                 post={boostModalPost}
@@ -12360,17 +12739,25 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
           aria-label="Navegação principal mobile"
           className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/90 bg-white/95 px-1.5 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.35rem)] shadow-[0_-4px_20px_-6px_rgba(15,23,42,0.12)] backdrop-blur-xl sm:hidden"
         >
-          <div className="mx-auto grid max-w-lg grid-cols-5 gap-1">
+          <div
+            className={`mx-auto grid max-w-lg gap-1 ${
+              allowCampaignsInPlan ? "grid-cols-5" : "grid-cols-4"
+            }`}
+          >
             {(
-              [
-                ["dashboard", "Dashboard"],
-                ["topics", "Assuntos"],
-                ["studio", "Estúdio"],
-                ["history", "Histórico"],
-                ["campaigns", "Campanhas"],
-              ] as Array<[ClientTab, string]>
+              (
+                [
+                  ["dashboard", "Dashboard"],
+                  ["topics", "Assuntos"],
+                  ["studio", "Estúdio"],
+                  ["history", "Histórico"],
+                  ["campaigns", "Campanhas"],
+                ] as Array<[ClientTab, string]>
+              ).filter(([tabKey]) =>
+                tabKey === "campaigns" ? allowCampaignsInPlan : true
+              )
             ).map(([tabKey, shortLabel]) => {
-              const active = clientTab === tabKey;
+              const active = effectiveClientTab === tabKey;
               return (
                 <button
                   key={tabKey}

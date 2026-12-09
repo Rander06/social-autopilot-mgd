@@ -5,6 +5,7 @@ import {
   DEMO_MODE_READONLY_MESSAGE,
   isDemoVisitorSession,
 } from "@/lib/demo-mode";
+import { isCompanyCampaignsAllowed } from "@/lib/store";
 import {
   AdChannel,
   AdGeoLocationSelection,
@@ -53,6 +54,18 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  if (session.role !== "SUPER_ADMIN") {
+    const access = await isCompanyCampaignsAllowed(companyId);
+    if (!access.allowed) {
+      return NextResponse.json(
+        {
+          error: `A aba Campanhas (Tráfego Pago) está bloqueada no plano ${access.planName}. Faça upgrade de plano para liberar este recurso.`,
+        },
+        { status: 403 }
+      );
+    }
+  }
+
   const state = await CampaignOrchestratorService.getAdsDashboardState(companyId);
   return NextResponse.json(state);
 }
@@ -79,6 +92,18 @@ export async function POST(request: NextRequest) {
         { error: "Empresa não identificada." },
         { status: 400 }
       );
+    }
+
+    if (session.role !== "SUPER_ADMIN") {
+      const access = await isCompanyCampaignsAllowed(companyId);
+      if (!access.allowed) {
+        return NextResponse.json(
+          {
+            error: `A aba Campanhas (Tráfego Pago) está bloqueada no plano ${access.planName}. Faça upgrade de plano para liberar este recurso.`,
+          },
+          { status: 403 }
+        );
+      }
     }
 
     if (isDemoVisitorSession(session.role, companyId)) {

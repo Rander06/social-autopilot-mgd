@@ -16,8 +16,12 @@ create table if not exists public.plans (
   allow_carousel boolean not null default true,
   allow_ai_photo boolean not null default true,
   allow_multi_ai boolean not null default true,
+  allow_campaigns boolean not null default true,
   created_at timestamptz not null default now()
 );
+
+alter table public.plans
+  add column if not exists allow_campaigns boolean not null default true;
 
 -- 2. EMPRESAS CLIENTES (MULTI-TENANT)
 create table if not exists public.companies (
@@ -293,11 +297,11 @@ create index if not exists idx_ad_campaign_ads_company on public.ad_campaign_ads
 create index if not exists idx_ad_campaign_ads_meta_ad on public.ad_campaign_ads(meta_ad_id);
 
 -- SEED INICIAL DOS PLANOS
-insert into public.plans (id, name, price_brl, max_posts_month, allow_carousel, allow_ai_photo, allow_multi_ai)
+insert into public.plans (id, name, price_brl, max_posts_month, allow_carousel, allow_ai_photo, allow_multi_ai, allow_campaigns)
 values
-  ('plan-starter', 'Starter', 147.00, 12, false, false, false),
-  ('plan-pro', 'Pro IA', 297.00, 30, true, true, true),
-  ('plan-agency', 'Agência Ilimitado', 597.00, 999, true, true, true)
+  ('plan-starter', 'Starter', 147.00, 12, false, false, false, false),
+  ('plan-pro', 'Pro IA', 297.00, 30, true, true, true, true),
+  ('plan-agency', 'Agência Ilimitado', 597.00, 999, true, true, true, true)
 on conflict (id) do nothing;
 
 -- LIMPEZA AUTOMÁTICA DE LOGS > 90 DIAS (MANTÉM O BANCO ABAIXO DE 500 MB)

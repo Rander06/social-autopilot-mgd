@@ -83,6 +83,7 @@ const DEFAULT_PLANS: Plan[] = [
     allow_carousel: false,
     allow_ai_photo: false,
     allow_multi_ai: false,
+    allow_campaigns: false,
   },
   {
     id: "plan-pro",
@@ -92,6 +93,7 @@ const DEFAULT_PLANS: Plan[] = [
     allow_carousel: true,
     allow_ai_photo: true,
     allow_multi_ai: true,
+    allow_campaigns: true,
   },
   {
     id: "plan-agency",
@@ -101,8 +103,22 @@ const DEFAULT_PLANS: Plan[] = [
     allow_carousel: true,
     allow_ai_photo: true,
     allow_multi_ai: true,
+    allow_campaigns: true,
   },
 ];
+
+function normalizePlanRow(p: Plan): Plan {
+  return {
+    ...p,
+    allow_carousel: Boolean(p.allow_carousel),
+    allow_ai_photo: Boolean(p.allow_ai_photo),
+    allow_multi_ai: Boolean(p.allow_multi_ai),
+    allow_campaigns:
+      typeof p.allow_campaigns === "boolean"
+        ? p.allow_campaigns
+        : p.id !== "plan-starter",
+  };
+}
 
 function createInitialSeedData(): InMemoryDatabase {
   const nowIso = new Date().toISOString();
@@ -1372,12 +1388,27 @@ export async function listPlans(): Promise<Plan[]> {
   await ensureSeededInSupabase();
   if (isSupabaseConfigured()) {
     try {
-      return await sbRequest<Plan[]>("plans?select=*&order=price_brl.asc");
+      const rows = await sbRequest<Plan[]>("plans?select=*&order=price_brl.asc");
+      return rows.map(normalizePlanRow);
     } catch {
-      return getMemDb().plans;
+      return getMemDb().plans.map(normalizePlanRow);
     }
   }
-  return getMemDb().plans;
+  return getMemDb().plans.map(normalizePlanRow);
+}
+
+export async function isCompanyCampaignsAllowed(
+  companyId: string
+): Promise<{ allowed: boolean; planName: string }> {
+  const [company, plans] = await Promise.all([
+    getCompanyById(companyId),
+    listPlans(),
+  ]);
+  const plan = plans.find((p) => p.id === company?.plan_id) || plans[0];
+  return {
+    allowed: plan ? plan.allow_campaigns !== false : true,
+    planName: plan?.name || "Atual",
+  };
 }
 
 export async function listCompanies(): Promise<Company[]> {
@@ -3543,25 +3574,45 @@ export async function createOrUpdateCompanyByAdmin(input: {
 }
 
 export async function updatePlanByAdmin(plan: Plan): Promise<Plan> {
+  const normalized = normalizePlanRow(plan);
   if (isSupabaseConfigured()) {
-    await sbRequest("plans?on_conflict=id", {
-      method: "POST",
-      headers: { Prefer: "resolution=merge-duplicates" },
-      body: JSON.stringify(plan),
-    });
+    try {
+      await sbRequest("plans?on_conflict=id", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates" },
+        body: JSON.stringify(normalized),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/allow_campaigns/i.test(msg)) {
+        throw new Error(
+          "Falta criar a coluna allow_campaigns no Supabase. Rode no SQL Editor: alter table public.plans add column if not exists allow_campaigns boolean not null default true;"
+        );
+      }
+      throw err;
+    }
   } else {
     const mem = getMemDb();
-    const idx = mem.plans.findIndex((p) => p.id === plan.id);
-    if (idx >= 0) mem.plans[idx] = plan;
-    else mem.plans.push(plan);
+    const idx = mem.plans.findIndex((p) => p.id === normalized.id);
+    if (idx >= 0) mem.plans[idx] = normalized;
+    else mem.plans.push(normalized);
   }
 
   await appendAuditLog({
     action: "ADMIN_PLAN_UPDATED",
-    details_json: { plan_id: plan.id, name: plan.name, price_brl: plan.price_brl },
+    details_json: {
+      plan_id: normalized.id,
+      name: normalized.name,
+      price_brl: normalized.price_brl,
+      max_posts_month: normalized.max_posts_month,
+      allow_carousel: normalized.allow_carousel,
+      allow_ai_photo: normalized.allow_ai_photo,
+      allow_multi_ai: normalized.allow_multi_ai,
+      allow_campaigns: normalized.allow_campaigns,
+    },
   });
 
-  return plan;
+  return normalized;
 }
 
 export async function findDueScheduledTopics(
