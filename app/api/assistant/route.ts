@@ -20,6 +20,7 @@ import {
   getCompanyClientAiKeys,
   getCompanyWorkspace,
   listAdAccountsByCompany,
+  listAdCampaignsByCompany,
 } from "@/lib/store";
 import { AIProvider } from "@/lib/types";
 
@@ -448,10 +449,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const [workspace, clientKeys, adAccounts] = await Promise.all([
+  const [workspace, clientKeys, adAccounts, recentCampaigns] = await Promise.all([
     getCompanyWorkspace(targetCompanyId),
     getCompanyClientAiKeys(targetCompanyId),
     listAdAccountsByCompany(targetCompanyId),
+    listAdCampaignsByCompany(targetCompanyId, 8).catch(() => []),
   ]);
 
   if (!workspace) {
@@ -482,6 +484,47 @@ export async function POST(request: NextRequest) {
     ? "CLIENT_OWN_KEY"
     : "ONBOARDING_PILOTFLOW";
 
+  const autoPauseAccountsSummary = adAccounts.map(
+    (acc) =>
+      `${acc.account_name} (${acc.ad_account_id}): Piloto Automático ${acc.auto_pause_enabled ? "ATIVO" : "DESATIVADO"}, CPA máx ${acc.currency} ${acc.cpa_maximo}, ROAS mín ${acc.roas_minimo}x, amostra mín ${acc.amostra_minima_cliques} cliques`
+  );
+
+  const recentCampaignsSummary = recentCampaigns.slice(0, 6).map((cmp) => {
+    const verdict = cmp.last_verdict ? ` | Veredito: ${cmp.last_verdict}` : "";
+    const reason = cmp.last_verdict_reason
+      ? ` | Análise: ${cmp.last_verdict_reason.slice(0, 140)}`
+      : "";
+    return `${cmp.name} | Status: ${cmp.status} | Orçamento: ${cmp.currency} ${(cmp.daily_budget_cents / 100).toFixed(2)}/dia${verdict}${reason}`;
+  });
+
+  const recentCampaignAuditEvents = (workspace.audits || [])
+    .filter((a) =>
+      /^(AD_|CAMPAIGN_|ADSET_|CREATIVE_)/i.test(a.action) ||
+      /PAUSED|REJECT|DISAPPROVED/i.test(a.action)
+    )
+    .slice(0, 10)
+    .map((a) => {
+      const when = new Date(a.created_at).toLocaleString("pt-BR", {
+        timeZone: "America/Sao_Paulo",
+      });
+      const details = a.details_json || {};
+      const reason =
+        typeof details.reason === "string" && details.reason.trim()
+          ? ` | Motivo: ${details.reason.slice(0, 120)}`
+          : "";
+      const cmpRef =
+        typeof details.ad_campaign_id === "string"
+          ? ` | CampanhaID: ${details.ad_campaign_id}`
+          : typeof details.campaign_id === "string"
+            ? ` | CampanhaID: ${details.campaign_id}`
+            : "";
+      const adRef =
+        typeof details.ad_campaign_ad_id === "string"
+          ? ` | AnúncioID: ${details.ad_campaign_ad_id}`
+          : "";
+      return `[${when}] ${a.action}${cmpRef}${adRef}${reason}`;
+    });
+
   const snapshot = {
     companyName: workspace.company.name,
     userRole: session.role,
@@ -502,6 +545,10 @@ export async function POST(request: NextRequest) {
     topicsCount: workspace.topics.length,
     categories: (workspace.topic_categories || []).map((c) => c.name),
     adAccountsCount: adAccounts.length,
+    allowCampaigns: workspace.plan?.allow_campaigns !== false,
+    autoPauseAccountsSummary,
+    recentCampaignsSummary,
+    recentCampaignAuditEvents,
   };
 
   const systemPrompt = buildAssistantSystemPrompt({ mode, snapshot });
