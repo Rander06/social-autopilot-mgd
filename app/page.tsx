@@ -1836,6 +1836,9 @@ export default function SaasAppPage() {
 
   // Topic Editor & Categorias
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
+  const [copyPhotosFromTopicId, setCopyPhotosFromTopicId] = useState<
+    string | null
+  >(null);
   const [topicCategoryName, setTopicCategoryName] = useState("");
   const [topicTitle, setTopicTitle] = useState("");
   const [showCategoryManager, setShowCategoryManager] = useState(false);
@@ -3002,6 +3005,7 @@ export default function SaasAppPage() {
       tiktok_feed: false,
     };
     setEditingTopicId(null);
+    setCopyPhotosFromTopicId(null);
     setTopicCategoryName("");
     setTopicTitle("");
     setShowQuickNewCategory(false);
@@ -3031,6 +3035,7 @@ export default function SaasAppPage() {
       workspace?.integrations.tiktok_enabled
     );
     setEditingTopicId(t.id);
+    setCopyPhotosFromTopicId(null);
     setTopicCategoryName(t.category_name || "");
     setTopicTitle(t.title);
     setTopicTemplateId(t.niche_template || "custom");
@@ -3338,6 +3343,9 @@ export default function SaasAppPage() {
         body: JSON.stringify({
           action: "upsert_topic",
           companyId: workspace.company.id,
+          copyPhotosFromTopicId: !editingTopicId
+            ? copyPhotosFromTopicId || undefined
+            : undefined,
           topic: {
             id: editingTopicId || undefined,
             category_name: cleanCategory,
@@ -3383,6 +3391,7 @@ export default function SaasAppPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       await loadState(workspace.company.id);
+      setCopyPhotosFromTopicId(null);
       if (data.topic?.id) {
         setEditingTopicId(data.topic.id);
         if (studioTopicId === data.topic.id) {
@@ -3399,9 +3408,13 @@ export default function SaasAppPage() {
         setMobileTopicsPane("list");
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
+      const copiedCount = Number(data.copiedPhotosCount || 0);
       setGlobalNotice({
         type: "success",
-        text: `Assunto "${data.topic.title}" salvo na agenda!`,
+        text:
+          copiedCount > 0
+            ? `Assunto "${data.topic.title}" salvo na agenda com ${copiedCount} foto(s) anexada(s) do Kit Visual!`
+            : `Assunto "${data.topic.title}" salvo na agenda!`,
       });
     } catch (err) {
       setGlobalNotice({
@@ -5175,6 +5188,26 @@ export default function SaasAppPage() {
     }
 
     const baseTitle = draft.title.trim() || "Novo Assunto";
+    const normalizedBase = baseTitle
+      .replace(/\s*\(Cópia(?:\s+IA)?(?:\s+\d+)?\)\s*$/i, "")
+      .trim()
+      .toLowerCase();
+    const matchedByTitle =
+      workspace.topics.find(
+        (t) => t.title.trim().toLowerCase() === baseTitle.toLowerCase()
+      ) ||
+      workspace.topics.find(
+        (t) => t.title.trim().toLowerCase() === normalizedBase
+      );
+    const matchedOpenEditor = editingTopicId
+      ? workspace.topics.find((t) => t.id === editingTopicId)
+      : undefined;
+    const sourceTopicForPhotos = matchedByTitle || matchedOpenEditor || null;
+    const sourcePhotosCount = sourceTopicForPhotos
+      ? workspace.photos.filter((p) => p.topic_id === sourceTopicForPhotos.id)
+          .length
+      : 0;
+
     const existingTitleSet = new Set(
       workspace.topics.map((t) => t.title.trim().toLowerCase())
     );
@@ -5189,6 +5222,11 @@ export default function SaasAppPage() {
     }
 
     setEditingTopicId(null);
+    setCopyPhotosFromTopicId(
+      sourceTopicForPhotos && sourcePhotosCount > 0
+        ? sourceTopicForPhotos.id
+        : null
+    );
     setTopicCategoryName(resolvedCategoryName);
     setTopicTitle(resolvedTitle);
     setTopicPrompt(draft.prompt_instructions);
@@ -5200,8 +5238,16 @@ export default function SaasAppPage() {
       type: "success",
       text:
         resolvedTitle !== baseTitle
-          ? `Assunto preenchido como "${resolvedTitle}" (diferenciado do existente) na categoria "${resolvedCategoryName}". Revise os horários e clique em Salvar Assunto.`
-          : `Assunto "${resolvedTitle}" preenchido na categoria "${resolvedCategoryName}"! Revise os horários e clique em Salvar Assunto.`,
+          ? `Assunto preenchido como "${resolvedTitle}" (diferenciado do existente) na categoria "${resolvedCategoryName}".${
+              sourcePhotosCount > 0
+                ? ` Ao salvar, ${sourcePhotosCount} foto(s) do Kit Visual também serão copiadas.`
+                : ""
+            } Revise os horários e clique em Salvar Assunto.`
+          : `Assunto "${resolvedTitle}" preenchido na categoria "${resolvedCategoryName}"!${
+              sourcePhotosCount > 0
+                ? ` Ao salvar, ${sourcePhotosCount} foto(s) do Kit Visual de "${sourceTopicForPhotos?.title}" também serão copiadas.`
+                : ""
+            } Revise os horários e clique em Salvar Assunto.`,
     });
   }
 
@@ -8565,6 +8611,35 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       ))}
                     </select>
                   </div>
+
+                  {!editingTopicId &&
+                    copyPhotosFromTopicId &&
+                    (() => {
+                      const srcTopic = workspace.topics.find(
+                        (t) => t.id === copyPhotosFromTopicId
+                      );
+                      const srcPhotosCount = workspace.photos.filter(
+                        (p) => p.topic_id === copyPhotosFromTopicId
+                      ).length;
+                      if (!srcTopic || srcPhotosCount === 0) return null;
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-900">
+                          <span>
+                            <strong>Kit Visual vinculado:</strong> ao salvar,{" "}
+                            <strong>{srcPhotosCount} foto(s)</strong> anexada(s)
+                            em &quot;{srcTopic.title}&quot; serão copiadas
+                            automaticamente para este novo assunto.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setCopyPhotosFromTopicId(null)}
+                            className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            Não copiar fotos
+                          </button>
+                        </div>
+                      );
+                    })()}
 
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                     <div className="min-w-0">

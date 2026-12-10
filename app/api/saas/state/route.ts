@@ -124,6 +124,38 @@ async function buildAuthenticatedResponse(
   return res;
 }
 
+async function copyTopicPhotosBetweenTopics(params: {
+  companyId: string;
+  sourceTopicId: string;
+  targetTopicId: string;
+  userId?: string | null;
+}): Promise<number> {
+  const cleanSource = params.sourceTopicId.trim();
+  const cleanTarget = params.targetTopicId.trim();
+  if (!cleanSource || !cleanTarget || cleanSource === cleanTarget) return 0;
+
+  const allPhotos = await listPhotosByCompany(params.companyId);
+  const sourcePhotos = allPhotos
+    .filter((p) => p.topic_id === cleanSource)
+    .reverse();
+
+  let copiedCount = 0;
+  for (const photo of sourcePhotos) {
+    await addTopicPhoto({
+      company_id: params.companyId,
+      topic_id: cleanTarget,
+      original_url: photo.original_url,
+      ai_prompt_used: photo.ai_prompt_used ?? null,
+      role: photo.role,
+      label: photo.label ?? null,
+      include_in_ai: photo.include_in_ai !== false,
+      user_id: params.userId || undefined,
+    });
+    copiedCount += 1;
+  }
+  return copiedCount;
+}
+
 export async function GET(request: NextRequest) {
   const session = getSessionFromRequest(request);
   if (!session) {
@@ -1069,7 +1101,21 @@ export async function POST(request: NextRequest) {
         },
         session.userId
       );
-      return NextResponse.json({ topic });
+
+      const copyFromId =
+        !topicPayload.id && typeof body.copyPhotosFromTopicId === "string"
+          ? body.copyPhotosFromTopicId.trim()
+          : "";
+      const copiedPhotosCount = copyFromId
+        ? await copyTopicPhotosBetweenTopics({
+            companyId: targetCompanyId,
+            sourceTopicId: copyFromId,
+            targetTopicId: topic.id,
+            userId: session.userId,
+          })
+        : 0;
+
+      return NextResponse.json({ topic, copiedPhotosCount });
     }
 
     if (action === "delete_topic") {
@@ -1142,26 +1188,14 @@ export async function POST(request: NextRequest) {
         session.userId
       );
 
-      let copiedPhotosCount = 0;
-      if (copyPhotos) {
-        const allPhotos = await listPhotosByCompany(targetCompanyId);
-        const sourcePhotos = allPhotos
-          .filter((p) => p.topic_id === source.id)
-          .reverse();
-        for (const photo of sourcePhotos) {
-          await addTopicPhoto({
-            company_id: targetCompanyId,
-            topic_id: duplicatedTopic.id,
-            original_url: photo.original_url,
-            ai_prompt_used: photo.ai_prompt_used ?? null,
-            role: photo.role,
-            label: photo.label ?? null,
-            include_in_ai: photo.include_in_ai !== false,
-            user_id: session.userId,
-          });
-          copiedPhotosCount += 1;
-        }
-      }
+      const copiedPhotosCount = copyPhotos
+        ? await copyTopicPhotosBetweenTopics({
+            companyId: targetCompanyId,
+            sourceTopicId: source.id,
+            targetTopicId: duplicatedTopic.id,
+            userId: session.userId,
+          })
+        : 0;
 
       return NextResponse.json({
         topic: duplicatedTopic,
