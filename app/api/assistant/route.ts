@@ -202,9 +202,33 @@ function buildNormalizedConversationTurns(
 
 function isHighDemand503Error(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || "");
-  return /\b503\b|"code"\s*:\s*503|UNAVAILABLE|high demand|overloaded|temporarily unavailable/i.test(
+  return /\b503\b|\b504\b|"code"\s*:\s*503|UNAVAILABLE|DEADLINE_EXCEEDED|high demand|overloaded|temporarily unavailable|tempo limite/i.test(
     msg
   );
+}
+
+async function withAssistantTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              `${label}: tempo limite de ${Math.round(ms / 1000)}s excedido (alta demanda no servidor da IA).`
+            )
+          );
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function runGeminiAssistant(params: {
@@ -255,20 +279,25 @@ async function runGeminiAssistant(params: {
   let lastErr: Error | null = null;
 
   for (const model of models) {
-    // Até 1 nova tentativa rápida no MESMO modelo em caso de pico momentâneo 503 (sem trocar modelo/preço)
+    // Até 1 nova tentativa rápida no MESMO modelo se o 503 vier rápido (<5s); nunca estoura timeout do Vercel
     const maxAttemptsForSameModel = params.allowFallbackModels ? 1 : 2;
     for (let attempt = 1; attempt <= maxAttemptsForSameModel; attempt++) {
+      const startedAt = Date.now();
       try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: geminiContents,
-          config: {
-            systemInstruction: params.systemPrompt,
-            responseMimeType: "application/json",
-            temperature: 0.45,
-            thinkingConfig: { thinkingBudget: 0 },
-          },
-        });
+        const response = await withAssistantTimeout(
+          ai.models.generateContent({
+            model,
+            contents: geminiContents,
+            config: {
+              systemInstruction: params.systemPrompt,
+              responseMimeType: "application/json",
+              temperature: 0.45,
+              thinkingConfig: { thinkingBudget: 0 },
+            },
+          }),
+          13_000,
+          `Gemini (${model})`
+        );
         const text = response.text?.trim();
         if (text) {
           return { text, modelUsed: model };
@@ -278,8 +307,15 @@ async function runGeminiAssistant(params: {
         if (/API_KEY_INVALID|API key not valid|401|403/i.test(lastErr.message)) {
           throw lastErr;
         }
-        if (attempt < maxAttemptsForSameModel && isHighDemand503Error(lastErr)) {
-          await new Promise((resolve) => setTimeout(resolve, 750));
+        const elapsedMs = Date.now() - startedAt;
+        const timedOut = /tempo limite/i.test(lastErr.message);
+        if (
+          !timedOut &&
+          elapsedMs < 5_000 &&
+          attempt < maxAttemptsForSameModel &&
+          isHighDemand503Error(lastErr)
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
           continue;
         }
         break;
@@ -416,10 +452,11 @@ async function runClaudeAssistant(params: {
 }
 
 export async function POST(request: NextRequest) {
-  const session = getSessionFromRequest(request);
-  if (!session) {
-    return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
-  }
+  try {
+    const session = getSessionFromRequest(request);
+    if (!session) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
 
   let body: {
     companyId?: string;
@@ -802,4 +839,15 @@ export async function POST(request: NextRequest) {
     },
     { status: 400 }
   );
+  } catch (fatalErr) {
+    return NextResponse.json(
+      {
+        error:
+          fatalErr instanceof Error
+            ? `Erro interno na Ajuda IA: ${fatalErr.message}`
+            : "Erro interno ao consultar a Ajuda IA.",
+      },
+      { status: 500 }
+    );
+  }
 }

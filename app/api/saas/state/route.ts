@@ -29,6 +29,8 @@ import {
   DEMO_MODE_READONLY_MESSAGE,
   isDemoVisitorSession,
 } from "@/lib/demo-mode";
+
+export const maxDuration = 60;
 import {
   addTopicPhoto,
   appendAuditLog,
@@ -522,10 +524,10 @@ export async function POST(request: NextRequest) {
         provider === "OPENAI" || Boolean(secretsBefore.openai_api_key?.trim());
       const textModel =
         provider === "GEMINI"
-          ? "gemini-3.5-flash"
+          ? "gemini-3.8-flash"
           : provider === "OPENAI"
-            ? "gpt-4.1-mini"
-            : "claude-haiku-4-5-20251001";
+            ? "gpt-6-luna"
+            : "claude-haiku-5-5";
 
       const integrations = await saveCompanyIntegrations(
         targetCompanyId,

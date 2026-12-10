@@ -78,6 +78,23 @@ export type AssistantStorageScope = "onboarding" | "system";
 const STORAGE_PREFIX = "pilotflow_ajuda_ia_v1";
 const OPEN_STORAGE_PREFIX = "pilotflow_ajuda_ia_open_v1";
 
+async function parseJsonResponseSafe<T>(res: Response): Promise<T> {
+  const raw = await res.text();
+  if (!raw) return {} as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    if (res.status === 504 || /an error occurred|timeout|gateway/i.test(raw)) {
+      throw new Error(
+        "O servidor demorou para responder (tempo limite / alta demanda na API). Tente novamente em alguns segundos."
+      );
+    }
+    throw new Error(
+      `Resposta inesperada do servidor (HTTP ${res.status}). Tente novamente.`
+    );
+  }
+}
+
 function getMessagesStorageKey(companyId: string, scope: AssistantStorageScope): string {
   return `${STORAGE_PREFIX}:${companyId}:${scope}`;
 }
@@ -621,7 +638,7 @@ export function AjudaIAClient({
           })),
         }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponseSafe<{
         reply?: string;
         mode?: "ONBOARDING_PILOTFLOW" | "CLIENT_OWN_KEY";
         providerLabel?: string;
@@ -638,7 +655,7 @@ export function AjudaIAClient({
           label: string;
           costSummary: string;
         }>;
-      };
+      }>(res);
 
       if (typeof data.remainingOnboardingToday === "number") {
         setRemainingOnboarding(data.remainingOnboardingToday);
@@ -719,10 +736,10 @@ export function AjudaIAClient({
             },
           }),
         });
-        const data = (await res.json()) as {
+        const data = await parseJsonResponseSafe<{
           integrations?: CompanyIntegrationsPublic;
           error?: string;
-        };
+        }>(res);
         if (!res.ok) {
           throw new Error(
             data.error || "Não foi possível salvar o novo modelo padrão."
@@ -780,12 +797,12 @@ export function AjudaIAClient({
           apiKey: cleanKey,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponseSafe<{
         ok?: boolean;
         message?: string;
         integrations?: CompanyIntegrationsPublic;
         error?: string;
-      };
+      }>(res);
 
       if (!res.ok || !data.integrations) {
         throw new Error(
@@ -849,12 +866,12 @@ export function AjudaIAClient({
           r2_secret_access_key: r2SecretAccessKey,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponseSafe<{
         ok?: boolean;
         message?: string;
         integrations?: CompanyIntegrationsPublic;
         error?: string;
-      };
+      }>(res);
 
       if (!res.ok || !data.integrations) {
         throw new Error(

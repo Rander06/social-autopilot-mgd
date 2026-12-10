@@ -2735,8 +2735,20 @@ export default function SaasAppPage() {
           integrations: payload,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const rawText = await res.text();
+      let data: { integrations?: CompanyIntegrationsPublic; error?: string } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(
+          res.status === 504 || /an error occurred|timeout/i.test(rawText)
+            ? "O servidor demorou para salvar as integrações. Tente novamente."
+            : `Resposta inválida do servidor ao salvar integrações (HTTP ${res.status}).`
+        );
+      }
+      if (!res.ok || !data.integrations) {
+        throw new Error(data.error || "Erro ao salvar integrações.");
+      }
       setWorkspace({ ...workspace, integrations: data.integrations });
       setIntegGeminiKey("");
       setIntegOpenAiKey("");
@@ -2785,10 +2797,22 @@ export default function SaasAppPage() {
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Erro ao salvar padrões de IA.");
+      const rawText = await res.text();
+      let data: { integrations?: CompanyIntegrationsPublic; error?: string } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(
+          res.status === 504 || /an error occurred|timeout/i.test(rawText)
+            ? "O servidor demorou para salvar os padrões de IA. Tente novamente."
+            : `Resposta inválida do servidor (HTTP ${res.status}).`
+        );
+      }
+      if (!res.ok || !data.integrations) {
+        throw new Error(data.error || "Erro ao salvar padrões de IA.");
+      }
       setWorkspace((prev) =>
-        prev ? { ...prev, integrations: data.integrations } : prev
+        prev ? { ...prev, integrations: data.integrations! } : prev
       );
       setGlobalNotice({
         type: "success",
@@ -2899,8 +2923,18 @@ export default function SaasAppPage() {
               integrations: integrationsPayload,
             }),
           });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || "Erro ao remover chave.");
+          const rawText = await res.text();
+          let data: { integrations?: CompanyIntegrationsPublic; error?: string } = {};
+          try {
+            data = rawText ? JSON.parse(rawText) : {};
+          } catch {
+            throw new Error(
+              `Resposta inválida do servidor ao remover chave (HTTP ${res.status}).`
+            );
+          }
+          if (!res.ok || !data.integrations) {
+            throw new Error(data.error || "Erro ao remover chave.");
+          }
 
           setWorkspace({ ...workspace, integrations: data.integrations });
           setIntegTextAi(nextPreferred);
