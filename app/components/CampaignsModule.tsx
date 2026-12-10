@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AdAccountBillingInfo,
   AdAccountConfig,
   AdCampaignAdRecord,
   AdCampaignRecord,
@@ -874,6 +875,10 @@ export function BoostCampaignModal({
   const [showPostPicker, setShowPostPicker] = useState(false);
   const [deleteConfirmRequest, setDeleteConfirmRequest] =
     useState<DoubleConfirmRequest | null>(null);
+  const [accountBillingMap, setAccountBillingMap] = useState<
+    Record<string, AdAccountBillingInfo>
+  >({});
+  const [loadingBilling, setLoadingBilling] = useState(false);
   const [lightboxState, setLightboxState] = useState<{
     images: string[];
     title?: string;
@@ -4979,6 +4984,10 @@ export function CampaignsPanel({
   } | null>(null);
   const [deleteConfirmRequest, setDeleteConfirmRequest] =
     useState<DoubleConfirmRequest | null>(null);
+  const [accountBillingMap, setAccountBillingMap] = useState<
+    Record<string, AdAccountBillingInfo>
+  >({});
+  const [loadingBilling, setLoadingBilling] = useState(false);
 
   // Formulário de Conta de Anúncios & Perfil decide() (fechado por padrão)
   const [accountFormMode, setAccountFormMode] = useState<
@@ -5025,6 +5034,7 @@ export function CampaignsPanel({
     setMetricsDiagnosis(null);
     setRemoteBusinesses([]);
     setRemoteAccounts([]);
+    setAccountBillingMap({});
   }, [companyId, resetAndCloseAccountForm]);
 
   const applyAccountToForm = useCallback((acc: AdAccountConfig) => {
@@ -5063,6 +5073,27 @@ export function CampaignsPanel({
     setAccountFormMode("create");
   }, [state?.ad_accounts.length]);
 
+  const fetchAccountsBilling = useCallback(async () => {
+    setLoadingBilling(true);
+    try {
+      const res = await fetch("/api/ads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "fetch_accounts_billing", companyId }),
+      });
+      const data = (await res.json()) as {
+        billing?: Record<string, AdAccountBillingInfo>;
+      };
+      if (res.ok && data.billing) {
+        setAccountBillingMap(data.billing);
+      }
+    } catch {
+      // ignora silenciosamente se falhar em segundo plano
+    } finally {
+      setLoadingBilling(false);
+    }
+  }, [companyId]);
+
   const fetchAdsState = useCallback(async () => {
     setLoading(true);
     try {
@@ -5075,6 +5106,9 @@ export function CampaignsPanel({
       const parsed = data as AdsDashboardStateResponse;
       setState(parsed);
       onAccountsLoaded?.(parsed.ad_accounts || []);
+      if (parsed.has_meta_token && (parsed.ad_accounts || []).length > 0) {
+        void fetchAccountsBilling();
+      }
     } catch (err) {
       setNotice({
         type: "error",
@@ -5083,7 +5117,7 @@ export function CampaignsPanel({
     } finally {
       setLoading(false);
     }
-  }, [companyId, onAccountsLoaded]);
+  }, [companyId, fetchAccountsBilling, onAccountsLoaded]);
 
   useEffect(() => {
     void fetchAdsState();
@@ -5342,6 +5376,7 @@ export function CampaignsPanel({
       } else {
         await fetchAdsState();
       }
+      void fetchAccountsBilling();
       const sum = data.summary as {
         campaignsUpdated?: number;
         metadataSynced?: number;
@@ -6248,9 +6283,23 @@ export function CampaignsPanel({
                   </span>
                 )}
               </div>
-              <span className="text-[10px] text-slate-500">
-                Clique em Editar para ajustar metas ou em Tornar Padrão
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {state?.has_meta_token && (
+                  <button
+                    type="button"
+                    disabled={loadingBilling || busyAction !== null}
+                    onClick={() => void fetchAccountsBilling()}
+                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                  >
+                    {loadingBilling
+                      ? "Consultando saldo..."
+                      : "Atualizar Saldo & Pagamento"}
+                  </button>
+                )}
+                <span className="text-[10px] text-slate-500">
+                  Clique em Editar para ajustar metas ou em Tornar Padrão
+                </span>
+              </div>
             </div>
 
             {(() => {
@@ -6347,75 +6396,163 @@ export function CampaignsPanel({
                           const isEditing =
                             accountFormMode === "edit" &&
                             editingAccountRowId === acc.id;
+                          const billing =
+                            accountBillingMap[acc.ad_account_id] || null;
+                          const billingCurrency =
+                            billing?.currency || acc.currency;
                           return (
                             <div
                               key={acc.id}
-                              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs transition ${
+                              className={`flex flex-col justify-between gap-2 rounded-xl border p-3 text-xs transition ${
                                 isEditing
                                   ? "border-indigo-400 bg-indigo-50/60"
                                   : "border-slate-200 bg-white"
                               }`}
                             >
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="truncate font-extrabold text-slate-900">
-                                    {acc.account_name}
-                                  </span>
-                                  {acc.is_default && (
-                                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
-                                      Padrão
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate font-extrabold text-slate-900">
+                                      {acc.account_name}
                                     </span>
-                                  )}
+                                    {acc.is_default && (
+                                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                                        Padrão
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[10px] text-slate-600">
+                                    <span className="font-mono">
+                                      {acc.ad_account_id}
+                                    </span>{" "}
+                                    • {acc.currency} • CPA Máx:{" "}
+                                    {formatMoney(acc.cpa_maximo, acc.currency)} •
+                                    ROAS: {acc.roas_minimo}x
+                                  </p>
                                 </div>
-                                <p className="text-[10px] text-slate-600">
-                                  <span className="font-mono">
-                                    {acc.ad_account_id}
-                                  </span>{" "}
-                                  • {acc.currency} • CPA Máx:{" "}
-                                  {formatMoney(acc.cpa_maximo, acc.currency)} •
-                                  ROAS: {acc.roas_minimo}x
-                                </p>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={busyAction !== null}
-                                  onClick={() => applyAccountToForm(acc)}
-                                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
-                                >
-                                  Editar
-                                </button>
-                                {!acc.is_default && (
+                                <div className="flex flex-wrap items-center gap-1">
                                   <button
                                     type="button"
                                     disabled={busyAction !== null}
-                                    onClick={() =>
-                                      handleSetDefaultAdAccount(acc)
-                                    }
-                                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100"
+                                    onClick={() => applyAccountToForm(acc)}
+                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
                                   >
-                                    Tornar Padrão
+                                    Editar
                                   </button>
-                                )}
-                                <a
-                                  href={`https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${encodeURIComponent(
-                                    stripAdAccountPrefix(acc.ad_account_id)
-                                  )}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-100"
-                                >
-                                  Abrir Meta ↗
-                                </a>
-                                <button
-                                  type="button"
-                                  disabled={busyAction !== null}
-                                  onClick={() => handleDeleteAdAccount(acc)}
-                                  className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
-                                >
-                                  Remover
-                                </button>
+                                  {!acc.is_default && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction !== null}
+                                      onClick={() =>
+                                        handleSetDefaultAdAccount(acc)
+                                      }
+                                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100"
+                                    >
+                                      Tornar Padrão
+                                    </button>
+                                  )}
+                                  <a
+                                    href={`https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${encodeURIComponent(
+                                      stripAdAccountPrefix(acc.ad_account_id)
+                                    )}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-100"
+                                  >
+                                    Abrir Meta ↗
+                                  </a>
+                                  <button
+                                    type="button"
+                                    disabled={busyAction !== null}
+                                    onClick={() => handleDeleteAdAccount(acc)}
+                                    className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
+                                  >
+                                    Remover
+                                  </button>
+                                </div>
                               </div>
+
+                              {billing ? (
+                                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-[10px] text-slate-700">
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                                    <span>
+                                      {billing.is_prepay_account
+                                        ? "Saldo disponível:"
+                                        : "Fatura em aberto:"}{" "}
+                                      <strong
+                                        className={
+                                          billing.is_prepay_account
+                                            ? billing.available_balance_cents !==
+                                                null &&
+                                              billing.available_balance_cents <
+                                                2000
+                                              ? "text-rose-700"
+                                              : "text-emerald-700"
+                                            : "text-slate-900"
+                                        }
+                                      >
+                                        {billing.is_prepay_account
+                                          ? billing.available_balance_cents !==
+                                            null
+                                            ? formatMoney(
+                                                billing.available_balance_cents /
+                                                  100,
+                                                billingCurrency
+                                              )
+                                            : billing.funding_display ||
+                                              "Pré-pago"
+                                          : formatMoney(
+                                              billing.balance_cents / 100,
+                                              billingCurrency
+                                            )}
+                                      </strong>
+                                    </span>
+                                    <span>
+                                      Total gasto:{" "}
+                                      <strong>
+                                        {formatMoney(
+                                          billing.amount_spent_cents / 100,
+                                          billingCurrency
+                                        )}
+                                      </strong>
+                                    </span>
+                                    {!billing.is_prepay_account &&
+                                      billing.spend_cap_cents !== null && (
+                                        <span>
+                                          Limite:{" "}
+                                          <strong>
+                                            {formatMoney(
+                                              billing.spend_cap_cents / 100,
+                                              billingCurrency
+                                            )}
+                                          </strong>
+                                        </span>
+                                      )}
+                                  </div>
+                                  <div className="text-slate-600">
+                                    Último pagamento:{" "}
+                                    <strong>
+                                      {billing.last_payment_at
+                                        ? `${new Date(
+                                            billing.last_payment_at
+                                          ).toLocaleDateString("pt-BR")} • ${
+                                            billing.last_payment_label ||
+                                            "Confirmado"
+                                          }`
+                                        : "Não retornado pela API"}
+                                    </strong>
+                                  </div>
+                                  {billing.billing_error && (
+                                    <p className="w-full text-[10px] text-amber-700">
+                                      Aviso financeiro: {billing.billing_error}
+                                    </p>
+                                  )}
+                                </div>
+                              ) : loadingBilling ? (
+                                <p className="text-[10px] text-slate-400">
+                                  Consultando saldo e último pagamento na Meta...
+                                </p>
+                              ) : null}
                             </div>
                           );
                         })}

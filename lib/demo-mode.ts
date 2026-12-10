@@ -6,6 +6,7 @@ import {
 import type { AssistantNavigationTarget } from "./assistant-knowledge";
 import { NICHE_TOPIC_TEMPLATES } from "./presets";
 import {
+  AdAccountBillingInfo,
   AdAccountConfig,
   AdCampaignRecord,
   AdInsightsDailyPoint,
@@ -1107,6 +1108,24 @@ export function buildDemoTestConnectionReport() {
     tiktok: {
       configured: false,
       message: "Opcional — disponível na conta real.",
+    },
+  };
+}
+
+export function getDemoAccountBilling(): Record<string, AdAccountBillingInfo> {
+  return {
+    act_demo_fashion_01: {
+      ad_account_id: "act_demo_fashion_01",
+      currency: "BRL",
+      is_prepay_account: true,
+      balance_cents: 0,
+      amount_spent_cents: 30710,
+      spend_cap_cents: null,
+      available_balance_cents: 18450,
+      funding_display: "Pix / Pré-pago (Saldo disponível: R$ 184,50 BRL)",
+      last_payment_at: isoDaysAgo(3, 14),
+      last_payment_label: "Recarga Pix confirmada (R$ 200,00)",
+      billing_error: null,
     },
   };
 }

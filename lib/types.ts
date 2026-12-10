@@ -581,3 +581,17 @@ export interface AdsAdvisorReport {
   requested_provider?: AdsAIProviderPreference;
   fallback_notice?: string | null;
 }
+
+export interface AdAccountBillingInfo {
+  ad_account_id: string;
+  currency: string;
+  is_prepay_account: boolean;
+  balance_cents: number;
+  amount_spent_cents: number;
+  spend_cap_cents: number | null;
+  available_balance_cents: number | null;
+  funding_display: string | null;
+  last_payment_at: string | null;
+  last_payment_label: string | null;
+  billing_error?: string | null;
+}

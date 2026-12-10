@@ -1380,6 +1380,13 @@ export function AjudaIAClient({
                           }
                         )}
                       </div>
+                      <p className="mt-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-[11px] leading-relaxed text-indigo-950">
+                        <strong>Observação:</strong> a IA escolhida agora pode
+                        ser alterada no futuro em{" "}
+                        <strong>Configurações → Integrações</strong>, e você
+                        também pode conectar e usar as <strong>3 IAs</strong>{" "}
+                        (Gemini, OpenAI e Claude) juntas no sistema.
+                      </p>
                     </div>
 
                     <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">

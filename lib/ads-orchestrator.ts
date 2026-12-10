@@ -14,7 +14,11 @@ import {
   normalizeAdAccountId,
   normalizeFbObjectStoryId,
 } from "./meta-ads";
-import { getDemoShowcaseAdsState, isDemoCompany } from "./demo-mode";
+import {
+  getDemoAccountBilling,
+  getDemoShowcaseAdsState,
+  isDemoCompany,
+} from "./demo-mode";
 import { formatMetaRejectionReasonPtBr } from "./ads-report-helpers";
 import {
   appendAuditLog,
@@ -40,6 +44,7 @@ import {
   upsertAdAccountConfig,
 } from "./store";
 import {
+  AdAccountBillingInfo,
   AdAccountConfig,
   AdCampaignAdRecord,
   AdCampaignConversionType,
@@ -3072,6 +3077,38 @@ export class CampaignOrchestratorService {
     }
 
     return { savedAccounts: nextSaved, updatedCount };
+  }
+
+  static async fetchAccountsBilling(
+    companyId: string
+  ): Promise<Record<string, AdAccountBillingInfo>> {
+    if (isDemoCompany(companyId)) {
+      return getDemoAccountBilling();
+    }
+
+    const [secrets, accounts] = await Promise.all([
+      getCompanySecrets(companyId),
+      listAdAccountsByCompany(companyId, "META"),
+    ]);
+
+    if (!secrets.meta_access_token || accounts.length === 0) {
+      return {};
+    }
+
+    const metaAds = new MetaAdsService(secrets.meta_access_token);
+    const settled = await Promise.all(
+      accounts.map(async (acc) => {
+        const info = await metaAds.fetchAdAccountBilling(acc.ad_account_id);
+        return [acc.ad_account_id, info] as const;
+      })
+    );
+
+    const out: Record<string, AdAccountBillingInfo> = {};
+    for (const [accId, info] of settled) {
+      out[accId] = info;
+      out[normalizeAdAccountId(accId)] = info;
+    }
+    return out;
   }
 
   static async syncRemoteAdAccounts(companyId: string) {

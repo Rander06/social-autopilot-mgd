@@ -1,4 +1,5 @@
 import {
+  AdAccountBillingInfo,
   AdInsightsDailyPoint,
   AdInsightsSnapshot,
   AdInsightsWindow,
@@ -2890,5 +2891,258 @@ export class MetaAdsService {
     }
 
     return byAdId;
+  }
+
+  async fetchAdAccountBilling(adAccountId: string): Promise<AdAccountBillingInfo> {
+    const cleanId = normalizeAdAccountId(adAccountId);
+    const parseMoneyTextToCents = (raw: string): number | null => {
+      const m = raw.match(
+        /(?:R\$|US\$|\$)?\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2})?)\s*(?:BRL|USD)?/i
+      );
+      if (!m || !m[1]) return null;
+      let token = m[1].trim();
+      const lastDot = token.lastIndexOf(".");
+      const lastComma = token.lastIndexOf(",");
+      if (lastDot >= 0 && lastComma >= 0) {
+        if (lastComma > lastDot) {
+          token = token.replace(/\./g, "").replace(",", ".");
+        } else {
+          token = token.replace(/,/g, "");
+        }
+      } else if (lastComma >= 0) {
+        const decLen = token.length - lastComma - 1;
+        token =
+          decLen >= 1 && decLen <= 2
+            ? token.replace(",", ".")
+            : token.replace(/,/g, "");
+      } else if (lastDot >= 0) {
+        const decLen = token.length - lastDot - 1;
+        if (decLen > 2) token = token.replace(/\./g, "");
+      }
+      const num = Number(token);
+      return Number.isFinite(num) && num >= 0 ? Math.round(num * 100) : null;
+    };
+
+    const formatCents = (cents: number, cur: string) => {
+      const prefix = cur.toUpperCase() === "USD" ? "US$" : "R$";
+      return `${prefix} ${(cents / 100).toFixed(2).replace(".", ",")}`;
+    };
+
+    type AccountBillingPayload = {
+      id?: string;
+      currency?: string;
+      balance?: string | number;
+      amount_spent?: string | number;
+      spend_cap?: string | number;
+      is_prepay_account?: boolean;
+      funding_source_details?: {
+        id?: string;
+        display_string?: string;
+        type?: number;
+      };
+    };
+
+    let accountPayload: AccountBillingPayload | null = null;
+    let billingError: string | null = null;
+
+    try {
+      accountPayload = await this.request<AccountBillingPayload>(`/${cleanId}`, {
+        query: {
+          fields:
+            "id,currency,balance,amount_spent,spend_cap,is_prepay_account,funding_source_details",
+        },
+      });
+    } catch (err) {
+      const firstMsg =
+        err instanceof Error ? err.message : "Erro ao consultar financeiro.";
+      try {
+        accountPayload = await this.request<AccountBillingPayload>(`/${cleanId}`, {
+          query: {
+            fields: "id,currency,balance,amount_spent,spend_cap,is_prepay_account",
+          },
+        });
+        billingError =
+          "Detalhes do meio de pagamento restritos na BM (verifique Controle Total).";
+      } catch {
+        return {
+          ad_account_id: cleanId,
+          currency: "BRL",
+          is_prepay_account: false,
+          balance_cents: 0,
+          amount_spent_cents: 0,
+          spend_cap_cents: null,
+          available_balance_cents: null,
+          funding_display: null,
+          last_payment_at: null,
+          last_payment_label: null,
+          billing_error: firstMsg,
+        };
+      }
+    }
+
+    const currency = (accountPayload?.currency || "BRL").toUpperCase();
+    const isPrepay = Boolean(accountPayload?.is_prepay_account);
+    const balanceCents = Math.round(Number(accountPayload?.balance || 0) || 0);
+    const amountSpentCents = Math.round(
+      Number(accountPayload?.amount_spent || 0) || 0
+    );
+    const rawSpendCap = Math.round(Number(accountPayload?.spend_cap || 0) || 0);
+    const spendCapCents = rawSpendCap > 0 ? rawSpendCap : null;
+    const fundingDisplay =
+      accountPayload?.funding_source_details?.display_string?.trim() || null;
+
+    let availableBalanceCents: number | null = null;
+    if (
+      fundingDisplay &&
+      /saldo|balance|available|dispon[ií]vel|fund/i.test(fundingDisplay)
+    ) {
+      availableBalanceCents = parseMoneyTextToCents(fundingDisplay);
+    }
+    if (
+      availableBalanceCents === null &&
+      isPrepay &&
+      spendCapCents !== null
+    ) {
+      availableBalanceCents = Math.max(0, spendCapCents - amountSpentCents);
+    }
+
+    let lastPaymentAt: string | null = null;
+    let lastPaymentLabel: string | null = null;
+
+    try {
+      let actRes: {
+        data?: Array<{
+          event_time?: string;
+          event_type?: string;
+          translated_event_type?: string;
+          extra_data?: string | Record<string, unknown>;
+        }>;
+      };
+      try {
+        actRes = await this.request(`/${cleanId}/activities`, {
+          query: {
+            category: "ACCOUNT",
+            fields: "event_time,event_type,translated_event_type,extra_data",
+            limit: 100,
+          },
+        });
+      } catch {
+        actRes = await this.request(`/${cleanId}/activities`, {
+          query: {
+            fields: "event_time,event_type,translated_event_type,extra_data",
+            limit: 100,
+          },
+        });
+      }
+
+      const events = actRes.data || [];
+      const billingEvents = events.filter((ev) => {
+        const et = String(ev.event_type || "").toLowerCase();
+        const tr = String(ev.translated_event_type || "").toLowerCase();
+        if (/spend_limit|spend_cap/.test(et)) return false;
+        return (
+          /billing|charge|payment|prepay|funding_event|add_funds|fund|transaction|pix|boleto/.test(
+            et
+          ) ||
+          /pagamento|cobran[çc]a|recarga|fatura|fundos|cr[eé]dito|pix|boleto/.test(
+            tr
+          )
+        );
+      });
+
+      const chosen =
+        billingEvents.find((ev) =>
+          /charge|payment|prepay|add_funds|transaction|pagamento|cobran|recarga|pix|boleto/i.test(
+            `${ev.event_type || ""} ${ev.translated_event_type || ""}`
+          )
+        ) || billingEvents[0];
+
+      if (chosen) {
+        lastPaymentAt = chosen.event_time || null;
+        let amountText = "";
+        const rawExtra = chosen.extra_data;
+
+        const extractCentsFromRawField = (val: unknown): number | null => {
+          if (typeof val === "number") {
+            if (!Number.isFinite(val) || val <= 0) return null;
+            return Number.isInteger(val) ? val : Math.round(val * 100);
+          }
+          if (typeof val === "string") {
+            const s = val.trim();
+            if (!s) return null;
+            if (/[a-zA-Z$,]|^\d+\.\d{1,2}$/.test(s)) {
+              return parseMoneyTextToCents(s);
+            }
+            const n = Number(s);
+            if (Number.isFinite(n) && n > 0) {
+              return Number.isInteger(n) ? n : Math.round(n * 100);
+            }
+          }
+          return null;
+        };
+
+        if (rawExtra) {
+          let parsedExtra: Record<string, unknown> | null = null;
+          if (typeof rawExtra === "string") {
+            try {
+              parsedExtra = JSON.parse(rawExtra) as Record<string, unknown>;
+            } catch {
+              const centsFromText = parseMoneyTextToCents(rawExtra);
+              if (centsFromText !== null) {
+                amountText = formatCents(centsFromText, currency);
+              }
+            }
+          } else if (typeof rawExtra === "object") {
+            parsedExtra = rawExtra;
+          }
+          if (parsedExtra) {
+            const extraCur =
+              typeof parsedExtra.currency === "string" && parsedExtra.currency.trim()
+                ? parsedExtra.currency.trim().toUpperCase()
+                : currency;
+            const rawVal =
+              parsedExtra.amount ??
+              parsedExtra.charge_amount ??
+              parsedExtra.payment_amount ??
+              parsedExtra.new_value ??
+              parsedExtra.value;
+            const cents = extractCentsFromRawField(rawVal);
+            if (cents !== null && cents > 0) {
+              amountText = formatCents(cents, extraCur);
+            } else {
+              for (const v of Object.values(parsedExtra)) {
+                const candidateCents = extractCentsFromRawField(v);
+                if (candidateCents !== null && candidateCents > 0) {
+                  amountText = formatCents(candidateCents, extraCur);
+                  break;
+                }
+              }
+            }
+          }
+        }
+        const baseDesc =
+          chosen.translated_event_type?.trim() ||
+          (chosen.event_type === "ad_account_billing_charge"
+            ? "Cobrança / Pagamento processado"
+            : chosen.event_type || "Movimentação financeira");
+        lastPaymentLabel = amountText ? `${baseDesc} (${amountText})` : baseDesc;
+      }
+    } catch {
+      // algumas contas/tokens não liberam /activities; mantém saldo principal sem quebrar
+    }
+
+    return {
+      ad_account_id: cleanId,
+      currency,
+      is_prepay_account: isPrepay,
+      balance_cents: balanceCents,
+      amount_spent_cents: amountSpentCents,
+      spend_cap_cents: spendCapCents,
+      available_balance_cents: availableBalanceCents,
+      funding_display: fundingDisplay,
+      last_payment_at: lastPaymentAt,
+      last_payment_label: lastPaymentLabel,
+      billing_error: billingError,
+    };
   }
 }

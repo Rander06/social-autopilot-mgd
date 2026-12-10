@@ -3,6 +3,7 @@ import { CampaignOrchestratorService } from "@/lib/ads-orchestrator";
 import { getSessionFromRequest, SessionPayload } from "@/lib/crypto";
 import {
   DEMO_MODE_READONLY_MESSAGE,
+  getDemoAccountBilling,
   isDemoVisitorSession,
 } from "@/lib/demo-mode";
 import { isCompanyCampaignsAllowed } from "@/lib/store";
@@ -107,6 +108,13 @@ export async function POST(request: NextRequest) {
     }
 
     if (isDemoVisitorSession(session.role, companyId)) {
+      if (action === "fetch_accounts_billing") {
+        return NextResponse.json({
+          ok: true,
+          simulated: true,
+          billing: getDemoAccountBilling(),
+        });
+      }
       if (action === "refresh_metrics") {
         const refreshed =
           await CampaignOrchestratorService.getAdsDashboardState(companyId);
@@ -134,6 +142,12 @@ export async function POST(request: NextRequest) {
         { error: DEMO_MODE_READONLY_MESSAGE },
         { status: 403 }
       );
+    }
+
+    if (action === "fetch_accounts_billing") {
+      const billing =
+        await CampaignOrchestratorService.fetchAccountsBilling(companyId);
+      return NextResponse.json({ ok: true, billing });
     }
 
     if (action === "list_meta_ad_accounts") {
