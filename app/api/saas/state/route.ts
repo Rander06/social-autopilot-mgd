@@ -614,7 +614,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             error:
-              "Preencha todos os 5 campos obrigatórios do seu Cloudflare R2 (Account ID, Bucket Name, Public URL, Access Key ID e Secret Access Key).",
+              "Preencha todos os 5 campos obrigatórios do seu Cloudflare R2 (ID da Conta, Nome do Bucket, URL Pública, ID da Chave de Acesso e Chave de Acesso Secreta).",
           },
           { status: 400 }
         );

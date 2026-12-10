@@ -11383,11 +11383,11 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </div>
                   </div>
 
-                  {/* Cloudflare R2 Storage */}
+                  {/* Armazenamento Cloudflare R2 */}
                   <div className="space-y-3 rounded-xl border border-cyan-200 bg-cyan-50/40 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs font-extrabold uppercase tracking-wider text-cyan-900">
-                        Cloudflare R2 Storage (Obrigatório • Próprio)
+                        Armazenamento Cloudflare R2 (Obrigatório • Próprio)
                       </p>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${hasClientOwnR2
@@ -11401,29 +11401,44 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       </span>
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700">
+                          ID da Conta (R2_ACCOUNT_ID)
+                        </label>
+                        <input
+                          value={integR2AccountId}
+                          onChange={(e) => setIntegR2AccountId(e.target.value)}
+                          placeholder="Ex: a1b2c3d4..."
+                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700">
+                          Nome do Bucket (R2_BUCKET_NAME)
+                        </label>
+                        <input
+                          value={integR2Bucket}
+                          onChange={(e) => setIntegR2Bucket(e.target.value)}
+                          placeholder="Ex: minha-loja-media"
+                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700">
+                        URL Pública (R2_PUBLIC_URL)
+                      </label>
                       <input
-                        value={integR2AccountId}
-                        onChange={(e) => setIntegR2AccountId(e.target.value)}
-                        placeholder="R2_ACCOUNT_ID"
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                      />
-                      <input
-                        value={integR2Bucket}
-                        onChange={(e) => setIntegR2Bucket(e.target.value)}
-                        placeholder="R2_BUCKET_NAME (ex: minha-loja-media)"
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                        value={integR2PublicUrl}
+                        onChange={(e) => setIntegR2PublicUrl(e.target.value)}
+                        placeholder="Ex: https://pub-xxxx.r2.dev"
+                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
                       />
                     </div>
-                    <input
-                      value={integR2PublicUrl}
-                      onChange={(e) => setIntegR2PublicUrl(e.target.value)}
-                      placeholder="R2_PUBLIC_URL (ex: https://pub-xxxx.r2.dev)"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                    />
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-700">
-                          R2_ACCESS_KEY_ID{" "}
+                          ID da Chave de Acesso{" "}
                           {workspace.integrations.has_r2_access_key && (
                             <span className="font-mono text-emerald-700">
                               ({workspace.integrations.r2_access_key_mask})
@@ -11440,7 +11455,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       </div>
                       <div>
                         <label className="block text-[11px] font-bold text-slate-700">
-                          R2_SECRET_ACCESS_KEY{" "}
+                          Chave de Acesso Secreta{" "}
                           {workspace.integrations.has_r2_secret_key && (
                             <span className="font-mono text-emerald-700">
                               ({workspace.integrations.r2_secret_key_mask})
@@ -11756,11 +11771,16 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
 
                     <div className="rounded-xl bg-cyan-50/70 p-3.5">
                       <p className="font-extrabold text-cyan-900">
-                        5. Cloudflare R2 Storage (10 GB Grátis/mês)
+                        5. Armazenamento Cloudflare R2 — Passo a Passo Completo (10 GB Grátis/mês)
                       </p>
-                      <ol className="mt-1.5 list-decimal space-y-1 pl-4">
+                      <p className="mt-1 text-[11px] text-cyan-800">
+                        Dica: o painel da Cloudflare tem opção de idioma em{" "}
+                        <strong>Português (Brasil)</strong> no seletor do
+                        topo/rodapé.
+                      </p>
+                      <ol className="mt-2 list-decimal space-y-1.5 pl-4">
                         <li>
-                          Acesse{" "}
+                          <strong>Acessar e habilitar o R2:</strong> entre em{" "}
                           <a
                             href="https://dash.cloudflare.com/"
                             target="_blank"
@@ -11768,37 +11788,86 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             className="font-semibold text-cyan-800 underline"
                           >
                             dash.cloudflare.com
-                          </a>{" "}
-                          → menu <strong>R2 Object Storage</strong>.
+                          </a>
+                          , faça login (ou crie sua conta gratuita) e acesse no
+                          menu lateral{" "}
+                          <strong>
+                            Armazenamento e bancos de dados → Armazenamento de
+                            objetos R2
+                          </strong>
+                          . No primeiro acesso, a Cloudflare pode solicitar um
+                          cartão apenas para liberar o recurso — os{" "}
+                          <strong>primeiros 10 GB/mês são 100% gratuitos</strong>{" "}
+                          e sem taxa de saída.
                         </li>
                         <li>
-                          <strong>R2_ACCOUNT_ID (1º campo):</strong> copie o{" "}
-                          <em>Account ID</em> exibido na barra lateral direita do
-                          R2.
+                          <strong>ID da Conta (1º campo):</strong> em{" "}
+                          <strong>Visão geral</strong> do R2, copie o{" "}
+                          <em>ID da conta</em> exibido na barra lateral direita
+                          (no celular/iPhone, role a tela até{" "}
+                          <strong>Detalhes da conta</strong>) e cole em{" "}
+                          <strong>ID da Conta</strong> ao lado.
                         </li>
                         <li>
-                          <strong>R2_BUCKET_NAME (2º campo):</strong> clique em{" "}
-                          <strong>Create bucket</strong>, dê um nome (ex.:{" "}
-                          <code>minha-empresa-media</code>) e cole aqui.
+                          <strong>Nome do Bucket (2º campo):</strong> clique em{" "}
+                          <strong>Criar bucket</strong>, escolha um nome apenas
+                          com{" "}
+                          <strong>letras minúsculas, números e hífen</strong>{" "}
+                          (sem espaços nem acentos, ex.:{" "}
+                          <code>minha-empresa-media</code>), conclua em{" "}
+                          <strong>Criar bucket</strong> e cole o mesmo nome em{" "}
+                          <strong>Nome do Bucket</strong>.
                         </li>
                         <li>
-                          <strong>R2_PUBLIC_URL (3º campo):</strong> dentro do
-                          bucket, vá em <strong>Settings → Public Development URL</strong>
-                          , clique em <strong>Enable</strong> e cole a URL (
-                          <code>https://pub-xxxx.r2.dev</code>).
+                          <strong>URL Pública (3º campo):</strong> entre dentro
+                          do bucket recém-criado → abra a aba{" "}
+                          <strong>Configurações</strong> → role até{" "}
+                          <strong>URL de desenvolvimento pública</strong> →
+                          clique em <strong>Habilitar</strong> (se abrir uma
+                          janela pedindo confirmação, digite <code>allow</code> e
+                          confirme). Copie o endereço gerado (
+                          <code>https://pub-xxxx.r2.dev</code>, sem barra{" "}
+                          <code>/</code> no final) e cole em{" "}
+                          <strong>URL Pública</strong>.
                         </li>
                         <li>
-                          <strong>R2_ACCESS_KEY_ID e R2_SECRET_ACCESS_KEY:</strong>{" "}
-                          na tela inicial do R2 clique em{" "}
-                          <strong>Manage R2 API Tokens → Create API Token</strong>{" "}
-                          com permissão <strong>Object Read &amp; Write</strong> e
-                          cole as duas chaves geradas.
+                          <strong>
+                            ID da Chave de Acesso e Chave de Acesso Secreta (4º
+                            e 5º campos):
+                          </strong>{" "}
+                          volte à tela inicial do{" "}
+                          <strong>Armazenamento de objetos R2</strong> e clique
+                          em{" "}
+                          <strong>
+                            Gerenciar tokens de API do R2 → Criar token de API
+                          </strong>{" "}
+                          (no celular, fica em{" "}
+                          <strong>Detalhes da conta → Gerenciar</strong>). Dê um
+                          nome ao token (ex.: <code>pilotflow</code>), marque a
+                          permissão{" "}
+                          <strong>Leitura e gravação de objetos</strong> e
+                          clique em <strong>Criar token de API</strong>.
+                        </li>
+                        <li>
+                          <strong>Copie na hora (exibição única):</strong> copie
+                          imediatamente o <strong>ID da Chave de Acesso</strong>{" "}
+                          e a <strong>Chave de Acesso Secreta</strong> e cole
+                          nos campos correspondentes ao lado. A Cloudflare mostra
+                          a chave secreta{" "}
+                          <strong>apenas uma única vez</strong> (se fechar sem
+                          salvar, será necessário gerar um novo token).
+                        </li>
+                        <li>
+                          <strong>Salvar e Validar:</strong> clique em{" "}
+                          <strong>Salvar Integrações</strong> no final da página
+                          e depois em <strong>Testar Conexões</strong> para
+                          confirmar o status verde <strong>OK</strong> do R2.
                         </li>
                       </ol>
-                      <p className="mt-1.5 text-[11px] text-cyan-900/90">
+                      <p className="mt-2 text-[11px] text-cyan-900/90">
                         * Campo obrigatório: o sistema salva todas as suas
-                        mídias exclusivamente no seu próprio bucket R2 (10
-                        GB/mês grátis).
+                        artes, fotos e vídeos MP4 exclusivamente no seu próprio
+                        bucket R2 (10 GB/mês grátis).
                       </p>
                     </div>
 

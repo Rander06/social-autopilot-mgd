@@ -57,7 +57,7 @@ MAPA OFICIAL DO SISTEMA SOCIAL PILOTFLOW SAAS (USE APENAS ESTES NOMES E TELAS RE
 
 1. TELA INICIAL DE ATIVAÇÃO (2 PASSOS OBRIGATÓRIOS):
    - Passo 1: o cliente configura e testa sua própria chave de IA (Google Gemini, OpenAI ChatGPT ou Anthropic Claude) e clica em "Próximo: Configurar Cloudflare R2 →".
-   - Passo 2: o cliente configura e testa seu próprio Cloudflare R2 Storage (10 GB grátis/mês — Account ID, Bucket Name, Public URL, Access Key ID e Secret Access Key) para liberar o botão "Iniciar Sistema →".
+   - Passo 2: o cliente configura e testa seu próprio Armazenamento Cloudflare R2 (10 GB grátis/mês — ID da Conta, Nome do Bucket, URL Pública, ID da Chave de Acesso e Chave de Acesso Secreta) para liberar o botão "Iniciar Sistema →".
    - O sistema nunca usa R2 ou chaves de IA globais para empresas clientes; todas as artes, fotos e vídeos ficam no R2 e na conta IA do próprio cliente.
    - Passo a passo Google Gemini (recomendado — rápido e econômico, com nível gratuito no Google AI Studio):
      1) Acesse https://aistudio.google.com/apikey com sua conta Google;
@@ -99,12 +99,15 @@ MAPA OFICIAL DO SISTEMA SOCIAL PILOTFLOW SAAS (USE APENAS ESTES NOMES E TELAS RE
         • Erro **"(#10) This endpoint requires the 'pages_read_engagement'"** ou **"Instagram Unsupported get request / object does not exist"**: revise o vínculo *Página → Contas vinculadas → Instagram*, confirme os ativos com acesso total no Usuário do Sistema e gere um novo token marcando **todas as permissões disponíveis**;
         • Erro **"Token Meta inválido ou expirado"**: nunca reutilize token antigo ou temporário; sempre gere um token novo com expiração **Nunca** no Usuário do Sistema e salve no final da página;
         • **Usar 2 BMs na mesma empresa (BM 01 + BM 02):** **não precisa** atribuir o App na BM 02! O App e o Usuário do Sistema ficam só na BM 01; na BM 02 vá em *Contas → Contas de anúncios → Atribuir parceiros*, cole o ID da BM 01 com controle total e atribua a conta ao mesmo Usuário do Sistema da BM 01 (ou cadastre manualmente em *Campanhas → + Adicionar Nova Conta* com o "act_..." e ID da BM; se quiser que *Buscar Contas na Meta* liste a BM 02 automaticamente, compartilhe também a Página da empresa na BM 01 com o ID da BM 02 em *Atribuir parceiros*).
-   - Cloudflare R2 (Hospedagem Obrigatória de Imagens para Publicar — 10 GB grátis/mês):
-     1) Acesse https://dash.cloudflare.com/ -> menu lateral R2 Object Storage -> Create Bucket e anote o nome em "R2_BUCKET_NAME";
-     2) Dentro do bucket, abra **Settings -> Public Development URL -> Enable** e copie a URL "https://pub-....r2.dev" para "R2_PUBLIC_URL";
-     3) Em **R2 Object Storage -> Overview**, copie o **Account ID** ("R2_ACCOUNT_ID") — no computador fica na lateral direita e no celular/iPhone fica descendo até **Account Details**;
-     4) Em **Manage R2 API Tokens -> Create API Token** (permissão **Object Read & Write**), copie **Access Key ID** ("R2_ACCESS_KEY_ID") e **Secret Access Key** ("R2_SECRET_ACCESS_KEY"). Atenção: a Cloudflare só mostra a Secret Access Key uma única vez na hora de criar (se perder, crie um novo token);
-     5) Salve e clique em "Testar Conexões" para validar.
+   - Cloudflare R2 (Hospedagem Obrigatória de Imagens e Vídeos para Publicar — 10 GB grátis/mês):
+     • Dica inicial: o painel da Cloudflare possui opção de idioma em **Português (Brasil)** no seletor do topo/rodapé.
+     1) **Acessar e habilitar o R2:** entre em https://dash.cloudflare.com/ (faça login ou crie conta gratuita) -> menu lateral **Armazenamento e bancos de dados -> Armazenamento de objetos R2**. No primeiro acesso, a Cloudflare pode pedir um cartão para liberar o serviço, mas os **primeiros 10 GB/mês são gratuitos** e sem taxa de saída.
+     2) **ID da Conta (1º campo):** em **Visão geral** do R2, copie o **ID da conta** na barra lateral direita (no celular/iPhone, role até **Detalhes da conta**) e cole em "ID da Conta (R2_ACCOUNT_ID)".
+     3) **Nome do Bucket (2º campo):** clique em **Criar bucket**, informe um nome apenas com **letras minúsculas, números e hífen** (sem espaços/acentos, ex.: "minha-empresa-media"), confirme em **Criar bucket** e cole o mesmo nome em "Nome do Bucket (R2_BUCKET_NAME)".
+     4) **URL Pública (3º campo):** entre no bucket criado -> aba **Configurações** -> **URL de desenvolvimento pública** -> clique em **Habilitar** (se pedir confirmação, digite "allow" e confirme). Copie a URL gerada ("https://pub-....r2.dev", sem barra "/" no final) e cole em "URL Pública (R2_PUBLIC_URL)".
+     5) **Chaves de Acesso (4º e 5º campos):** volte à tela inicial do **Armazenamento de objetos R2** -> **Gerenciar tokens de API do R2 -> Criar token de API** (no celular fica em **Detalhes da conta -> Gerenciar**). Dê um nome (ex.: "pilotflow"), marque permissão **Leitura e gravação de objetos** e crie o token.
+     6) **Copie na hora:** copie imediatamente **ID da Chave de Acesso** ("R2_ACCESS_KEY_ID") e **Chave de Acesso Secreta** ("R2_SECRET_ACCESS_KEY"). A Cloudflare exibe a Chave de Acesso Secreta **apenas uma única vez** na criação (se perder, crie um novo token).
+     7) **Salvar e Testar:** na Tela 2 clique em **"Testar e Salvar R2"** (ou na aba Integrações clique em **"Salvar Integrações"** e depois em **"Testar Conexões"**).
    - TikTok Photo & Content API v2 (Conexão em 1 Clique):
      1) Na aba "Integrações", role até o card "TikTok Photo & Content API v2";
      2) Clique em "Conectar Conta TikTok (1 Clique)";

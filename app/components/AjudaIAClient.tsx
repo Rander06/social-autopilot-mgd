@@ -856,6 +856,11 @@ export function AjudaIAClient({
       prompt:
         "Compare Google Gemini, OpenAI e Anthropic Claude para eu escolher a melhor para o meu negócio.",
     },
+    {
+      label: "Passo a passo Cloudflare R2",
+      prompt:
+        "Me dê o passo a passo completo em Português para criar e conectar o Cloudflare R2 (10 GB grátis).",
+    },
   ];
 
   const renderChatBody = (compactHeight: boolean) => (
@@ -1494,7 +1499,7 @@ export function AjudaIAClient({
                     <div className="rounded-xl border border-cyan-200 bg-cyan-50/70 p-3.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-extrabold text-cyan-950">
-                          Passo a passo Cloudflare R2 (10 GB Grátis/mês):
+                          Passo a passo completo — Cloudflare R2 (10 GB Grátis/mês):
                         </span>
                         <a
                           href="https://dash.cloudflare.com/"
@@ -1505,30 +1510,89 @@ export function AjudaIAClient({
                           dash.cloudflare.com ↗
                         </a>
                       </div>
-                      <ol className="mt-2 list-decimal space-y-1 pl-4 text-[11px] text-cyan-950/90">
+                      <p className="mt-1 text-[10px] font-medium text-cyan-800">
+                        Dica: o site da Cloudflare tem opção de idioma em{" "}
+                        <strong>Português (Brasil)</strong> no seletor do
+                        topo/rodapé da página.
+                      </p>
+                      <ol className="mt-2.5 list-decimal space-y-2 pl-4 text-[11px] leading-relaxed text-cyan-950/90">
                         <li>
-                          Acesse <strong>R2 Object Storage</strong> e copie o{" "}
-                          <strong>Account ID</strong> na lateral direita.
-                        </li>
-                        <li>
-                          Clique em <strong>Create bucket</strong> (ex.:{" "}
-                          <code>minha-empresa-media</code>) e cole em{" "}
-                          <strong>Bucket Name</strong>.
-                        </li>
-                        <li>
-                          No bucket, vá em{" "}
-                          <strong>Settings → Public Development URL</strong> →{" "}
-                          <strong>Enable</strong> e copie a URL (
-                          <code>https://pub-xxxx.r2.dev</code>).
-                        </li>
-                        <li>
-                          Em{" "}
+                          <strong>Acesse e ative o R2:</strong> entre em{" "}
+                          <a
+                            href="https://dash.cloudflare.com/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-bold text-cyan-800 underline"
+                          >
+                            dash.cloudflare.com
+                          </a>
+                          , faça login (ou crie sua conta grátis) e abra no menu
+                          lateral{" "}
                           <strong>
-                            Manage R2 API Tokens → Create API Token
+                            Armazenamento e bancos de dados → Armazenamento de
+                            objetos R2
+                          </strong>
+                          . No primeiro acesso, a Cloudflare pode pedir um cartão
+                          para habilitar o serviço, mas os{" "}
+                          <strong>primeiros 10 GB/mês são gratuitos</strong>.
+                        </li>
+                        <li>
+                          <strong>1º campo — ID da Conta:</strong> na tela{" "}
+                          <strong>Visão geral</strong> do R2, copie o{" "}
+                          <strong>ID da conta</strong> na barra lateral direita
+                          (no celular/iPhone, role a tela até{" "}
+                          <strong>Detalhes da conta</strong>) e cole em{" "}
+                          <strong>ID da Conta</strong> abaixo.
+                        </li>
+                        <li>
+                          <strong>2º campo — Nome do Bucket:</strong> clique em{" "}
+                          <strong>Criar bucket</strong>, escolha um nome apenas
+                          com <strong>letras minúsculas, números e hífen</strong>{" "}
+                          (sem espaços/acentos, ex.:{" "}
+                          <code>minha-empresa-media</code>), confirme em{" "}
+                          <strong>Criar bucket</strong> e cole o mesmo nome em{" "}
+                          <strong>Nome do Bucket</strong>.
+                        </li>
+                        <li>
+                          <strong>3º campo — URL Pública:</strong> entre dentro
+                          do bucket criado → clique na aba{" "}
+                          <strong>Configurações</strong> → role até{" "}
+                          <strong>URL de desenvolvimento pública</strong> →
+                          clique em <strong>Habilitar</strong> (se pedir
+                          confirmação, digite <code>allow</code> e confirme).
+                          Copie o link gerado (
+                          <code>https://pub-xxxx.r2.dev</code>, sem barra no
+                          final) e cole em <strong>URL Pública</strong>.
+                        </li>
+                        <li>
+                          <strong>
+                            4º e 5º campos — Chaves de Acesso:
                           </strong>{" "}
-                          (permissão <strong>Object Read &amp; Write</strong>),
-                          gere e cole <strong>Access Key ID</strong> e{" "}
-                          <strong>Secret Access Key</strong>.
+                          volte à tela inicial do{" "}
+                          <strong>Armazenamento de objetos R2</strong> → toque em{" "}
+                          <strong>
+                            Gerenciar tokens de API do R2 → Criar token de API
+                          </strong>{" "}
+                          (no celular, fica em{" "}
+                          <strong>Detalhes da conta → Gerenciar</strong>). Dê um
+                          nome (ex.: <code>pilotflow</code>), marque a permissão{" "}
+                          <strong>Leitura e gravação de objetos</strong> e clique
+                          em <strong>Criar token de API</strong>.
+                        </li>
+                        <li>
+                          <strong>Atenção ao copiar as chaves:</strong> copie na
+                          hora o <strong>ID da Chave de Acesso</strong> e a{" "}
+                          <strong>Chave de Acesso Secreta</strong>. A Cloudflare
+                          mostra a chave secreta{" "}
+                          <strong>apenas uma única vez</strong> na criação (se
+                          fechar sem copiar, basta criar um novo token).
+                        </li>
+                        <li>
+                          <strong>Testar e liberar acesso:</strong> após
+                          preencher os 5 campos abaixo, clique em{" "}
+                          <strong>Testar e Salvar R2</strong>. Com o status
+                          verde, o botão <strong>Iniciar Sistema →</strong> será
+                          liberado!
                         </li>
                       </ol>
                     </div>
@@ -1540,7 +1604,7 @@ export function AjudaIAClient({
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <div>
                           <label className="block text-[11px] font-bold text-slate-700">
-                            R2_ACCOUNT_ID
+                            ID da Conta (R2_ACCOUNT_ID)
                           </label>
                           <input
                             value={r2AccountId}
@@ -1551,7 +1615,7 @@ export function AjudaIAClient({
                         </div>
                         <div>
                           <label className="block text-[11px] font-bold text-slate-700">
-                            R2_BUCKET_NAME
+                            Nome do Bucket (R2_BUCKET_NAME)
                           </label>
                           <input
                             value={r2BucketName}
@@ -1564,7 +1628,7 @@ export function AjudaIAClient({
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-700">
-                          R2_PUBLIC_URL
+                          URL Pública (R2_PUBLIC_URL)
                         </label>
                         <input
                           value={r2PublicUrl}
@@ -1577,7 +1641,7 @@ export function AjudaIAClient({
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <div>
                           <label className="block text-[11px] font-bold text-slate-700">
-                            R2_ACCESS_KEY_ID{" "}
+                            ID da Chave de Acesso{" "}
                             {integrations.has_r2_access_key && (
                               <span className="font-mono text-[10px] text-emerald-700">
                                 ({integrations.r2_access_key_mask})
@@ -1588,13 +1652,13 @@ export function AjudaIAClient({
                             type="password"
                             value={r2AccessKeyId}
                             onChange={(e) => setR2AccessKeyId(e.target.value)}
-                            placeholder="Access Key ID..."
+                            placeholder="ID da Chave de Acesso..."
                             className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500"
                           />
                         </div>
                         <div>
                           <label className="block text-[11px] font-bold text-slate-700">
-                            R2_SECRET_ACCESS_KEY{" "}
+                            Chave de Acesso Secreta{" "}
                             {integrations.has_r2_secret_key && (
                               <span className="font-mono text-[10px] text-emerald-700">
                                 ({integrations.r2_secret_key_mask})
@@ -1607,7 +1671,7 @@ export function AjudaIAClient({
                             onChange={(e) =>
                               setR2SecretAccessKey(e.target.value)
                             }
-                            placeholder="Secret Access Key..."
+                            placeholder="Chave de Acesso Secreta..."
                             className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-cyan-500"
                           />
                         </div>
