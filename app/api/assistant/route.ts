@@ -279,6 +279,8 @@ async function runGeminiAssistant(params: {
   let lastErr: Error | null = null;
 
   for (const model of models) {
+    // Modelos flash-lite / 3.5-lite rejeitam thinkingBudget: 0 com 400 INVALID_ARGUMENT
+    let includeThinkingZero = !/lite/i.test(model);
     // Até 1 nova tentativa rápida no MESMO modelo se o 503 vier rápido (<5s); nunca estoura timeout do Vercel
     const maxAttemptsForSameModel = params.allowFallbackModels ? 1 : 2;
     for (let attempt = 1; attempt <= maxAttemptsForSameModel; attempt++) {
@@ -292,10 +294,12 @@ async function runGeminiAssistant(params: {
               systemInstruction: params.systemPrompt,
               responseMimeType: "application/json",
               temperature: 0.45,
-              thinkingConfig: { thinkingBudget: 0 },
+              ...(includeThinkingZero
+                ? { thinkingConfig: { thinkingBudget: 0 } }
+                : {}),
             },
           }),
-          13_000,
+          18_000,
           `Gemini (${model})`
         );
         const text = response.text?.trim();
@@ -306,6 +310,14 @@ async function runGeminiAssistant(params: {
         lastErr = err instanceof Error ? err : new Error(String(err));
         if (/API_KEY_INVALID|API key not valid|401|403/i.test(lastErr.message)) {
           throw lastErr;
+        }
+        if (
+          includeThinkingZero &&
+          /INVALID_ARGUMENT|thinking/i.test(lastErr.message)
+        ) {
+          includeThinkingZero = false;
+          attempt--;
+          continue;
         }
         const elapsedMs = Date.now() - startedAt;
         const timedOut = /tempo limite/i.test(lastErr.message);
@@ -831,11 +843,17 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  const isKeyOrCreditErr = /API_KEY_INVALID|API key not valid|401|403|PERMISSION_DENIED|insufficient_quota|credit|billing/i.test(
+    lastClientError
+  );
+
   return NextResponse.json(
     {
-      error: `A chave de IA desta empresa retornou erro (${lastClientError}). Confira créditos ou atualize sua chave em Configurações -> Integrações.`,
+      error: isKeyOrCreditErr
+        ? `A chave de IA desta empresa retornou erro (${lastClientError}). Confira créditos ou atualize sua chave em Configurações -> Integrações.`
+        : `O modelo ${activeCandidate.model} (${activeCandidate.provider}) retornou erro (${lastClientError}). Tente novamente no modelo padrão ou escolha outro modelo em Configurações -> Integrações.`,
       mode,
-      keyFailed: true,
+      keyFailed: isKeyOrCreditErr,
     },
     { status: 400 }
   );

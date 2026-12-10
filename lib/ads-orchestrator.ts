@@ -276,7 +276,9 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
               config: {
                 responseMimeType: "application/json",
                 responseSchema: params.geminiSchema as never,
-                thinkingConfig: { thinkingBudget: 0 },
+                ...( /lite/i.test(model)
+                  ? {}
+                  : { thinkingConfig: { thinkingBudget: 0 } } ),
                 temperature: 0.2,
               },
             }),

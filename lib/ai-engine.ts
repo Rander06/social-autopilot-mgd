@@ -432,7 +432,9 @@ async function runGeminiText(
                 "hashtags",
               ],
             },
-            thinkingConfig: { thinkingBudget: 0 },
+            ...( /lite/i.test(model)
+              ? {}
+              : { thinkingConfig: { thinkingBudget: 0 } } ),
             temperature: 0.9,
           },
         }),
