@@ -202,7 +202,7 @@ function buildNormalizedConversationTurns(
 
 function isHighDemand503Error(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || "");
-  return /\b503\b|\b504\b|"code"\s*:\s*503|UNAVAILABLE|DEADLINE_EXCEEDED|high demand|overloaded|temporarily unavailable|tempo limite/i.test(
+  return /\b503\b|\b504\b|\b529\b|"code"\s*:\s*503|UNAVAILABLE|DEADLINE_EXCEEDED|high demand|overloaded|temporarily unavailable|tempo limite|due to timeout|ETIMEDOUT/i.test(
     msg
   );
 }
@@ -369,34 +369,52 @@ async function runOpenAIAssistant(params: {
     }
     return { role: t.role, content: t.content };
   });
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${params.apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
+  const buildOpenAiBody = (includeTemperature: boolean) =>
+    JSON.stringify({
       model,
-      temperature: 0.45,
+      ...(includeTemperature ? { temperature: 0.45 } : {}),
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: params.systemPrompt },
         ...openAiMessages,
       ],
-    }),
-    signal: AbortSignal.timeout(25_000),
-  });
+    });
 
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    error?: { message?: string };
-  };
-  if (!res.ok) {
-    throw new Error(data.error?.message || `OpenAI HTTP ${res.status}`);
+  let useTemp = !/^(?:gpt-5|gpt-6|o[1-9])/i.test(model);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: buildOpenAiBody(useTemp),
+      signal: AbortSignal.timeout(22_000),
+    });
+
+    const rawOpenAi = await res.text();
+    let data: {
+      choices?: Array<{ message?: { content?: string } }>;
+      error?: { message?: string };
+    } = {};
+    try {
+      data = rawOpenAi ? (JSON.parse(rawOpenAi) as typeof data) : {};
+    } catch {
+      throw new Error(`OpenAI HTTP ${res.status}`);
+    }
+    if (!res.ok) {
+      const errMsg = data.error?.message || `OpenAI HTTP ${res.status}`;
+      if (useTemp && /temperature/i.test(errMsg)) {
+        useTemp = false;
+        continue;
+      }
+      throw new Error(errMsg);
+    }
+    const text = data.choices?.[0]?.message?.content?.trim();
+    if (!text) throw new Error("Resposta vazia da OpenAI.");
+    return { text, modelUsed: model };
   }
-  const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error("Resposta vazia da OpenAI.");
-  return { text, modelUsed: model };
+  throw new Error("Falha ao consultar OpenAI.");
 }
 
 async function runClaudeAssistant(params: {
@@ -434,33 +452,48 @@ async function runClaudeAssistant(params: {
     }
     return { role: t.role, content: t.content };
   });
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "x-api-key": params.apiKey,
-      "anthropic-version": "2023-06-01",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: 4096,
-      temperature: 0.45,
-      system: params.systemPrompt,
-      messages: claudeMessages,
-    }),
-    signal: AbortSignal.timeout(25_000),
-  });
+  let useClaudeTemp = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "x-api-key": params.apiKey,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        ...(useClaudeTemp ? { temperature: 0.45 } : {}),
+        system: params.systemPrompt,
+        messages: claudeMessages,
+      }),
+      signal: AbortSignal.timeout(22_000),
+    });
 
-  const data = (await res.json()) as {
-    content?: Array<{ type?: string; text?: string }>;
-    error?: { message?: string };
-  };
-  if (!res.ok) {
-    throw new Error(data.error?.message || `Anthropic HTTP ${res.status}`);
+    const rawClaude = await res.text();
+    let data: {
+      content?: Array<{ type?: string; text?: string }>;
+      error?: { message?: string };
+    } = {};
+    try {
+      data = rawClaude ? (JSON.parse(rawClaude) as typeof data) : {};
+    } catch {
+      throw new Error(`Anthropic HTTP ${res.status}`);
+    }
+    if (!res.ok) {
+      const errMsg = data.error?.message || `Anthropic HTTP ${res.status}`;
+      if (useClaudeTemp && /temperature/i.test(errMsg)) {
+        useClaudeTemp = false;
+        continue;
+      }
+      throw new Error(errMsg);
+    }
+    const text = data.content?.find((b) => b.type === "text")?.text?.trim();
+    if (!text) throw new Error("Resposta vazia da Anthropic Claude.");
+    return { text, modelUsed: model };
   }
-  const text = data.content?.find((b) => b.type === "text")?.text?.trim();
-  if (!text) throw new Error("Resposta vazia da Anthropic Claude.");
-  return { text, modelUsed: model };
+  throw new Error("Falha ao consultar Anthropic Claude.");
 }
 
 export async function POST(request: NextRequest) {

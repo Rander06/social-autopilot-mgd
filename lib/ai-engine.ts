@@ -388,73 +388,78 @@ async function runGeminiText(
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
     appendLog(logs, `Multi-IA [Gemini]: Tentando modelo ${model}...`);
-    try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                tema_visual: { type: Type.STRING },
-                headline_arte: { type: Type.STRING },
-                subtitulo_arte: { type: Type.STRING },
-                dor_vs_solucao: { type: Type.STRING },
-                destaque_selo: { type: Type.STRING },
-                beneficios: { type: Type.ARRAY, items: { type: Type.STRING } },
-                slides: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      badge: { type: Type.STRING },
-                      title: { type: Type.STRING },
-                      body: { type: Type.STRING },
-                      highlight: { type: Type.STRING },
+    let includeThinkingZero = !/lite/i.test(model);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  tema_visual: { type: Type.STRING },
+                  headline_arte: { type: Type.STRING },
+                  subtitulo_arte: { type: Type.STRING },
+                  dor_vs_solucao: { type: Type.STRING },
+                  destaque_selo: { type: Type.STRING },
+                  beneficios: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  slides: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        badge: { type: Type.STRING },
+                        title: { type: Type.STRING },
+                        body: { type: Type.STRING },
+                        highlight: { type: Type.STRING },
+                      },
+                      required: ["badge", "title", "body"],
                     },
-                    required: ["badge", "title", "body"],
                   },
+                  legenda: { type: Type.STRING },
+                  hashtags: { type: Type.STRING },
                 },
-                legenda: { type: Type.STRING },
-                hashtags: { type: Type.STRING },
+                required: [
+                  "tema_visual",
+                  "headline_arte",
+                  "subtitulo_arte",
+                  "dor_vs_solucao",
+                  "destaque_selo",
+                  "beneficios",
+                  "slides",
+                  "legenda",
+                  "hashtags",
+                ],
               },
-              required: [
-                "tema_visual",
-                "headline_arte",
-                "subtitulo_arte",
-                "dor_vs_solucao",
-                "destaque_selo",
-                "beneficios",
-                "slides",
-                "legenda",
-                "hashtags",
-              ],
+              ...(includeThinkingZero
+                ? { thinkingConfig: { thinkingBudget: 0 } }
+                : {}),
+              temperature: 0.9,
             },
-            ...( /lite/i.test(model)
-              ? {}
-              : { thinkingConfig: { thinkingBudget: 0 } } ),
-            temperature: 0.9,
-          },
-        }),
-        14_000,
-        `Gemini (${model})`
-      );
-      if (!response.text) throw new Error("Resposta vazia do Gemini.");
-      return {
-        raw: JSON.parse(extractJsonString(response.text)),
-        model: `GEMINI (${model})`,
-      };
-    } catch (err) {
-      lastError = err;
-      appendLog(
-        logs,
-        `Multi-IA [Gemini ${model}] falhou: ${err instanceof Error ? err.message : String(err)
-        }`
-      );
-      if (i < candidates.length - 1) {
-        await new Promise((r) => setTimeout(r, 150));
+          }),
+          14_000,
+          `Gemini (${model})`
+        );
+        if (!response.text) throw new Error("Resposta vazia do Gemini.");
+        return {
+          raw: JSON.parse(extractJsonString(response.text)),
+          model: `GEMINI (${model})`,
+        };
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (includeThinkingZero && /INVALID_ARGUMENT|thinking/i.test(msg)) {
+          includeThinkingZero = false;
+          continue;
+        }
+        appendLog(logs, `Multi-IA [Gemini ${model}] falhou: ${msg}`);
+        if (i < candidates.length - 1) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        break;
       }
     }
   }
@@ -484,56 +489,63 @@ async function runOpenAIText(
 
   for (const model of models) {
     appendLog(logs, `Multi-IA [OpenAI]: Tentando ${model}...`);
-    try {
-      const payload: Record<string, unknown> = {
-        model,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content:
-              "Você responde apenas com JSON válido em português do Brasil.",
+    let useTemp = !/^(?:gpt-5|gpt-6|o[1-9])/i.test(model);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const payload: Record<string, unknown> = {
+          model,
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "system",
+              content:
+                "Você responde apenas com JSON válido em português do Brasil.",
+            },
+            { role: "user", content: prompt },
+          ],
+        };
+        if (useTemp) {
+          payload.temperature = 0.85;
+        }
+
+        const res = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
           },
-          { role: "user", content: prompt },
-        ],
-      };
-      if (!/^(?:gpt-5|gpt-6)/i.test(model)) {
-        payload.temperature = 0.85;
-      }
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(22_000),
+        });
 
-      const res = await fetch("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(22_000),
-      });
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+          error?: { message?: string };
+        };
 
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        error?: { message?: string };
-      };
+        if (!res.ok || !data.choices?.[0]?.message?.content) {
+          const errMsg = data.error?.message || res.statusText;
+          if (useTemp && /temperature/i.test(errMsg)) {
+            useTemp = false;
+            continue;
+          }
+          throw new Error(`OpenAI (${model}) falhou (HTTP ${res.status}): ${errMsg}`);
+        }
 
-      if (!res.ok || !data.choices?.[0]?.message?.content) {
-        throw new Error(
-          `OpenAI (${model}) falhou (HTTP ${res.status}): ${data.error?.message || res.statusText
+        return {
+          raw: JSON.parse(extractJsonString(data.choices[0].message.content)),
+          model: `OPENAI (${model})`,
+        };
+      } catch (err) {
+        lastError = err;
+        appendLog(
+          logs,
+          `Multi-IA [OpenAI ${model}] falhou: ${
+            err instanceof Error ? err.message : String(err)
           }`
         );
+        break;
       }
-
-      return {
-        raw: JSON.parse(extractJsonString(data.choices[0].message.content)),
-        model: `OPENAI (${model})`,
-      };
-    } catch (err) {
-      lastError = err;
-      appendLog(
-        logs,
-        `Multi-IA [OpenAI ${model}] falhou: ${err instanceof Error ? err.message : String(err)
-        }`
-      );
     }
   }
 
@@ -563,62 +575,71 @@ async function runClaudeText(
 
   for (const model of models) {
     appendLog(logs, `Multi-IA [Claude]: Tentando ${model}...`);
-    try {
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: {
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: 2048,
-          temperature: 0.85,
-          messages: [{ role: "user", content: prompt }],
-        }),
-        signal: AbortSignal.timeout(22_000),
-      });
+    let useTemp = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "x-api-key": apiKey,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 2048,
+            ...(useTemp ? { temperature: 0.85 } : {}),
+            messages: [{ role: "user", content: prompt }],
+          }),
+          signal: AbortSignal.timeout(22_000),
+        });
 
-      const data = (await res.json()) as {
-        content?: Array<{ type: string; text?: string }>;
-        error?: { message?: string };
-      };
+        const data = (await res.json()) as {
+          content?: Array<{ type: string; text?: string }>;
+          error?: { message?: string };
+        };
 
-      const textBlock = data.content?.find((c) => c.type === "text")?.text;
-      if (!res.ok || !textBlock) {
-        const rawErr = data.error?.message || res.statusText;
-        if (/not scoped to a workspace|anthropic-workspace-id/i.test(rawErr)) {
-          lastErr = new Error(
-            "Claude: chave da Anthropic sem Workspace vinculado. Gere uma chave com escopo de Workspace ou remova a chave na aba Integrações."
-          );
-          appendLog(logs, `Multi-IA [Claude ${model}] falhou: ${lastErr instanceof Error ? lastErr.message : rawErr}`);
+        const textBlock = data.content?.find((c) => c.type === "text")?.text;
+        if (!res.ok || !textBlock) {
+          const rawErr = data.error?.message || res.statusText;
+          if (useTemp && /temperature/i.test(rawErr)) {
+            useTemp = false;
+            continue;
+          }
+          if (/not scoped to a workspace|anthropic-workspace-id/i.test(rawErr)) {
+            lastErr = new Error(
+              "Claude: chave da Anthropic sem Workspace vinculado. Gere uma chave com escopo de Workspace ou remova a chave na aba Integrações."
+            );
+            appendLog(logs, `Multi-IA [Claude ${model}] falhou: ${lastErr instanceof Error ? lastErr.message : rawErr}`);
+            break;
+          }
+          const err = new Error(`Claude HTTP ${res.status}: ${rawErr}`);
+          lastErr = err;
+          appendLog(logs, `Multi-IA [Claude ${model}] falhou: ${err.message}`);
+          if (
+            res.status === 401 ||
+            res.status === 403 ||
+            /credit|balance|billing|authentication|invalid x-api-key/i.test(rawErr)
+          ) {
+            break;
+          }
           break;
         }
-        const err = new Error(`Claude HTTP ${res.status}: ${rawErr}`);
+
+        return {
+          raw: JSON.parse(extractJsonString(textBlock)),
+          model: `CLAUDE (${model})`,
+        };
+      } catch (err) {
         lastErr = err;
-        appendLog(logs, `Multi-IA [Claude ${model}] falhou: ${err.message}`);
-        if (
-          res.status === 401 ||
-          res.status === 403 ||
-          /credit|balance|billing|authentication|invalid x-api-key/i.test(rawErr)
-        ) {
-          break;
-        }
-        continue;
+        appendLog(
+          logs,
+          `Multi-IA [Claude ${model}] falhou: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        break;
       }
-
-      return {
-        raw: JSON.parse(extractJsonString(textBlock)),
-        model: `CLAUDE (${model})`,
-      };
-    } catch (err) {
-      lastErr = err;
-      appendLog(
-        logs,
-        `Multi-IA [Claude ${model}] falhou: ${err instanceof Error ? err.message : String(err)
-        }`
-      );
     }
   }
 

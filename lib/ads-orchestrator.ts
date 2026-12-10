@@ -268,36 +268,45 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         ])
       );
       for (const model of geminiModels) {
-        try {
-          const response = await Promise.race([
-            ai.models.generateContent({
-              model,
-              contents: `${params.systemPrompt}\n\n${params.userPrompt}`,
-              config: {
-                responseMimeType: "application/json",
-                responseSchema: params.geminiSchema as never,
-                ...( /lite/i.test(model)
-                  ? {}
-                  : { thinkingConfig: { thinkingBudget: 0 } } ),
-                temperature: 0.2,
-              },
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error("Timeout Gemini Ads")), 20_000)
-            ),
-          ]);
-          if (response.text) {
-            const label = `GEMINI (${model})`;
-            return {
-              data: JSON.parse(response.text) as T,
-              provider: label,
-              fallbackNotice: buildFallbackNotice("GEMINI", label),
-            };
+        let includeThinkingZero = !/lite/i.test(model);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const response = await Promise.race([
+              ai.models.generateContent({
+                model,
+                contents: `${params.systemPrompt}\n\n${params.userPrompt}`,
+                config: {
+                  responseMimeType: "application/json",
+                  responseSchema: params.geminiSchema as never,
+                  ...(includeThinkingZero
+                    ? { thinkingConfig: { thinkingBudget: 0 } }
+                    : {}),
+                  temperature: 0.2,
+                },
+              }),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error("Timeout Gemini Ads")), 20_000)
+              ),
+            ]);
+            if (response.text) {
+              const label = `GEMINI (${model})`;
+              return {
+                data: JSON.parse(response.text) as T,
+                provider: label,
+                fallbackNotice: buildFallbackNotice("GEMINI", label),
+              };
+            }
+            providerErrors.GEMINI = "resposta vazia do Gemini";
+            break;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (includeThinkingZero && /INVALID_ARGUMENT|thinking/i.test(msg)) {
+              includeThinkingZero = false;
+              continue;
+            }
+            providerErrors.GEMINI = msg;
+            break;
           }
-          providerErrors.GEMINI = "resposta vazia do Gemini";
-        } catch (err) {
-          providerErrors.GEMINI =
-            err instanceof Error ? err.message : String(err);
         }
       }
     }
@@ -322,61 +331,72 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         ])
       );
       for (const model of openAiModels) {
-        try {
-          const payload: Record<string, unknown> = {
-            model,
-            response_format: {
-              type: "json_schema",
-              json_schema: {
-                name: params.openaiSchema.name,
-                strict: true,
-                schema: params.openaiSchema.schema,
+        let useTemp = !/^(?:gpt-5|gpt-6|o[1-9])/i.test(model);
+        let authOrQuotaBreak = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const payload: Record<string, unknown> = {
+              model,
+              response_format: {
+                type: "json_schema",
+                json_schema: {
+                  name: params.openaiSchema.name,
+                  strict: true,
+                  schema: params.openaiSchema.schema,
+                },
               },
-            },
-            messages: [
-              { role: "system", content: params.systemPrompt },
-              { role: "user", content: params.userPrompt },
-            ],
-          };
-          if (!/^(?:gpt-5|gpt-6)/i.test(model)) {
-            payload.temperature = 0.2;
-          }
-          const res = await fetch("https://api.openai.com/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${params.openaiKey.trim()}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(20_000),
-          });
-          const data = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-            error?: { message?: string };
-          };
-          const text = data.choices?.[0]?.message?.content;
-          if (res.ok && text) {
-            const label = `OPENAI (${model})`;
-            return {
-              data: JSON.parse(text) as T,
-              provider: label,
-              fallbackNotice: buildFallbackNotice("OPENAI", label),
+              messages: [
+                { role: "system", content: params.systemPrompt },
+                { role: "user", content: params.userPrompt },
+              ],
             };
-          }
-          const rawErr =
-            data.error?.message || `HTTP ${res.status} na OpenAI`;
-          providerErrors.OPENAI = rawErr;
-          if (
-            res.status === 401 ||
-            res.status === 403 ||
-            /quota|billing|insufficient_quota|invalid_api_key/i.test(rawErr)
-          ) {
+            if (useTemp) {
+              payload.temperature = 0.2;
+            }
+            const res = await fetch("https://api.openai.com/v1/chat/completions", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${params.openaiKey.trim()}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(20_000),
+            });
+            const data = (await res.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+              error?: { message?: string };
+            };
+            const text = data.choices?.[0]?.message?.content;
+            if (res.ok && text) {
+              const label = `OPENAI (${model})`;
+              return {
+                data: JSON.parse(text) as T,
+                provider: label,
+                fallbackNotice: buildFallbackNotice("OPENAI", label),
+              };
+            }
+            const rawErr =
+              data.error?.message || `HTTP ${res.status} na OpenAI`;
+            if (useTemp && /temperature/i.test(rawErr)) {
+              useTemp = false;
+              continue;
+            }
+            providerErrors.OPENAI = rawErr;
+            if (
+              res.status === 401 ||
+              res.status === 403 ||
+              /quota|billing|insufficient_quota|invalid_api_key/i.test(rawErr)
+            ) {
+              authOrQuotaBreak = true;
+            }
+            break;
+          } catch (err) {
+            providerErrors.OPENAI =
+              err instanceof Error ? err.message : String(err);
             break;
           }
-        } catch (err) {
-          providerErrors.OPENAI =
-            err instanceof Error ? err.message : String(err);
         }
+        if (authOrQuotaBreak) break;
       }
     }
 
@@ -400,56 +420,67 @@ async function runStructuredJsonWithCompanyAI<T>(params: {
         ])
       );
       for (const model of claudeModels) {
-        try {
-          const res = await fetch("https://api.anthropic.com/v1/messages", {
-            method: "POST",
-            headers: {
-              "x-api-key": params.anthropicKey.trim(),
-              "anthropic-version": "2023-06-01",
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              model,
-              max_tokens: 1500,
-              temperature: 0.2,
-              messages: [
-                {
-                  role: "user",
-                  content: `${params.systemPrompt}\n\n${params.userPrompt}\n\nResponda EXCLUSIVAMENTE um JSON válido respeitando exatamente este JSON Schema:\n${JSON.stringify(params.openaiSchema.schema)}`,
-                },
-              ],
-            }),
-            signal: AbortSignal.timeout(20_000),
-          });
-          const data = (await res.json()) as {
-            content?: Array<{ type: string; text?: string }>;
-            error?: { message?: string };
-          };
-          const text = data.content?.find((c) => c.type === "text")?.text;
-          if (res.ok && text) {
-            const label = `CLAUDE (${model})`;
-            return {
-              data: JSON.parse(extractJsonObjectString(text)) as T,
-              provider: label,
-              fallbackNotice: buildFallbackNotice("CLAUDE", label),
+        let useTemp = true;
+        let authOrQuotaBreak = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const res = await fetch("https://api.anthropic.com/v1/messages", {
+              method: "POST",
+              headers: {
+                "x-api-key": params.anthropicKey.trim(),
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                model,
+                max_tokens: 1500,
+                ...(useTemp ? { temperature: 0.2 } : {}),
+                messages: [
+                  {
+                    role: "user",
+                    content: `${params.systemPrompt}\n\n${params.userPrompt}\n\nResponda EXCLUSIVAMENTE um JSON válido respeitando exatamente este JSON Schema:\n${JSON.stringify(params.openaiSchema.schema)}`,
+                  },
+                ],
+              }),
+              signal: AbortSignal.timeout(20_000),
+            });
+            const data = (await res.json()) as {
+              content?: Array<{ type: string; text?: string }>;
+              error?: { message?: string };
             };
-          }
-          const rawErr =
-            data.error?.message || `HTTP ${res.status} na Anthropic`;
-          providerErrors.CLAUDE = `HTTP ${res.status}: ${rawErr}`;
-          if (
-            res.status === 401 ||
-            res.status === 403 ||
-            /credit|balance|billing|authentication|invalid x-api-key|not scoped to a workspace/i.test(
-              rawErr
-            )
-          ) {
+            const text = data.content?.find((c) => c.type === "text")?.text;
+            if (res.ok && text) {
+              const label = `CLAUDE (${model})`;
+              return {
+                data: JSON.parse(extractJsonObjectString(text)) as T,
+                provider: label,
+                fallbackNotice: buildFallbackNotice("CLAUDE", label),
+              };
+            }
+            const rawErr =
+              data.error?.message || `HTTP ${res.status} na Anthropic`;
+            if (useTemp && /temperature/i.test(rawErr)) {
+              useTemp = false;
+              continue;
+            }
+            providerErrors.CLAUDE = `HTTP ${res.status}: ${rawErr}`;
+            if (
+              res.status === 401 ||
+              res.status === 403 ||
+              /credit|balance|billing|authentication|invalid x-api-key|not scoped to a workspace/i.test(
+                rawErr
+              )
+            ) {
+              authOrQuotaBreak = true;
+            }
+            break;
+          } catch (err) {
+            providerErrors.CLAUDE =
+              err instanceof Error ? err.message : String(err);
             break;
           }
-        } catch (err) {
-          providerErrors.CLAUDE =
-            err instanceof Error ? err.message : String(err);
         }
+        if (authOrQuotaBreak) break;
       }
     }
   }
