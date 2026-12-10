@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextRequest, NextResponse } from "next/server";
 import {
+  AI_TEXT_MODELS_CATALOG,
   defaultModelForTextProvider,
   normalizeLegacyTextPreference,
   toLegacyTextProvider,
@@ -199,9 +200,17 @@ function buildNormalizedConversationTurns(
   return normalized;
 }
 
+function isHighDemand503Error(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  return /\b503\b|"code"\s*:\s*503|UNAVAILABLE|high demand|overloaded|temporarily unavailable/i.test(
+    msg
+  );
+}
+
 async function runGeminiAssistant(params: {
   apiKey: string;
   preferredModel?: string | null;
+  allowFallbackModels?: boolean;
   systemPrompt: string;
   turns: ConversationTurn[];
   currentImage?: EphemeralImageInput | null;
@@ -211,15 +220,19 @@ async function runGeminiAssistant(params: {
   const normalizedExplicit = explicit
     ? normalizeLegacyTextPreference("GEMINI", explicit)?.model || explicit
     : null;
-  const models = Array.from(
-    new Set([
-      ...(normalizedExplicit && normalizedExplicit.startsWith("gemini-")
-        ? [normalizedExplicit]
-        : []),
-      defaultModelForTextProvider("GEMINI"),
-      "gemini-3.5-flash-lite",
-    ])
-  );
+  const primaryModel =
+    normalizedExplicit && normalizedExplicit.startsWith("gemini-")
+      ? normalizedExplicit
+      : defaultModelForTextProvider("GEMINI");
+  const models = params.allowFallbackModels
+    ? Array.from(
+        new Set([
+          primaryModel,
+          defaultModelForTextProvider("GEMINI"),
+          "gemini-3.5-flash-lite",
+        ])
+      )
+    : [primaryModel];
   const geminiContents = params.turns.map((t, idx) => {
     const isLastUser = idx === params.turns.length - 1 && t.role === "user";
     const parts: Array<
@@ -242,25 +255,34 @@ async function runGeminiAssistant(params: {
   let lastErr: Error | null = null;
 
   for (const model of models) {
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: geminiContents,
-        config: {
-          systemInstruction: params.systemPrompt,
-          responseMimeType: "application/json",
-          temperature: 0.45,
-          thinkingConfig: { thinkingBudget: 0 },
-        },
-      });
-      const text = response.text?.trim();
-      if (text) {
-        return { text, modelUsed: model };
-      }
-    } catch (err) {
-      lastErr = err instanceof Error ? err : new Error(String(err));
-      if (/API_KEY_INVALID|API key not valid|401|403/i.test(lastErr.message)) {
-        throw lastErr;
+    // Até 1 nova tentativa rápida no MESMO modelo em caso de pico momentâneo 503 (sem trocar modelo/preço)
+    const maxAttemptsForSameModel = params.allowFallbackModels ? 1 : 2;
+    for (let attempt = 1; attempt <= maxAttemptsForSameModel; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: geminiContents,
+          config: {
+            systemInstruction: params.systemPrompt,
+            responseMimeType: "application/json",
+            temperature: 0.45,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+        });
+        const text = response.text?.trim();
+        if (text) {
+          return { text, modelUsed: model };
+        }
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        if (/API_KEY_INVALID|API key not valid|401|403/i.test(lastErr.message)) {
+          throw lastErr;
+        }
+        if (attempt < maxAttemptsForSameModel && isHighDemand503Error(lastErr)) {
+          await new Promise((resolve) => setTimeout(resolve, 750));
+          continue;
+        }
+        break;
       }
     }
   }
@@ -404,6 +426,7 @@ export async function POST(request: NextRequest) {
     message?: string;
     history?: Array<{ role?: string; content?: string }>;
     image?: { dataUrl?: string } | null;
+    overridePreference?: { provider?: AIProvider; model?: string } | null;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -591,6 +614,7 @@ export async function POST(request: NextRequest) {
     try {
       const result = await runGeminiAssistant({
         apiKey: platformGeminiKey,
+        allowFallbackModels: true,
         systemPrompt,
         turns,
         currentImage,
@@ -626,74 +650,147 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // MODO CLIENTE (100% na chave da própria empresa, respeitando o Serviço 7 configurado em Integrações)
+  // MODO CLIENTE (100% na chave e no modelo autorizados pela própria empresa; nunca troca modelo/preço sem autorização)
   const servicePref = workspace.integrations.ai_service_preferences?.assistant_chat;
-  const candidates: Array<{
-    provider: AIProvider;
-    apiKey: string;
-    model?: string | null;
-  }> = [];
-  const pushIfPresent = (provider: AIProvider, model?: string | null) => {
-    const key =
-      provider === "GEMINI"
-        ? clientKeys.gemini_api_key
-        : provider === "OPENAI"
-          ? clientKeys.openai_api_key
-          : clientKeys.anthropic_api_key;
-    if (key && !candidates.some((c) => c.provider === provider)) {
-      candidates.push({ provider, apiKey: key, model: model || null });
-    }
+  const overrideRaw = body.overridePreference;
+  const keyForProvider = (provider: AIProvider): string | null =>
+    provider === "GEMINI"
+      ? clientKeys.gemini_api_key
+      : provider === "OPENAI"
+        ? clientKeys.openai_api_key
+        : clientKeys.anthropic_api_key;
+
+  const resolveModelName = (provider: AIProvider, rawModel?: string | null): string => {
+    const clean = rawModel?.trim();
+    if (!clean) return defaultModelForTextProvider(provider);
+    const migrated = normalizeLegacyTextPreference(provider, clean);
+    return migrated?.model || clean;
   };
 
-  if (servicePref?.provider) {
-    pushIfPresent(
-      toLegacyTextProvider(servicePref.provider),
-      servicePref.model
+  let activeCandidate: {
+    provider: AIProvider;
+    apiKey: string;
+    model: string;
+  } | null = null;
+
+  if (overrideRaw?.provider && keyForProvider(overrideRaw.provider)) {
+    const prov = overrideRaw.provider;
+    activeCandidate = {
+      provider: prov,
+      apiKey: keyForProvider(prov)!,
+      model: resolveModelName(prov, overrideRaw.model),
+    };
+  } else {
+    const orderedProviders: Array<{ provider: AIProvider; model?: string | null }> = [
+      ...(servicePref?.provider
+        ? [
+            {
+              provider: toLegacyTextProvider(servicePref.provider),
+              model: servicePref.model,
+            },
+          ]
+        : []),
+      { provider: clientKeys.preferred_text_ai, model: null },
+      { provider: "GEMINI" as AIProvider, model: null },
+      { provider: "OPENAI" as AIProvider, model: null },
+      { provider: "CLAUDE" as AIProvider, model: null },
+    ];
+    for (const item of orderedProviders) {
+      const key = keyForProvider(item.provider);
+      if (key) {
+        activeCandidate = {
+          provider: item.provider,
+          apiKey: key,
+          model: resolveModelName(item.provider, item.model),
+        };
+        break;
+      }
+    }
+  }
+
+  if (!activeCandidate) {
+    return NextResponse.json(
+      {
+        error: "Nenhuma chave de IA ativa encontrada em Configurações -> Integrações.",
+        mode,
+        keyFailed: true,
+      },
+      { status: 400 }
     );
   }
-  pushIfPresent(clientKeys.preferred_text_ai);
-  pushIfPresent("GEMINI");
-  pushIfPresent("OPENAI");
-  pushIfPresent("CLAUDE");
 
-  let lastClientError = "Nenhuma chave própria ativa funcionou.";
-  for (const candidate of candidates) {
-    try {
-      const res =
-        candidate.provider === "GEMINI"
-          ? await runGeminiAssistant({
-              apiKey: candidate.apiKey,
-              preferredModel: candidate.model,
+  let lastClientError = "Falha ao consultar a IA configurada.";
+  try {
+    const res =
+      activeCandidate.provider === "GEMINI"
+        ? await runGeminiAssistant({
+            apiKey: activeCandidate.apiKey,
+            preferredModel: activeCandidate.model,
+            allowFallbackModels: false,
+            systemPrompt,
+            turns,
+            currentImage,
+          })
+        : activeCandidate.provider === "OPENAI"
+          ? await runOpenAIAssistant({
+              apiKey: activeCandidate.apiKey,
+              preferredModel: activeCandidate.model,
               systemPrompt,
               turns,
               currentImage,
             })
-          : candidate.provider === "OPENAI"
-            ? await runOpenAIAssistant({
-                apiKey: candidate.apiKey,
-                preferredModel: candidate.model,
-                systemPrompt,
-                turns,
-                currentImage,
-              })
-            : await runClaudeAssistant({
-                apiKey: candidate.apiKey,
-                preferredModel: candidate.model,
-                systemPrompt,
-                turns,
-                currentImage,
-              });
+          : await runClaudeAssistant({
+              apiKey: activeCandidate.apiKey,
+              preferredModel: activeCandidate.model,
+              systemPrompt,
+              turns,
+              currentImage,
+            });
 
-      const parsed = parseAssistantOutput(res.text);
-      return NextResponse.json({
-        mode,
-        providerLabel: `Sua Chave · ${candidate.provider} (${res.modelUsed})`,
-        remainingOnboardingToday: null,
-        ...parsed,
-      });
-    } catch (err) {
-      lastClientError =
-        err instanceof Error ? err.message : "Erro na chave de IA da empresa.";
+    const parsed = parseAssistantOutput(res.text);
+    return NextResponse.json({
+      mode,
+      providerLabel: `Sua Chave · ${activeCandidate.provider} (${res.modelUsed})`,
+      remainingOnboardingToday: null,
+      ...parsed,
+    });
+  } catch (err) {
+    lastClientError =
+      err instanceof Error ? err.message : "Erro na chave de IA da empresa.";
+
+    if (isHighDemand503Error(err)) {
+      const alternatives = AI_TEXT_MODELS_CATALOG.filter((item) => {
+        if (item.category !== "text") return false;
+        const legacyProv = toLegacyTextProvider(item.provider);
+        if (!keyForProvider(legacyProv)) return false;
+        return !(
+          legacyProv === activeCandidate.provider &&
+          item.id === activeCandidate.model
+        );
+      })
+        .sort((a, b) => {
+          const aSame = toLegacyTextProvider(a.provider) === activeCandidate.provider ? 0 : 1;
+          const bSame = toLegacyTextProvider(b.provider) === activeCandidate.provider ? 0 : 1;
+          return aSame - bSame;
+        })
+        .map((item) => ({
+          provider: toLegacyTextProvider(item.provider),
+          model: item.id,
+          label: item.label,
+          costSummary: item.costSummary,
+        }));
+
+      return NextResponse.json(
+        {
+          error: `O modelo ${activeCandidate.model} (${activeCandidate.provider}) está com pico temporário de demanda no provedor (erro 503). Sua chave e créditos estão funcionando normalmente.`,
+          mode,
+          highDemand: true,
+          failedProvider: activeCandidate.provider,
+          failedModel: activeCandidate.model,
+          alternatives,
+        },
+        { status: 503 }
+      );
     }
   }
 

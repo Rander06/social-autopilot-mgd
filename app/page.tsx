@@ -13023,6 +13023,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
           setMessages={setAssistantMessages}
           isOpen={assistantOpen}
           onOpenChange={setAssistantOpen}
+          onKeyActivated={(nextInteg) => {
+            setWorkspace((prev) =>
+              prev ? { ...prev, integrations: nextInteg } : prev
+            );
+            syncWorkspaceForms({ ...workspace, integrations: nextInteg });
+          }}
           onNavigateTab={(tab: AssistantNavigationTarget) => {
             setViewScope("client");
             setClientTab(tab);

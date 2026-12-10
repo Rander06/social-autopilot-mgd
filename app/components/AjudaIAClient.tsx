@@ -288,6 +288,21 @@ export function AjudaIAClient({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [savingModelSwitch, setSavingModelSwitch] = useState(false);
+  const [highDemandPrompt, setHighDemandPrompt] = useState<{
+    text: string;
+    imageDataUrl: string | null;
+    imageName: string | null;
+    failedProvider: AIProvider;
+    failedModel: string;
+    errorMessage: string;
+    alternatives: Array<{
+      provider: AIProvider;
+      model: string;
+      label: string;
+      costSummary: string;
+    }>;
+  } | null>(null);
   const [attachedImage, setAttachedImage] = useState<{
     dataUrl: string;
     name: string;
@@ -527,9 +542,30 @@ export function AjudaIAClient({
     }
   }
 
-  async function handleSendQuestion(customPrompt?: string) {
-    const rawText = (customPrompt ?? input).trim();
-    const currentAttachment = customPrompt ? null : attachedImage;
+  async function handleSendQuestion(
+    customPrompt?: string,
+    options?: {
+      overridePreference?: { provider: AIProvider; model: string };
+      retryPayload?: {
+        text: string;
+        imageDataUrl: string | null;
+        imageName: string | null;
+      };
+    }
+  ) {
+    const rawText = options?.retryPayload
+      ? options.retryPayload.text
+      : (customPrompt ?? input).trim();
+    const currentAttachment = options?.retryPayload
+      ? options.retryPayload.imageDataUrl
+        ? {
+            dataUrl: options.retryPayload.imageDataUrl,
+            name: options.retryPayload.imageName || "print.png",
+          }
+        : null
+      : customPrompt
+        ? null
+        : attachedImage;
     if ((!rawText && !currentAttachment) || sending) return;
 
     const text =
@@ -537,23 +573,33 @@ export function AjudaIAClient({
       "Analise este print/imagem e me ajude a resolver o que aparece na tela.";
 
     setChatError(null);
-    if (!customPrompt) {
+    setHighDemandPrompt(null);
+    if (!customPrompt && !options?.retryPayload) {
       setInput("");
       setAttachedImage(null);
     }
 
-    const userMsg: AssistantChatMessage = {
-      id: `usr-${Date.now()}`,
-      role: "user",
-      content: text,
-      ...(currentAttachment
-        ? { ephemeralImagePreview: currentAttachment.dataUrl }
-        : {}),
-      createdAt: new Date().toISOString(),
-    };
+    const lastMsg = messages[messages.length - 1];
+    const shouldAppendUserMsg =
+      !options?.retryPayload ||
+      !lastMsg ||
+      lastMsg.role !== "user" ||
+      lastMsg.content !== text;
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    const baseHistory = shouldAppendUserMsg ? messages : messages.slice(0, -1);
+
+    if (shouldAppendUserMsg) {
+      const userMsg: AssistantChatMessage = {
+        id: `usr-${Date.now()}`,
+        role: "user",
+        content: text,
+        ...(currentAttachment
+          ? { ephemeralImagePreview: currentAttachment.dataUrl }
+          : {}),
+        createdAt: new Date().toISOString(),
+      };
+      setMessages([...messages, userMsg]);
+    }
     setSending(true);
 
     try {
@@ -566,7 +612,10 @@ export function AjudaIAClient({
           ...(currentAttachment
             ? { image: { dataUrl: currentAttachment.dataUrl } }
             : {}),
-          history: messages.slice(-12).map((m) => ({
+          ...(options?.overridePreference
+            ? { overridePreference: options.overridePreference }
+            : {}),
+          history: baseHistory.slice(-12).map((m) => ({
             role: m.role,
             content: m.content,
           })),
@@ -580,6 +629,15 @@ export function AjudaIAClient({
         suggestedTab?: AssistantNavigationTarget | null;
         topicDraft?: AssistantTopicDraft | null;
         error?: string;
+        highDemand?: boolean;
+        failedProvider?: AIProvider;
+        failedModel?: string;
+        alternatives?: Array<{
+          provider: AIProvider;
+          model: string;
+          label: string;
+          costSummary: string;
+        }>;
       };
 
       if (typeof data.remainingOnboardingToday === "number") {
@@ -587,6 +645,22 @@ export function AjudaIAClient({
       }
 
       if (!res.ok) {
+        if (data.highDemand && data.failedModel && data.failedProvider) {
+          setHighDemandPrompt({
+            text,
+            imageDataUrl: currentAttachment?.dataUrl || null,
+            imageName: currentAttachment?.name || null,
+            failedProvider: data.failedProvider,
+            failedModel: data.failedModel,
+            errorMessage:
+              data.error ||
+              `O modelo ${data.failedModel} está com pico de demanda temporário (erro 503).`,
+            alternatives: Array.isArray(data.alternatives)
+              ? data.alternatives
+              : [],
+          });
+          return;
+        }
         throw new Error(data.error || "Não foi possível obter resposta agora.");
       }
 
@@ -608,6 +682,74 @@ export function AjudaIAClient({
     } finally {
       setSending(false);
     }
+  }
+
+  async function handleAuthorizeModelSwitch(
+    alternative: {
+      provider: AIProvider;
+      model: string;
+      label: string;
+      costSummary: string;
+    },
+    saveAsDefault: boolean
+  ) {
+    if (!highDemandPrompt || sending || savingModelSwitch) return;
+    const retryPayload = {
+      text: highDemandPrompt.text,
+      imageDataUrl: highDemandPrompt.imageDataUrl,
+      imageName: highDemandPrompt.imageName,
+    };
+
+    if (saveAsDefault) {
+      setSavingModelSwitch(true);
+      try {
+        const res = await fetch("/api/saas/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_integrations",
+            companyId,
+            integrations: {
+              ai_service_preferences: {
+                assistant_chat: {
+                  provider: alternative.provider,
+                  model: alternative.model,
+                },
+              },
+            },
+          }),
+        });
+        const data = (await res.json()) as {
+          integrations?: CompanyIntegrationsPublic;
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(
+            data.error || "Não foi possível salvar o novo modelo padrão."
+          );
+        }
+        if (data.integrations) {
+          onKeyActivated?.(data.integrations);
+        }
+      } catch (err) {
+        setChatError(
+          err instanceof Error
+            ? err.message
+            : "Erro ao salvar preferência do novo modelo."
+        );
+        setSavingModelSwitch(false);
+        return;
+      }
+      setSavingModelSwitch(false);
+    }
+
+    await handleSendQuestion(undefined, {
+      overridePreference: {
+        provider: alternative.provider,
+        model: alternative.model,
+      },
+      retryPayload,
+    });
   }
 
   async function handleValidateAndSaveKey(e: React.FormEvent) {
@@ -1076,6 +1218,86 @@ export function AjudaIAClient({
         )}
         <div ref={listEndRef} />
       </div>
+
+      {highDemandPrompt && (
+        <div className="mx-2.5 mb-2 max-h-56 shrink-0 space-y-2 overflow-y-auto rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-950 sm:mx-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="font-extrabold text-amber-950">
+                ⚠️ Alta demanda temporária no modelo {highDemandPrompt.failedModel}
+              </p>
+              <p className="mt-0.5 text-[10px] leading-relaxed text-amber-900">
+                {highDemandPrompt.errorMessage}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setHighDemandPrompt(null)}
+              className="shrink-0 rounded-lg border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+            >
+              Fechar
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={sending || savingModelSwitch}
+            onClick={() =>
+              void handleSendQuestion(undefined, {
+                retryPayload: {
+                  text: highDemandPrompt.text,
+                  imageDataUrl: highDemandPrompt.imageDataUrl,
+                  imageName: highDemandPrompt.imageName,
+                },
+              })
+            }
+            className="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-extrabold text-amber-950 hover:bg-amber-100 disabled:opacity-60"
+          >
+            Tentar novamente no mesmo modelo ({highDemandPrompt.failedModel})
+          </button>
+
+          {highDemandPrompt.alternatives.length > 0 && (
+            <div className="space-y-1.5 border-t border-amber-200 pt-2">
+              <p className="text-[10px] font-extrabold uppercase tracking-wide text-amber-900">
+                Você autoriza trocar para outro modelo disponível?
+              </p>
+              {highDemandPrompt.alternatives.slice(0, 3).map((alt) => (
+                <div
+                  key={`${alt.provider}-${alt.model}`}
+                  className="rounded-lg border border-amber-200 bg-white p-2"
+                >
+                  <p className="font-bold text-slate-900">
+                    {alt.provider} · {alt.label}
+                  </p>
+                  <p className="text-[10px] text-slate-600">{alt.costSummary}</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={sending || savingModelSwitch}
+                      onClick={() =>
+                        void handleAuthorizeModelSwitch(alt, false)
+                      }
+                      className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[10px] font-extrabold text-white hover:bg-indigo-700 disabled:opacity-60"
+                    >
+                      Autorizar só desta vez
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sending || savingModelSwitch}
+                      onClick={() => void handleAuthorizeModelSwitch(alt, true)}
+                      className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[10px] font-extrabold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                    >
+                      {savingModelSwitch
+                        ? "Salvando..."
+                        : "Autorizar e definir como padrão"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {chatError && (
         <div className="mx-2.5 mb-2 shrink-0 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-800 sm:mx-3">
