@@ -132,6 +132,7 @@ interface AdminCompanyRow extends Company {
   plan_name: string;
   plan_price: number;
   plan_limit: number;
+  plan_max_topics?: number;
   topics_count: number;
   integrations: CompanyIntegrationsPublic;
 }
@@ -1358,6 +1359,8 @@ function ServiceOverrideModelGuide({
   defaultPreference,
   keyAvailability,
   allowDefault = true,
+  allowMultiAi = true,
+  lockedProvider = null,
   label,
   subtitle,
 }: {
@@ -1371,6 +1374,8 @@ function ServiceOverrideModelGuide({
     claude?: boolean;
   };
   allowDefault?: boolean;
+  allowMultiAi?: boolean;
+  lockedProvider?: AIProvider | null;
   label?: string;
   subtitle?: string;
 }) {
@@ -1442,6 +1447,11 @@ function ServiceOverrideModelGuide({
     return true;
   };
 
+  const isProviderBlockedByPlan = (provider: string) => {
+    if (allowMultiAi || !lockedProvider) return false;
+    return toLegacyTextProvider(provider as AIServicePreference["provider"]) !== lockedProvider;
+  };
+
   return (
     <div className="w-full min-w-0 max-w-full space-y-2.5 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 shadow-2xs sm:p-3.5">
       <div className="min-w-0 space-y-1">
@@ -1482,18 +1492,26 @@ function ServiceOverrideModelGuide({
           if (opts.length === 0) return null;
           return (
             <optgroup key={groupLabel} label={groupLabel}>
-              {opts.map((opt) => (
-                <option
-                  key={`${opt.provider}::${opt.id}`}
-                  value={encodeAIServiceOptionValue({
-                    provider: opt.provider,
-                    model: opt.id,
-                  })}
-                >
-                  {opt.label}
-                  {!hasProviderKey(opt.provider) ? " (chave ausente)" : ""}
-                </option>
-              ))}
+              {opts.map((opt) => {
+                const blockedByPlan = isProviderBlockedByPlan(opt.provider);
+                return (
+                  <option
+                    key={`${opt.provider}::${opt.id}`}
+                    disabled={blockedByPlan}
+                    value={encodeAIServiceOptionValue({
+                      provider: opt.provider,
+                      model: opt.id,
+                    })}
+                  >
+                    {opt.label}
+                    {blockedByPlan
+                      ? " (Multi-IA bloqueado no plano)"
+                      : !hasProviderKey(opt.provider)
+                        ? " (chave ausente)"
+                        : ""}
+                  </option>
+                );
+              })}
             </optgroup>
           );
         })}
@@ -3077,12 +3095,20 @@ export default function SaasAppPage() {
       mergePromptWithLegacyBenefits(t.prompt_instructions, t.benefits_json)
     );
     setTopicPrice(t.offer_price || "");
-    setTopicFormat(t.post_format);
-    setTopicSlides(t.slides_count || 3);
+    const nextTopicFormat: PostFormat =
+      workspace?.plan.allow_carousel === false ? "SINGLE" : t.post_format;
+    setTopicFormat(nextTopicFormat);
+    setTopicSlides(nextTopicFormat === "CAROUSEL" ? t.slides_count || 3 : 1);
     setTopicPublishTargets(targets);
     setTopicRatio(deriveRatioFromTargets(targets));
     setTopicApproval(t.approval_mode || "AUTO");
-    const normalizedMode = normalizeVisualMode(t.ai_photo_mode);
+    const rawNormalizedMode = normalizeVisualMode(t.ai_photo_mode);
+    const normalizedMode: AIPhotoMode =
+      workspace?.plan.allow_ai_photo === false &&
+      (rawNormalizedMode === "AI_FULL_CREATIVE" ||
+        rawNormalizedMode === "ENHANCE")
+        ? "NONE"
+        : rawNormalizedMode;
     setTopicPhotoMode(normalizedMode);
     setTopicPhotoUsageMode(
       t.photo_usage_mode ||
@@ -3120,6 +3146,13 @@ export default function SaasAppPage() {
   }
 
   function handleOpenNewTopicEditor() {
+    if (workspace && workspace.topics.length >= (workspace.plan.max_topics || 15)) {
+      setGlobalNotice({
+        type: "error",
+        text: `O plano "${workspace.plan.name}" permite até ${workspace.plan.max_topics || 15} assunto(s)/produto(s) (${workspace.topics.length}/${workspace.plan.max_topics || 15}). Exclua um assunto existente ou faça upgrade.`,
+      });
+      return;
+    }
     startNewTopic();
     focusTopicEditor();
   }
@@ -3368,6 +3401,31 @@ export default function SaasAppPage() {
       });
       return;
     }
+    const maxTopicsAllowed = workspace.plan.max_topics || 15;
+    if (!editingTopicId && workspace.topics.length >= maxTopicsAllowed) {
+      setGlobalNotice({
+        type: "error",
+        text: `O plano "${workspace.plan.name}" permite até ${maxTopicsAllowed} assunto(s)/produto(s) (${workspace.topics.length}/${maxTopicsAllowed}). Exclua um assunto existente ou faça upgrade.`,
+      });
+      return;
+    }
+    if (workspace.plan.allow_carousel === false && topicFormat === "CAROUSEL") {
+      setGlobalNotice({
+        type: "error",
+        text: `O plano "${workspace.plan.name}" não habilita Carrosséis. Selecione Imagem Única ou faça upgrade.`,
+      });
+      return;
+    }
+    if (
+      workspace.plan.allow_ai_photo === false &&
+      (topicPhotoMode === "AI_FULL_CREATIVE" || topicPhotoMode === "ENHANCE")
+    ) {
+      setGlobalNotice({
+        type: "error",
+        text: `O plano "${workspace.plan.name}" não habilita Imagem/Foto com IA. Use Modo 1 (Arte Pronta) ou Modo 3 (Cards Luminosos).`,
+      });
+      return;
+    }
     setSavingTopic(true);
     setGlobalNotice(null);
     try {
@@ -3496,6 +3554,14 @@ export default function SaasAppPage() {
 
   function requestDuplicateTopic(topic: Topic) {
     if (!workspace) return;
+    const maxTopicsAllowed = workspace.plan.max_topics || 15;
+    if (workspace.topics.length >= maxTopicsAllowed) {
+      setGlobalNotice({
+        type: "error",
+        text: `O plano "${workspace.plan.name}" permite até ${maxTopicsAllowed} assunto(s)/produto(s) (${workspace.topics.length}/${maxTopicsAllowed}). Exclua um assunto existente antes de duplicar.`,
+      });
+      return;
+    }
     const photosCount = workspace.photos.filter(
       (p) => p.topic_id === topic.id
     ).length;
@@ -3769,11 +3835,19 @@ export default function SaasAppPage() {
       )
     );
     setStudioPrice(found.offer_price || "");
-    setStudioFormat(found.post_format);
-    setStudioSlides(found.slides_count);
+    const nextFormat =
+      workspace?.plan.allow_carousel === false ? "SINGLE" : found.post_format;
+    setStudioFormat(nextFormat);
+    setStudioSlides(nextFormat === "CAROUSEL" ? found.slides_count : 1);
     setStudioPublishTargets(targets);
     setStudioRatio(deriveRatioFromTargets(targets));
-    const normalizedStudioPhotoMode = normalizeVisualMode(found.ai_photo_mode);
+    const rawStudioPhotoMode = normalizeVisualMode(found.ai_photo_mode);
+    const normalizedStudioPhotoMode =
+      workspace?.plan.allow_ai_photo === false &&
+      (rawStudioPhotoMode === "AI_FULL_CREATIVE" ||
+        rawStudioPhotoMode === "ENHANCE")
+        ? "NONE"
+        : rawStudioPhotoMode;
     setStudioPhotoMode(normalizedStudioPhotoMode);
     setStudioPhotoUsageMode(
       found.photo_usage_mode ||
@@ -3882,6 +3956,23 @@ export default function SaasAppPage() {
   }) {
     if (!workspace) return;
     const effectiveMode = options.aiPhotoModeOverride || studioPhotoMode;
+    if (workspace.plan.allow_carousel === false && studioFormat === "CAROUSEL") {
+      setGlobalNotice({
+        type: "error",
+        text: `O plano "${workspace.plan.name}" não habilita Carrosséis. Selecione Imagem Única ou faça upgrade.`,
+      });
+      return;
+    }
+    if (
+      workspace.plan.allow_ai_photo === false &&
+      (effectiveMode === "AI_FULL_CREATIVE" || effectiveMode === "ENHANCE")
+    ) {
+      setGlobalNotice({
+        type: "error",
+        text: `O plano "${workspace.plan.name}" não habilita Imagem/Foto com IA. Use Modo 1 (Arte Pronta) ou Modo 3 (Cards Luminosos).`,
+      });
+      return;
+    }
     if (
       studioTopicId === "__free__" &&
       !studioPrompt.trim() &&
@@ -4519,9 +4610,28 @@ export default function SaasAppPage() {
 
   async function handleAdminSaveCompany(e: React.FormEvent) {
     e.preventDefault();
+    if (!admCompName.trim()) {
+      setGlobalNotice({
+        type: "error",
+        text: "Informe o nome da empresa.",
+      });
+      return;
+    }
+    const cleanEmail = admCompEmail.trim();
+    const cleanPass = admCompPassword.trim();
+    if ((cleanEmail && !cleanPass) || (!cleanEmail && cleanPass)) {
+      setGlobalNotice({
+        type: "error",
+        text: "Para definir ou alterar o login da empresa, preencha E-mail e Senha (ou deixe ambos em branco).",
+      });
+      return;
+    }
     setSavingAdminComp(true);
     setGlobalNotice(null);
     try {
+      const expiresIso = admCompExpires
+        ? new Date(`${admCompExpires}T23:59:59Z`).toISOString()
+        : new Date(Date.now() + 30 * 86400_000).toISOString();
       const res = await fetch("/api/saas/state", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4529,29 +4639,45 @@ export default function SaasAppPage() {
           action: "admin_save_company",
           company: {
             id: admCompId,
-            name: admCompName,
-            owner_name: admCompOwner,
-            owner_whatsapp: admCompWhatsapp,
-            admin_email: admCompEmail,
-            admin_password: admCompPassword,
+            name: admCompName.trim(),
+            owner_name: admCompOwner.trim(),
+            owner_whatsapp: admCompWhatsapp.trim(),
+            admin_email: cleanEmail,
+            admin_password: cleanPass,
             plan_id: admCompPlanId,
             status: admCompStatus,
-            expires_at: new Date(`${admCompExpires}T23:59:59Z`).toISOString(),
+            expires_at: expiresIso,
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setAdminSnapshot(data.adminSnapshot);
+      const rawText = await res.text();
+      let data: {
+        company?: { id: string; name: string };
+        adminSnapshot?: AdminSnapshot;
+        error?: string;
+      } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(`Erro inesperado do servidor (HTTP ${res.status}).`);
+      }
+      if (!res.ok) throw new Error(data.error || "Erro ao salvar empresa.");
+      if (data.adminSnapshot) {
+        setAdminSnapshot(data.adminSnapshot);
+      }
+      if (workspace?.company.id && data.company?.id === workspace.company.id) {
+        await loadState(workspace.company.id);
+      }
       setAdmCompId(undefined);
       setAdmCompName("");
       setAdmCompOwner("");
       setAdmCompWhatsapp("");
       setAdmCompEmail("");
       setAdmCompPassword("");
+      setAdmCompStatus("ACTIVE");
       setGlobalNotice({
         type: "success",
-        text: `Empresa "${data.company.name}" salva no SaaS!`,
+        text: `Empresa "${data.company?.name || admCompName}" salva no SaaS!`,
       });
     } catch (err) {
       setGlobalNotice({
@@ -4566,22 +4692,52 @@ export default function SaasAppPage() {
   async function handleAdminQuickToggleBlock(c: AdminCompanyRow) {
     const nextStatus: CompanyStatus =
       c.status === "BLOCKED" ? "ACTIVE" : "BLOCKED";
-    const res = await fetch("/api/saas/state", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "admin_save_company",
-        company: {
-          id: c.id,
-          name: c.name,
-          plan_id: c.plan_id,
-          status: nextStatus,
-          expires_at: c.expires_at,
-        },
-      }),
-    });
-    const data = await res.json();
-    if (res.ok && data.adminSnapshot) setAdminSnapshot(data.adminSnapshot);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "admin_save_company",
+          company: {
+            id: c.id,
+            name: c.name,
+            plan_id: c.plan_id,
+            status: nextStatus,
+            expires_at: c.expires_at,
+          },
+        }),
+      });
+      const rawText = await res.text();
+      let data: { adminSnapshot?: AdminSnapshot; error?: string } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(`Erro inesperado do servidor (HTTP ${res.status}).`);
+      }
+      if (!res.ok) {
+        throw new Error(data.error || "Erro ao alterar status da empresa.");
+      }
+      if (data.adminSnapshot) setAdminSnapshot(data.adminSnapshot);
+      if (workspace?.company.id === c.id) {
+        await loadState(c.id);
+      }
+      setGlobalNotice({
+        type: "success",
+        text:
+          nextStatus === "BLOCKED"
+            ? `Empresa "${c.name}" bloqueada.`
+            : `Empresa "${c.name}" reativada (Ativo).`,
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao atualizar status da empresa.",
+      });
+    }
   }
 
   async function handleAdminSavePlan(p: Plan): Promise<boolean> {
@@ -5305,7 +5461,27 @@ export default function SaasAppPage() {
       workspace.integrations.has_tiktok_token
   );
   const isDemoAccount = isDemoCompany(workspace.company.id);
+  const maxTopicsInPlan = workspace.plan.max_topics || 15;
+  const topicLimitReached = workspace.topics.length >= maxTopicsInPlan;
+  const allowCarouselInPlan = workspace.plan.allow_carousel !== false;
+  const allowAiPhotoInPlan = workspace.plan.allow_ai_photo !== false;
+  const allowMultiAiInPlan = workspace.plan.allow_multi_ai !== false;
   const allowCampaignsInPlan = workspace.plan.allow_campaigns !== false;
+  const singleAllowedAiProvider: AIProvider | null = (() => {
+    if (allowMultiAiInPlan) return null;
+    const pref = workspace.integrations.preferred_text_ai;
+    const hasKey = (p: AIProvider) =>
+      p === "GEMINI"
+        ? Boolean(workspace.integrations.has_gemini_key)
+        : p === "OPENAI"
+          ? Boolean(workspace.integrations.has_openai_key)
+          : Boolean(workspace.integrations.has_anthropic_key);
+    if (hasKey(pref)) return pref;
+    if (workspace.integrations.has_gemini_key) return "GEMINI";
+    if (workspace.integrations.has_openai_key) return "OPENAI";
+    if (workspace.integrations.has_anthropic_key) return "CLAUDE";
+    return pref || null;
+  })();
   const effectiveClientTab: ClientTab =
     !allowCampaignsInPlan && clientTab === "campaigns" ? "dashboard" : clientTab;
   const hasAllMandatoryIntegrations =
@@ -6239,10 +6415,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                   ? "bg-emerald-50 text-emerald-700"
                                   : c.status === "TRIAL"
                                     ? "bg-cyan-50 text-cyan-700"
-                                    : "bg-rose-50 text-rose-700"
+                                    : c.status === "PAST_DUE"
+                                      ? "bg-amber-50 text-amber-700"
+                                      : "bg-rose-50 text-rose-700"
                                   }`}
                               >
-                                {c.status}
+                                {c.status === "ACTIVE"
+                                  ? "Ativo"
+                                  : c.status === "TRIAL"
+                                    ? "Em Teste"
+                                    : c.status === "PAST_DUE"
+                                      ? "Em Atraso"
+                                      : "Bloqueado"}
                               </span>
                             </td>
                             <td className="py-3 pl-2 text-right whitespace-nowrap">
@@ -6267,11 +6451,31 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                 <form
                   onSubmit={handleAdminSaveCompany}
+                  autoComplete="off"
                   className="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm lg:col-span-4"
                 >
-                  <h2 className="text-base font-extrabold text-slate-900">
-                    {admCompId ? "Editar Empresa" : "Cadastrar Nova Empresa"}
-                  </h2>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-base font-extrabold text-slate-900">
+                      {admCompId ? "Editar Empresa" : "Cadastrar Nova Empresa"}
+                    </h2>
+                    {admCompId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdmCompId(undefined);
+                          setAdmCompName("");
+                          setAdmCompOwner("");
+                          setAdmCompWhatsapp("");
+                          setAdmCompEmail("");
+                          setAdmCompPassword("");
+                          setAdmCompStatus("ACTIVE");
+                        }}
+                        className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
                   <input
                     placeholder="Nome da Empresa (ex: Loja Bella)"
                     value={admCompName}
@@ -6310,10 +6514,10 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       }
                       className="rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-semibold outline-none focus:border-indigo-500"
                     >
-                      <option value="ACTIVE">ACTIVE</option>
-                      <option value="TRIAL">TRIAL</option>
-                      <option value="PAST_DUE">PAST_DUE</option>
-                      <option value="BLOCKED">BLOCKED</option>
+                      <option value="ACTIVE">Ativo</option>
+                      <option value="TRIAL">Em Teste</option>
+                      <option value="PAST_DUE">Em Atraso</option>
+                      <option value="BLOCKED">Bloqueado</option>
                     </select>
                   </div>
                   <div>
@@ -6334,17 +6538,33 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </p>
                     <input
                       type="email"
+                      name="company-client-login-email"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      readOnly
+                      onFocus={(e) => {
+                        e.currentTarget.readOnly = false;
+                      }}
                       placeholder="E-mail de acesso do cliente"
                       value={admCompEmail}
                       onChange={(e) => setAdmCompEmail(e.target.value)}
-                      className="mb-2 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                      className="mb-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
                     />
                     <input
                       type="password"
+                      name="company-client-login-secret"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      readOnly
+                      onFocus={(e) => {
+                        e.currentTarget.readOnly = false;
+                      }}
                       placeholder="Senha de acesso"
                       value={admCompPassword}
                       onChange={(e) => setAdmCompPassword(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
                     />
                   </div>
                   <button
@@ -6380,17 +6600,26 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                 ? "bg-emerald-100 text-emerald-800"
                                 : c.status === "TRIAL"
                                   ? "bg-cyan-100 text-cyan-800"
-                                  : "bg-rose-100 text-rose-800"
+                                  : c.status === "PAST_DUE"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-rose-100 text-rose-800"
                                 }`}
                             >
-                              {c.status}
+                              {c.status === "ACTIVE"
+                                ? "Ativo"
+                                : c.status === "TRIAL"
+                                  ? "Em Teste"
+                                  : c.status === "PAST_DUE"
+                                    ? "Em Atraso"
+                                    : "Bloqueado"}
                             </span>
                           </div>
                           <p className="mt-1 text-xs text-slate-600">
                             Plano: <strong>{c.plan_name}</strong> • Uso:{" "}
                             {c.posts_used_month}/{c.plan_limit} posts/mês • Vence em{" "}
                             {new Date(c.expires_at).toLocaleDateString("pt-BR")}{" "}
-                            • Assuntos: {c.topics_count}
+                            • Assuntos: {c.topics_count}/
+                            {c.plan_max_topics ?? 15}
                           </p>
                         </div>
 
@@ -6411,7 +6640,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               setAdmCompWhatsapp(c.owner_whatsapp || "");
                               setAdmCompPlanId(c.plan_id);
                               setAdmCompStatus(c.status);
-                              setAdmCompExpires(c.expires_at.slice(0, 10));
+                              setAdmCompExpires(
+                                (c.expires_at || "").slice(0, 10) ||
+                                  admCompExpires
+                              );
+                              setAdmCompEmail("");
+                              setAdmCompPassword("");
                             }}
                             className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700"
                           >
@@ -6459,6 +6693,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         name: "",
                         price_brl: 197,
                         max_posts_month: 20,
+                        max_topics: 10,
                         allow_carousel: true,
                         allow_ai_photo: false,
                         allow_multi_ai: false,
@@ -6489,7 +6724,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         Cancelar
                       </button>
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600">
                           Nome do Plano
@@ -6534,6 +6769,23 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             setPlanDraft({
                               ...planDraft,
                               max_posts_month: Number(e.target.value),
+                            })
+                          }
+                          className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600">
+                          Qtd. Assuntos/Produtos
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={planDraft.max_topics}
+                          onChange={(e) =>
+                            setPlanDraft({
+                              ...planDraft,
+                              max_topics: Number(e.target.value),
                             })
                           }
                           className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500"
@@ -6638,7 +6890,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
                               />
                             </div>
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="grid grid-cols-3 gap-2">
                               <div>
                                 <label className="block text-[11px] font-bold text-slate-600">
                                   Preço (R$/mês)
@@ -6654,12 +6906,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       price_brl: Number(e.target.value),
                                     })
                                   }
-                                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                                  className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
                                 />
                               </div>
                               <div>
                                 <label className="block text-[11px] font-bold text-slate-600">
-                                  Limite posts/mês
+                                  Posts/mês
                                 </label>
                                 <input
                                   type="number"
@@ -6671,7 +6923,24 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       max_posts_month: Number(e.target.value),
                                     })
                                   }
-                                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                                  className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-600">
+                                  Assuntos
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={planDraft.max_topics}
+                                  onChange={(e) =>
+                                    setPlanDraft({
+                                      ...planDraft,
+                                      max_topics: Number(e.target.value),
+                                    })
+                                  }
+                                  className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
                                 />
                               </div>
                             </div>
@@ -6751,6 +7020,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                   <span>Limite mensal:</span>
                                   <strong className="text-slate-900">
                                     {p.max_posts_month} posts/mês
+                                  </strong>
+                                </li>
+                                <li className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                                  <span>Assuntos/Produtos:</span>
+                                  <strong className="text-slate-900">
+                                    {p.max_topics >= 999
+                                      ? "Ilimitado (999)"
+                                      : `Até ${p.max_topics}`}
                                   </strong>
                                 </li>
                                 {(
@@ -7127,20 +7404,61 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       {new Date(workspace.company.expires_at).toLocaleDateString(
                         "pt-BR"
                       )}{" "}
-                      ({planDaysLeft ?? 0} dias)
+                      ({planDaysLeft ?? 0} dias) • Assuntos:{" "}
+                      <strong>
+                        {workspace.topics.length}/{maxTopicsInPlan}
+                      </strong>
                     </p>
-                    <p className="mt-1 text-[11px] font-semibold text-slate-600">
-                      Campanhas:{" "}
-                      <span
-                        className={
-                          allowCampaignsInPlan
-                            ? "text-emerald-700"
-                            : "text-rose-700"
-                        }
-                      >
-                        {allowCampaignsInPlan ? "Liberado" : "Bloqueado"}
+                    <div className="mt-2 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] font-semibold text-slate-600">
+                      <span>
+                        Carrosséis:{" "}
+                        <strong
+                          className={
+                            allowCarouselInPlan
+                              ? "text-emerald-700"
+                              : "text-rose-700"
+                          }
+                        >
+                          {allowCarouselInPlan ? "Liberado" : "Bloqueado"}
+                        </strong>
                       </span>
-                    </p>
+                      <span>
+                        Foto IA:{" "}
+                        <strong
+                          className={
+                            allowAiPhotoInPlan
+                              ? "text-emerald-700"
+                              : "text-rose-700"
+                          }
+                        >
+                          {allowAiPhotoInPlan ? "Liberado" : "Bloqueado"}
+                        </strong>
+                      </span>
+                      <span>
+                        Multi-IA:{" "}
+                        <strong
+                          className={
+                            allowMultiAiInPlan
+                              ? "text-emerald-700"
+                              : "text-rose-700"
+                          }
+                        >
+                          {allowMultiAiInPlan ? "Liberado" : "Bloqueado"}
+                        </strong>
+                      </span>
+                      <span>
+                        Campanhas:{" "}
+                        <strong
+                          className={
+                            allowCampaignsInPlan
+                              ? "text-emerald-700"
+                              : "text-rose-700"
+                          }
+                        >
+                          {allowCampaignsInPlan ? "Liberado" : "Bloqueado"}
+                        </strong>
+                      </span>
+                    </div>
                   </div>
 
                   <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
@@ -7613,7 +7931,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       <>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h2 className="text-base font-extrabold text-slate-900">
-                            Assuntos &amp; Produtos ({workspace.topics.length})
+                            Assuntos &amp; Produtos ({workspace.topics.length}/
+                            {maxTopicsInPlan})
                           </h2>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
@@ -7629,13 +7948,27 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             </button>
                             <button
                               type="button"
+                              disabled={topicLimitReached}
+                              title={
+                                topicLimitReached
+                                  ? `Limite de ${maxTopicsInPlan} assunto(s) atingido no plano ${workspace.plan.name}`
+                                  : "Criar novo assunto"
+                              }
                               onClick={handleOpenNewTopicEditor}
-                              className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
+                              className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               + Novo Assunto
                             </button>
                           </div>
                         </div>
+                        {topicLimitReached && (
+                          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                            🔒 Limite do plano <strong>{workspace.plan.name}</strong>{" "}
+                            atingido ({workspace.topics.length}/{maxTopicsInPlan}{" "}
+                            assuntos/produtos). Você ainda pode editar os existentes,
+                            ou excluir um para criar outro.
+                          </p>
+                        )}
 
                         {showCategoryManager && (
                           <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-3.5 text-xs shadow-2xs">
@@ -8902,18 +9235,25 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         Formato
                       </label>
                       <select
-                        value={topicFormat}
+                        value={!allowCarouselInPlan && topicFormat === "CAROUSEL" ? "SINGLE" : topicFormat}
                         onChange={(e) =>
                           setTopicFormat(e.target.value as PostFormat)
                         }
                         className="mt-1 w-full min-w-0 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold"
                       >
                         <option value="SINGLE">Imagem Única</option>
-                        <option value="CAROUSEL">Carrossel</option>
+                        {allowCarouselInPlan && (
+                          <option value="CAROUSEL">Carrossel</option>
+                        )}
                       </select>
+                      {!allowCarouselInPlan && (
+                        <p className="mt-1 text-[10px] font-semibold text-amber-700">
+                          🔒 Carrossel bloqueado no plano {workspace.plan.name}.
+                        </p>
+                      )}
                     </div>
 
-                    {topicFormat === "CAROUSEL" && (
+                    {allowCarouselInPlan && topicFormat === "CAROUSEL" && (
                       <div className="min-w-0">
                         <label className="block text-xs font-bold text-slate-600">
                           Qtd. Slides (2-8)
@@ -8979,7 +9319,13 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         Modo de Criação de Texto e Imagem Deste Assunto
                       </label>
                       <select
-                        value={topicPhotoMode}
+                        value={
+                          !allowAiPhotoInPlan &&
+                          (topicPhotoMode === "AI_FULL_CREATIVE" ||
+                            topicPhotoMode === "ENHANCE")
+                            ? "NONE"
+                            : topicPhotoMode
+                        }
                         onChange={(e) =>
                           setTopicPhotoMode(e.target.value as AIPhotoMode)
                         }
@@ -8988,14 +9334,22 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         <option value="RAW_ART">
                           1 - Arte Pronta Enviada (Publicar imagem limpa sem textos)
                         </option>
-                        <option value="AI_FULL_CREATIVE">
-                          2 - Gerar Imagem 100% por IA via Prompt (Prompt Livre)
-                        </option>
+                        {allowAiPhotoInPlan && (
+                          <option value="AI_FULL_CREATIVE">
+                            2 - Gerar Imagem 100% por IA via Prompt (Prompt Livre)
+                          </option>
+                        )}
                         <option value="NONE">
                           3 - Padrão Original do App (Cards Luminosos + Foto da Fila)
                         </option>
                       </select>
                     </div>
+                    {!allowAiPhotoInPlan && (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+                        🔒 Criação/edição de imagem com IA (Foto com IA) bloqueada no plano{" "}
+                        <strong>{workspace.plan.name}</strong>. Use Arte Pronta (1) ou Cards Luminosos (3).
+                      </p>
+                    )}
                     <p className="text-[11px] text-cyan-900/80">
                       {topicPhotoMode === "AI_FULL_CREATIVE" ? (
                         <>
@@ -9060,10 +9414,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           workspace?.integrations.has_anthropic_key
                         ),
                       }}
+                      allowMultiAi={allowMultiAiInPlan}
+                      lockedProvider={singleAllowedAiProvider}
                       allowDefault
                     />
 
-                    {topicPhotoMode === "AI_FULL_CREATIVE" && (
+                    {allowAiPhotoInPlan && topicPhotoMode === "AI_FULL_CREATIVE" && (
                       <ServiceOverrideModelGuide
                         serviceKey="creative_image"
                         value={topicImageAi}
@@ -9081,6 +9437,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             workspace?.integrations.has_openai_key
                           ),
                         }}
+                        allowMultiAi={allowMultiAiInPlan}
+                        lockedProvider={singleAllowedAiProvider}
                         allowDefault
                       />
                     )}
@@ -9127,10 +9485,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </label>
                     <button
                       type="submit"
-                      disabled={savingTopic || !hasAllMandatoryIntegrations}
+                      disabled={
+                        savingTopic ||
+                        !hasAllMandatoryIntegrations ||
+                        (!editingTopicId && topicLimitReached)
+                      }
                       className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-3 text-center text-xs font-bold text-white shadow-md disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                     >
-                      {savingTopic ? "Salvando..." : "Salvar Assunto"}
+                      {savingTopic
+                        ? "Salvando..."
+                        : !editingTopicId && topicLimitReached
+                          ? `Limite atingido (${workspace.topics.length}/${maxTopicsInPlan})`
+                          : "Salvar Assunto"}
                     </button>
                   </div>
                 </form>
@@ -9255,17 +9621,30 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       placeholder="Preço (ex: 12x R$149,90)"
                       className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-indigo-500"
                     />
-                    <select
-                      value={studioFormat}
-                      onChange={(e) =>
-                        setStudioFormat(e.target.value as PostFormat)
-                      }
-                      className="w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold"
-                    >
-                      <option value="SINGLE">Imagem Única</option>
-                      <option value="CAROUSEL">Carrossel</option>
-                    </select>
-                    {studioFormat === "CAROUSEL" && (
+                    <div>
+                      <select
+                        value={
+                          !allowCarouselInPlan && studioFormat === "CAROUSEL"
+                            ? "SINGLE"
+                            : studioFormat
+                        }
+                        onChange={(e) =>
+                          setStudioFormat(e.target.value as PostFormat)
+                        }
+                        className="w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold"
+                      >
+                        <option value="SINGLE">Imagem Única</option>
+                        {allowCarouselInPlan && (
+                          <option value="CAROUSEL">Carrossel</option>
+                        )}
+                      </select>
+                      {!allowCarouselInPlan && (
+                        <p className="mt-1 text-[10px] font-semibold text-amber-700">
+                          🔒 Carrossel bloqueado no plano {workspace.plan.name}.
+                        </p>
+                      )}
+                    </div>
+                    {allowCarouselInPlan && studioFormat === "CAROUSEL" && (
                       <input
                         type="number"
                         min={2}
@@ -9581,7 +9960,13 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       })()}
 
                     <select
-                      value={studioPhotoMode}
+                      value={
+                        !allowAiPhotoInPlan &&
+                        (studioPhotoMode === "AI_FULL_CREATIVE" ||
+                          studioPhotoMode === "ENHANCE")
+                          ? "NONE"
+                          : studioPhotoMode
+                      }
                       onChange={(e) =>
                         setStudioPhotoMode(e.target.value as AIPhotoMode)
                       }
@@ -9590,13 +9975,21 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       <option value="RAW_ART">
                         1 - Arte Pronta Enviada (Publicar imagem limpa sem textos)
                       </option>
-                      <option value="AI_FULL_CREATIVE">
-                        2 - Gerar Imagem 100% por IA via Prompt (Prompt Livre)
-                      </option>
+                      {allowAiPhotoInPlan && (
+                        <option value="AI_FULL_CREATIVE">
+                          2 - Gerar Imagem 100% por IA via Prompt (Prompt Livre)
+                        </option>
+                      )}
                       <option value="NONE">
                         3 - Padrão Original do App (Cards Luminosos + Foto da Fila)
                       </option>
                     </select>
+                    {!allowAiPhotoInPlan && (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+                        🔒 Foto/Criativo com IA bloqueado no plano{" "}
+                        <strong>{workspace.plan.name}</strong>. Use Arte Pronta (1) ou Cards Luminosos (3).
+                      </p>
+                    )}
                     {studioPhotoMode === "AI_FULL_CREATIVE" && (
                       <div className="rounded-lg border border-slate-200 bg-white p-2">
                         <label className="block text-[11px] font-bold text-slate-700">
@@ -9639,10 +10032,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           workspace?.integrations.has_anthropic_key
                         ),
                       }}
+                      allowMultiAi={allowMultiAiInPlan}
+                      lockedProvider={singleAllowedAiProvider}
                       allowDefault
                     />
 
-                    {studioPhotoMode === "AI_FULL_CREATIVE" && (
+                    {allowAiPhotoInPlan && studioPhotoMode === "AI_FULL_CREATIVE" && (
                       <ServiceOverrideModelGuide
                         serviceKey="creative_image"
                         value={studioImageAi}
@@ -9660,6 +10055,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             workspace?.integrations.has_openai_key
                           ),
                         }}
+                        allowMultiAi={allowMultiAiInPlan}
+                        lockedProvider={singleAllowedAiProvider}
                         allowDefault
                       />
                     )}
@@ -11122,6 +11519,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       </button>
                     </div>
 
+                    {!allowMultiAiInPlan && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                        🔒 <strong>Multi-IA bloqueado no plano {workspace.plan.name}:</strong>{" "}
+                        este plano permite utilizar apenas 1 provedor de IA por vez
+                        {singleAllowedAiProvider
+                          ? ` (${singleAllowedAiProvider})`
+                          : ""}
+                        . Para combinar Gemini, ChatGPT e Claude simultaneamente entre
+                        serviços, faça upgrade de plano.
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 gap-3">
                       {AI_SERVICE_DEFINITIONS.filter(
                         (def) => def.key !== "reels_video"
@@ -11130,6 +11539,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           key={def.key}
                           definition={def}
                           value={integServicePrefs[def.key]}
+                          allowMultiAi={allowMultiAiInPlan}
+                          lockedProvider={singleAllowedAiProvider}
                           keyAvailability={{
                             gemini: workspace.integrations.has_gemini_key,
                             openai: workspace.integrations.has_openai_key,
@@ -11169,20 +11580,30 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </div>
                   </div>
 
-                  <label className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs text-slate-800">
+                  <label
+                    className={`flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs text-slate-800 ${
+                      !allowMultiAiInPlan ? "opacity-60" : ""
+                    }`}
+                  >
                     <input
                       type="checkbox"
-                      checked={integAllowImageFallback}
+                      disabled={!allowMultiAiInPlan}
+                      checked={allowMultiAiInPlan ? integAllowImageFallback : false}
                       onChange={(e) =>
                         setIntegAllowImageFallback(e.target.checked)
                       }
-                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 disabled:cursor-not-allowed"
                     />
                     <span>
                       <strong>
                         Permitir usar a outra IA automaticamente como backup no
                         cron caso falte crédito
                       </strong>
+                      {!allowMultiAiInPlan && (
+                        <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                          Bloqueado no plano {workspace.plan.name}
+                        </span>
+                      )}
                       <span className="mt-0.5 block text-[11px] text-slate-600">
                         Desmarcado por padrão: se a IA escolhida ficar sem
                         crédito no piloto automático, o post é pausado e um
@@ -12560,7 +12981,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   setStudioTopicId("__free__");
                   setStudioTitle("");
                   setStudioPrompt(hookPrompt);
-                  setStudioPhotoMode("AI_FULL_CREATIVE");
+                  setStudioPhotoMode(allowAiPhotoInPlan ? "AI_FULL_CREATIVE" : "NONE");
                   clearStudioPreviewCache(workspace?.company.id);
                   setStudioPreview(null);
                   setClientTab("studio");

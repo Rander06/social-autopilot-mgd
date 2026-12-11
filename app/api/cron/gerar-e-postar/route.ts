@@ -212,6 +212,15 @@ async function runPostPipeline(params: {
     );
   }
 
+  if (
+    (aiPhotoMode === "AI_FULL_CREATIVE" || aiPhotoMode === "ENHANCE") &&
+    !quota.plan.allow_ai_photo
+  ) {
+    throw new Error(
+      `O plano "${quota.plan.name}" não habilita Imagem/Foto com IA. Use Arte Pronta ou Cards Luminosos, ou faça upgrade de plano.`
+    );
+  }
+
   const approvalMode =
     !params.forcePublish && topic?.approval_mode === "DRAFT"
       ? "DRAFT"
@@ -338,8 +347,10 @@ async function runPostPipeline(params: {
   const effectiveImageModel = resolvedOverride
     ? resolvedOverride.model
     : aiPrefs.creative_image.model;
+  const allowMultiAiInPlan = quota.plan.allow_multi_ai !== false;
   const shouldAllowFallback =
-    Boolean(params.allowImageFallback) || Boolean(secrets.allow_image_ai_fallback);
+    allowMultiAiInPlan &&
+    (Boolean(params.allowImageFallback) || Boolean(secrets.allow_image_ai_fallback));
 
   log(
     `Iniciando pipeline para "${quota.company.name}" | Assunto: "${topicTitle}" | ${format} (${slidesCount}x ${aspectRatio})`

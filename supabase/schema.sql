@@ -13,6 +13,7 @@ create table if not exists public.plans (
   name text not null,
   price_brl numeric(10, 2) not null default 0,
   max_posts_month integer not null default 12,
+  max_topics integer not null default 15,
   allow_carousel boolean not null default true,
   allow_ai_photo boolean not null default true,
   allow_multi_ai boolean not null default true,
@@ -22,6 +23,9 @@ create table if not exists public.plans (
 
 alter table public.plans
   add column if not exists allow_campaigns boolean not null default true;
+
+alter table public.plans
+  add column if not exists max_topics integer not null default 15;
 
 -- 2. EMPRESAS CLIENTES (MULTI-TENANT)
 create table if not exists public.companies (

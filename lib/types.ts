@@ -34,6 +34,7 @@ export interface Plan {
   name: string;
   price_brl: number;
   max_posts_month: number;
+  max_topics: number;
   allow_carousel: boolean;
   allow_ai_photo: boolean;
   allow_multi_ai: boolean;

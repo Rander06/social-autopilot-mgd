@@ -8,7 +8,9 @@ import {
   encodeAIServiceOptionValue,
   findCatalogModelOption,
   getCatalogForService,
+  toLegacyTextProvider,
 } from "@/lib/ai-catalog";
+import { AIProvider } from "@/lib/types";
 
 interface AIServiceSelectorCardProps {
   definition: AIServiceCatalogDefinition;
@@ -20,6 +22,8 @@ interface AIServiceSelectorCardProps {
     openai: boolean;
     claude: boolean;
   };
+  allowMultiAi?: boolean;
+  lockedProvider?: AIProvider | null;
 }
 
 export function AIServiceSelectorCard({
@@ -28,6 +32,8 @@ export function AIServiceSelectorCard({
   onChange,
   onRestoreDefault,
   keyAvailability,
+  allowMultiAi = true,
+  lockedProvider = null,
 }: AIServiceSelectorCardProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -52,6 +58,11 @@ export function AIServiceSelectorCard({
     }
     if (provider === "CLAUDE") return keyAvailability.claude;
     return true;
+  };
+
+  const isProviderBlockedByPlan = (provider: string) => {
+    if (allowMultiAi || !lockedProvider) return false;
+    return toLegacyTextProvider(provider as AIServicePreference["provider"]) !== lockedProvider;
   };
 
   return (
@@ -104,20 +115,33 @@ export function AIServiceSelectorCard({
           {groups.map((groupLabel) => {
             const opts = catalog.filter((o) => o.groupLabel === groupLabel);
             if (opts.length === 0) return null;
-            return (
+            const isProviderBlockedByPlan = (provider: string) => {
+    if (allowMultiAi || !lockedProvider) return false;
+    return toLegacyTextProvider(provider as AIServicePreference["provider"]) !== lockedProvider;
+  };
+
+  return (
               <optgroup key={groupLabel} label={groupLabel}>
-                {opts.map((opt) => (
-                  <option
-                    key={`${opt.provider}::${opt.id}`}
-                    value={encodeAIServiceOptionValue({
-                      provider: opt.provider,
-                      model: opt.id,
-                    })}
-                  >
-                    {opt.label}
-                    {!hasProviderKey(opt.provider) ? " (chave ausente)" : ""}
-                  </option>
-                ))}
+                {opts.map((opt) => {
+                  const blockedByPlan = isProviderBlockedByPlan(opt.provider);
+                  return (
+                    <option
+                      key={`${opt.provider}::${opt.id}`}
+                      disabled={blockedByPlan}
+                      value={encodeAIServiceOptionValue({
+                        provider: opt.provider,
+                        model: opt.id,
+                      })}
+                    >
+                      {opt.label}
+                      {blockedByPlan
+                        ? " (Multi-IA bloqueado no plano)"
+                        : !hasProviderKey(opt.provider)
+                          ? " (chave ausente)"
+                          : ""}
+                    </option>
+                  );
+                })}
               </optgroup>
             );
           })}
@@ -162,7 +186,12 @@ export function AIServiceSelectorCard({
                   (o) => o.groupLabel === groupLabel
                 );
                 if (opts.length === 0) return null;
-                return (
+                const isProviderBlockedByPlan = (provider: string) => {
+    if (allowMultiAi || !lockedProvider) return false;
+    return toLegacyTextProvider(provider as AIServicePreference["provider"]) !== lockedProvider;
+  };
+
+  return (
                   <div key={groupLabel} className="space-y-1">
                     <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
                       {groupLabel}
@@ -171,7 +200,12 @@ export function AIServiceSelectorCard({
                       const isCurrent =
                         opt.provider === value.provider &&
                         opt.id === value.model;
-                      return (
+                      const isProviderBlockedByPlan = (provider: string) => {
+    if (allowMultiAi || !lockedProvider) return false;
+    return toLegacyTextProvider(provider as AIServicePreference["provider"]) !== lockedProvider;
+  };
+
+  return (
                         <p
                           key={`${opt.provider}-${opt.id}`}
                           className={`rounded px-1.5 py-0.5 ${

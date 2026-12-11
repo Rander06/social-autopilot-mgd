@@ -4,6 +4,7 @@ import {
   decodeTextSelectionOverride,
   getDefaultAIServicePreferences,
   sanitizeAIServicePreferencesInput,
+  toLegacyTextProvider,
 } from "@/lib/ai-catalog";
 import { validateProviderApiKey } from "@/lib/ai-key-validator";
 import {
@@ -703,6 +704,60 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      const workspaceForPlan = await getCompanyWorkspace(targetCompanyId);
+      const companyPlan = workspaceForPlan?.plan;
+      const allowMultiAiInPlan = companyPlan ? companyPlan.allow_multi_ai !== false : true;
+      const sanitizedPrefs = (() => {
+        const sanitized = sanitizeAIServicePreferencesInput(
+          integInput.ai_service_preferences
+        );
+        if (sanitized && session.role !== "SUPER_ADMIN") {
+          delete sanitized.reels_video;
+        }
+        return sanitized;
+      })();
+
+      if (!allowMultiAiInPlan && companyPlan) {
+        const secretsBeforeSave = await getCompanySecrets(targetCompanyId);
+        const nextGemini =
+          typeof integInput.gemini_api_key === "string"
+            ? Boolean(integInput.gemini_api_key.trim())
+            : Boolean(secretsBeforeSave.gemini_api_key?.trim());
+        const nextOpenai =
+          typeof integInput.openai_api_key === "string"
+            ? Boolean(integInput.openai_api_key.trim())
+            : Boolean(secretsBeforeSave.openai_api_key?.trim());
+        const nextClaude =
+          typeof integInput.anthropic_api_key === "string"
+            ? Boolean(integInput.anthropic_api_key.trim())
+            : Boolean(secretsBeforeSave.anthropic_api_key?.trim());
+        const addingNewProviderKey = aiKeysToValidate.length > 0;
+        const activeKeyCount = [nextGemini, nextOpenai, nextClaude].filter(Boolean).length;
+        if (addingNewProviderKey && activeKeyCount > 1) {
+          return NextResponse.json(
+            {
+              error: `O plano "${companyPlan.name}" permite apenas 1 provedor de IA ativo (Multi-IA bloqueado). Remova a chave atual antes de conectar outra IA ou faça upgrade de plano.`,
+            },
+            { status: 403 }
+          );
+        }
+        if (sanitizedPrefs) {
+          const distinctServiceProviders = new Set(
+            Object.entries(sanitizedPrefs)
+              .filter(([k, v]) => k !== "reels_video" && Boolean(v?.provider))
+              .map(([, v]) => toLegacyTextProvider(v!.provider))
+          );
+          if (distinctServiceProviders.size > 1) {
+            return NextResponse.json(
+              {
+                error: `O plano "${companyPlan.name}" não libera Multi-IA (combinar Gemini, ChatGPT e Claude simultaneamente). Selecione o mesmo provedor nos serviços ou faça upgrade de plano.`,
+              },
+              { status: 403 }
+            );
+          }
+        }
+      }
+
       let metaExpiresAt: string | null | undefined = undefined;
       if (
         typeof integInput.meta_access_token === "string" &&
@@ -785,18 +840,12 @@ export async function POST(request: NextRequest) {
               ? integInput.tiktok_enabled
               : undefined,
           allow_image_ai_fallback:
-            typeof integInput.allow_image_ai_fallback === "boolean"
-              ? integInput.allow_image_ai_fallback
-              : undefined,
-          ai_service_preferences: (() => {
-            const sanitized = sanitizeAIServicePreferencesInput(
-              integInput.ai_service_preferences
-            );
-            if (sanitized && session.role !== "SUPER_ADMIN") {
-              delete sanitized.reels_video;
-            }
-            return sanitized;
-          })(),
+            !allowMultiAiInPlan
+              ? false
+              : typeof integInput.allow_image_ai_fallback === "boolean"
+                ? integInput.allow_image_ai_fallback
+                : undefined,
+          ai_service_preferences: sanitizedPrefs,
         },
         session.userId
       );
@@ -1010,6 +1059,47 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+
+      const workspaceForTopic = await getCompanyWorkspace(targetCompanyId);
+      const topicPlan = workspaceForTopic?.plan;
+      const isNewTopic = !topicPayload.id;
+      if (isNewTopic && topicPlan) {
+        const existingTopics = workspaceForTopic?.topics || [];
+        const maxTopics = Math.max(1, Number(topicPlan.max_topics || 15));
+        if (existingTopics.length >= maxTopics) {
+          return NextResponse.json(
+            {
+              error: `O plano "${topicPlan.name}" permite até ${maxTopics} assunto(s)/produto(s) cadastrado(s) (${existingTopics.length}/${maxTopics}). Exclua um assunto existente ou faça upgrade de plano.`,
+            },
+            { status: 403 }
+          );
+        }
+      }
+      const requestedPostFormat =
+        topicPayload.post_format === "CAROUSEL" ? "CAROUSEL" : "SINGLE";
+      const requestedPhotoMode =
+        (topicPayload.ai_photo_mode as AIPhotoMode) || "NONE";
+
+      if (topicPlan && topicPlan.allow_carousel === false && requestedPostFormat === "CAROUSEL") {
+        return NextResponse.json(
+          {
+            error: `O plano "${topicPlan.name}" não habilita Carrosséis. Selecione Imagem Única ou faça upgrade de plano.`,
+          },
+          { status: 403 }
+        );
+      }
+      if (
+        topicPlan &&
+        topicPlan.allow_ai_photo === false &&
+        (requestedPhotoMode === "AI_FULL_CREATIVE" || requestedPhotoMode === "ENHANCE")
+      ) {
+        return NextResponse.json(
+          {
+            error: `O plano "${topicPlan.name}" não habilita Imagem/Foto com IA. Use Modo 1 (Arte Pronta) ou Modo 3 (Cards Luminosos).`,
+          },
+          { status: 403 }
+        );
+      }
       const topic = await upsertTopic(
         targetCompanyId,
         {
@@ -1147,6 +1237,33 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const workspaceForDup = await getCompanyWorkspace(targetCompanyId);
+      const dupPlan = workspaceForDup?.plan;
+      if (dupPlan) {
+        const maxTopics = Math.max(1, Number(dupPlan.max_topics || 15));
+        if (topics.length >= maxTopics) {
+          return NextResponse.json(
+            {
+              error: `O plano "${dupPlan.name}" permite até ${maxTopics} assunto(s)/produto(s) cadastrado(s) (${topics.length}/${maxTopics}). Exclua um assunto existente ou faça upgrade de plano.`,
+            },
+            { status: 403 }
+          );
+        }
+      }
+      const dupFormat =
+        dupPlan && dupPlan.allow_carousel === false
+          ? "SINGLE"
+          : source.post_format === "CAROUSEL"
+            ? "CAROUSEL"
+            : "SINGLE";
+      const dupPhotoMode: AIPhotoMode =
+        dupPlan &&
+        dupPlan.allow_ai_photo === false &&
+        (source.ai_photo_mode === "AI_FULL_CREATIVE" ||
+          source.ai_photo_mode === "ENHANCE")
+          ? "NONE"
+          : source.ai_photo_mode || "NONE";
+
       const requestedTitle =
         typeof body.newTitle === "string" ? body.newTitle.trim() : "";
       const duplicateTitle = requestedTitle || `${source.title} (Cópia)`;
@@ -1163,11 +1280,11 @@ export async function POST(request: NextRequest) {
           benefits_json: Array.isArray(source.benefits_json)
             ? [...source.benefits_json]
             : [],
-          post_format: source.post_format === "CAROUSEL" ? "CAROUSEL" : "SINGLE",
-          slides_count: source.slides_count || 1,
+          post_format: dupFormat,
+          slides_count: dupFormat === "CAROUSEL" ? source.slides_count || 1 : 1,
           aspect_ratio: source.aspect_ratio || "1:1",
           approval_mode: source.approval_mode === "DRAFT" ? "DRAFT" : "AUTO",
-          ai_photo_mode: source.ai_photo_mode || "NONE",
+          ai_photo_mode: dupPhotoMode,
           ai_photo_prompt: source.ai_photo_prompt ?? null,
           photo_usage_mode: source.photo_usage_mode ?? undefined,
           preferred_text_ai: source.preferred_text_ai ?? null,
@@ -2044,6 +2161,7 @@ export async function POST(request: NextRequest) {
           : `plan-${slug || Date.now()}`;
       const priceBrl = Math.max(0, Number(p.price_brl ?? 0) || 0);
       const maxPosts = Math.max(1, Math.round(Number(p.max_posts_month ?? 12) || 12));
+      const maxTopics = Math.max(1, Math.round(Number(p.max_topics ?? 15) || 15));
 
       try {
         const plan = await updatePlanByAdmin({
@@ -2051,6 +2169,7 @@ export async function POST(request: NextRequest) {
           name: rawName,
           price_brl: priceBrl,
           max_posts_month: maxPosts,
+          max_topics: maxTopics,
           allow_carousel: Boolean(p.allow_carousel),
           allow_ai_photo: Boolean(p.allow_ai_photo),
           allow_multi_ai: Boolean(p.allow_multi_ai),

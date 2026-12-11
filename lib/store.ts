@@ -80,6 +80,7 @@ const DEFAULT_PLANS: Plan[] = [
     name: "Starter",
     price_brl: 147,
     max_posts_month: 12,
+    max_topics: 3,
     allow_carousel: false,
     allow_ai_photo: false,
     allow_multi_ai: false,
@@ -90,6 +91,7 @@ const DEFAULT_PLANS: Plan[] = [
     name: "Pro IA",
     price_brl: 297,
     max_posts_month: 30,
+    max_topics: 15,
     allow_carousel: true,
     allow_ai_photo: true,
     allow_multi_ai: true,
@@ -100,6 +102,7 @@ const DEFAULT_PLANS: Plan[] = [
     name: "Agência Ilimitado",
     price_brl: 597,
     max_posts_month: 999,
+    max_topics: 999,
     allow_carousel: true,
     allow_ai_photo: true,
     allow_multi_ai: true,
@@ -108,8 +111,14 @@ const DEFAULT_PLANS: Plan[] = [
 ];
 
 function normalizePlanRow(p: Plan): Plan {
+  const defaultTopics =
+    p.id === "plan-starter" ? 3 : p.id === "plan-agency" ? 999 : 15;
   return {
     ...p,
+    max_topics:
+      typeof p.max_topics === "number" && Number.isFinite(p.max_topics) && p.max_topics > 0
+        ? Math.round(p.max_topics)
+        : defaultTopics,
     allow_carousel: Boolean(p.allow_carousel),
     allow_ai_photo: Boolean(p.allow_ai_photo),
     allow_multi_ai: Boolean(p.allow_multi_ai),
@@ -2390,6 +2399,7 @@ export async function getSuperAdminSnapshot() {
         plan_name: plan?.name || c.plan_id,
         plan_price: plan?.price_brl || 0,
         plan_limit: plan?.max_posts_month || 12,
+        plan_max_topics: plan?.max_topics || 15,
         topics_count: topics.length,
         integrations: toPublicIntegrations(integ),
       };
@@ -3531,15 +3541,25 @@ export async function createOrUpdateCompanyByAdmin(input: {
   }
 
   if (input.admin_email?.trim() && input.admin_password?.trim()) {
+    const cleanEmail = input.admin_email.trim().toLowerCase();
+    const existingUsers = await listUsersInternal();
+    const existingByEmail = existingUsers.find(
+      (u) => u.email.trim().toLowerCase() === cleanEmail
+    );
+    if (existingByEmail?.role === "SUPER_ADMIN") {
+      throw new Error(
+        "Esse e-mail pertence ao Super Admin do SaaS e não pode ser vinculado como login de empresa cliente."
+      );
+    }
     const user: UserAccount = {
-      id: generateId("usr"),
+      id: existingByEmail?.id || generateId("usr"),
       company_id: company.id,
       name: input.owner_name?.trim() || company.name,
-      email: input.admin_email.trim().toLowerCase(),
+      email: cleanEmail,
       password_hash: hashPassword(input.admin_password.trim()),
       role: "COMPANY_ADMIN",
-      last_login_at: null,
-      created_at: nowIso,
+      last_login_at: existingByEmail?.last_login_at ?? null,
+      created_at: existingByEmail?.created_at || nowIso,
     };
     if (isSupabaseConfigured()) {
       await ensureSupabaseAuthUser({
@@ -3555,7 +3575,10 @@ export async function createOrUpdateCompanyByAdmin(input: {
         body: JSON.stringify(user),
       });
     } else {
-      getMemDb().users.push(user);
+      const memUsers = getMemDb().users;
+      const idx = memUsers.findIndex((u) => u.email.toLowerCase() === cleanEmail);
+      if (idx >= 0) memUsers[idx] = user;
+      else memUsers.push(user);
     }
   }
 
@@ -3589,6 +3612,11 @@ export async function updatePlanByAdmin(plan: Plan): Promise<Plan> {
           "Falta criar a coluna allow_campaigns no Supabase. Rode no SQL Editor: alter table public.plans add column if not exists allow_campaigns boolean not null default true;"
         );
       }
+      if (/max_topics/i.test(msg)) {
+        throw new Error(
+          "Falta criar a coluna max_topics no Supabase. Rode no SQL Editor: alter table public.plans add column if not exists max_topics integer not null default 15;"
+        );
+      }
       throw err;
     }
   } else {
@@ -3605,6 +3633,7 @@ export async function updatePlanByAdmin(plan: Plan): Promise<Plan> {
       name: normalized.name,
       price_brl: normalized.price_brl,
       max_posts_month: normalized.max_posts_month,
+      max_topics: normalized.max_topics,
       allow_carousel: normalized.allow_carousel,
       allow_ai_photo: normalized.allow_ai_photo,
       allow_multi_ai: normalized.allow_multi_ai,
