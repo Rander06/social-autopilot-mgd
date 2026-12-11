@@ -160,39 +160,51 @@ async function copyTopicPhotosBetweenTopics(params: {
 }
 
 export async function GET(request: NextRequest) {
-  const session = getSessionFromRequest(request);
-  if (!session) {
+  try {
+    const session = getSessionFromRequest(request);
+    if (!session) {
+      return NextResponse.json(
+        { authenticated: false, database_mode: getDatabaseMode() },
+        { status: 200 }
+      );
+    }
+
+    const requestedCompanyId =
+      request.nextUrl.searchParams.get("companyId")?.trim() || null;
+
+    const activeCompanyId =
+      session.role === "SUPER_ADMIN" && requestedCompanyId
+        ? requestedCompanyId
+        : session.companyId || "comp-mgd";
+
+    const workspace = await getCompanyWorkspace(activeCompanyId);
+    const adminSnapshot =
+      session.role === "SUPER_ADMIN" ? await getSuperAdminSnapshot() : null;
+
+    return NextResponse.json({
+      authenticated: true,
+      database_mode: getDatabaseMode(),
+      user: {
+        id: session.userId,
+        company_id: session.companyId,
+        role: session.role,
+        email: session.email,
+        name: session.name,
+      },
+      workspace,
+      adminSnapshot,
+    });
+  } catch (err) {
     return NextResponse.json(
-      { authenticated: false, database_mode: getDatabaseMode() },
-      { status: 200 }
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Erro ao carregar estado do servidor SaaS.",
+      },
+      { status: 500 }
     );
   }
-
-  const requestedCompanyId =
-    request.nextUrl.searchParams.get("companyId")?.trim() || null;
-
-  const activeCompanyId =
-    session.role === "SUPER_ADMIN" && requestedCompanyId
-      ? requestedCompanyId
-      : session.companyId || "comp-mgd";
-
-  const workspace = await getCompanyWorkspace(activeCompanyId);
-  const adminSnapshot =
-    session.role === "SUPER_ADMIN" ? await getSuperAdminSnapshot() : null;
-
-  return NextResponse.json({
-    authenticated: true,
-    database_mode: getDatabaseMode(),
-    user: {
-      id: session.userId,
-      company_id: session.companyId,
-      role: session.role,
-      email: session.email,
-      name: session.name,
-    },
-    workspace,
-    adminSnapshot,
-  });
 }
 
 export async function POST(request: NextRequest) {
