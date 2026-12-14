@@ -1651,7 +1651,6 @@ export default function SaasAppPage() {
   const [regWhatsapp, setRegWhatsapp] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
-  const [regAdminSecret, setRegAdminSecret] = useState("");
 
   // Recovery states
   const [recoveryMethod, setRecoveryMethod] = useState<"email" | "reset">(
@@ -2396,7 +2395,6 @@ export default function SaasAppPage() {
           whatsapp: regWhatsapp,
           email: regEmail,
           password: regPassword,
-          adminSecret: regAdminSecret,
           redirectTo:
             typeof window !== "undefined" ? window.location.origin : undefined,
         }),
@@ -5040,7 +5038,7 @@ export default function SaasAppPage() {
                 </button>
               </div>
 
-              <form onSubmit={handleLogin} className="mt-4 space-y-4">
+              <form key="login-form" onSubmit={handleLogin} className="mt-4 space-y-4">
                 {loginMode === "credentials" && (
                   <div>
                     <label
@@ -5126,7 +5124,12 @@ export default function SaasAppPage() {
 
           {/* TELA 2: CRIAR CONTA (SINCRONIZADA COM SUPABASE AUTH) */}
           {authScreen === "register" && (
-            <form onSubmit={handleRegister} className="mt-4 space-y-3">
+            <form
+              key="register-form"
+              onSubmit={handleRegister}
+              autoComplete="off"
+              className="mt-4 space-y-3"
+            >
               <p className="text-xs text-slate-600">
                 Cadastre sua empresa no <strong>Social PilotFlow</strong>.
                 Após confirmar seu e-mail, fale com o administrador/suporte para
@@ -5134,6 +5137,14 @@ export default function SaasAppPage() {
               </p>
               <input
                 type="text"
+                name="register-company-name"
+                autoComplete="organization"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                readOnly
+                onFocus={(e) => {
+                  e.currentTarget.readOnly = false;
+                }}
                 value={regCompanyName}
                 onChange={(e) => setRegCompanyName(e.target.value)}
                 placeholder="Nome da Empresa (ex: Loja Vitrine)"
@@ -5142,6 +5153,9 @@ export default function SaasAppPage() {
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <input
                   type="text"
+                  name="register-owner-name"
+                  autoComplete="name"
+                  data-lpignore="true"
                   required
                   value={regName}
                   onChange={(e) => setRegName(e.target.value)}
@@ -5150,6 +5164,9 @@ export default function SaasAppPage() {
                 />
                 <input
                   type="text"
+                  name="register-whatsapp"
+                  autoComplete="tel"
+                  data-lpignore="true"
                   value={regWhatsapp}
                   onChange={(e) => setRegWhatsapp(e.target.value)}
                   placeholder="WhatsApp (DDD)"
@@ -5158,6 +5175,14 @@ export default function SaasAppPage() {
               </div>
               <input
                 type="email"
+                name="register-email"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                readOnly
+                onFocus={(e) => {
+                  e.currentTarget.readOnly = false;
+                }}
                 required
                 value={regEmail}
                 onChange={(e) => setRegEmail(e.target.value)}
@@ -5166,19 +5191,20 @@ export default function SaasAppPage() {
               />
               <input
                 type="password"
+                name="register-new-password"
+                autoComplete="new-password"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                readOnly
+                onFocus={(e) => {
+                  e.currentTarget.readOnly = false;
+                }}
                 required
                 minLength={6}
                 value={regPassword}
                 onChange={(e) => setRegPassword(e.target.value)}
                 placeholder="Crie uma senha (mín. 6 caracteres)"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 focus:bg-white"
-              />
-              <input
-                type="password"
-                value={regAdminSecret}
-                onChange={(e) => setRegAdminSecret(e.target.value)}
-                placeholder="Insira o Código Super Admin — só p/ Agência Parceira."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs outline-none focus:border-indigo-500 focus:bg-white"
               />
               <button
                 type="submit"
