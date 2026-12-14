@@ -349,7 +349,7 @@ export async function POST(request: NextRequest) {
           ok: true,
           email: res.email,
           message:
-            "Senha atualizada no Supabase Authentication! Já pode entrar.",
+            "Senha atualizada no Social PilotFlow! Já pode entrar.",
         });
       }
 
@@ -374,7 +374,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({
         ok: true,
         email: res.email,
-        message: `Senha de ${res.email} atualizada no Supabase Authentication e no banco!`,
+        message: `Senha de ${res.email} atualizada no Social PilotFlow com sucesso!`,
       });
     } catch (err) {
       return NextResponse.json(

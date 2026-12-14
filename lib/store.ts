@@ -134,9 +134,6 @@ function createInitialSeedData(): InMemoryDatabase {
   const nextYearIso = new Date(
     Date.now() + 365 * 24 * 60 * 60 * 1000
   ).toISOString();
-  const trialIso = new Date(
-    Date.now() + 14 * 24 * 60 * 60 * 1000
-  ).toISOString();
 
   const adminPass = process.env.CRON_SECRET?.trim() || "mgd123456";
   const techPreset = LUMINOUS_THEME_PRESETS[0];
@@ -168,8 +165,8 @@ function createInitialSeedData(): InMemoryDatabase {
       name: "Loja Vitrine Fashion (Exemplo)",
       slug: "loja-vitrine-fashion",
       plan_id: "plan-pro",
-      status: "TRIAL",
-      expires_at: trialIso,
+      status: "ACTIVE",
+      expires_at: nextYearIso,
       posts_used_month: 0,
       owner_name: "Cliente Exemplo Moda",
       owner_whatsapp: "",
@@ -633,7 +630,7 @@ async function signupSupabaseAuthUserWithEmailConfirmation(params: {
       res.data?.msg ||
         res.data?.error_description ||
         res.data?.message ||
-        `Erro ao cadastrar usuário no Supabase Authentication (HTTP ${res.status}).`
+        `Erro ao cadastrar usuário no Social PilotFlow (HTTP ${res.status}).`
     );
   }
 
@@ -659,7 +656,7 @@ export async function resendSupabaseSignupConfirmation(
     throw new Error("Informe o e-mail para reenviar o link de confirmação.");
   }
   if (!isSupabaseConfigured()) {
-    throw new Error("Supabase não configurado neste ambiente.");
+    throw new Error("Serviço de autenticação não configurado neste ambiente.");
   }
 
   const query = redirectTo
@@ -683,7 +680,7 @@ export async function resendSupabaseSignupConfirmation(
       res.data?.msg ||
         res.data?.error_description ||
         res.data?.message ||
-        `Erro ao reenviar confirmação no Supabase (HTTP ${res.status}).`
+        `Erro ao reenviar confirmação no sistema (HTTP ${res.status}).`
     );
   }
 
@@ -725,7 +722,7 @@ export async function sendSupabasePasswordRecoveryEmail(
   }
   if (!isSupabaseConfigured()) {
     throw new Error(
-      "Supabase não configurado neste ambiente. Use a redefinição rápida com CRON_SECRET."
+      "Serviço de e-mail não configurado neste ambiente. Use a redefinição rápida com CRON_SECRET."
     );
   }
 
@@ -746,7 +743,7 @@ export async function sendSupabasePasswordRecoveryEmail(
       res.data?.msg ||
         res.data?.message ||
         res.data?.error_description ||
-        `Erro ao solicitar recuperação no Supabase (HTTP ${res.status}).`
+        `Erro ao solicitar recuperação de senha (HTTP ${res.status}).`
     );
   }
 
@@ -758,7 +755,7 @@ export async function sendSupabasePasswordRecoveryEmail(
   return {
     sent: true,
     message:
-      "Se o e-mail estiver cadastrado no Authentication do Supabase, enviamos um link de redefinição de senha para sua caixa de entrada (e spam).",
+      "Se o e-mail estiver cadastrado no Social PilotFlow, enviamos um link de redefinição de senha para sua caixa de entrada (e spam).",
   };
 }
 
@@ -767,7 +764,7 @@ export async function resetPasswordWithRecoveryAccessToken(
   newPassword: string
 ): Promise<{ email: string }> {
   if (!isSupabaseConfigured()) {
-    throw new Error("Supabase não está configurado.");
+    throw new Error("Serviço de autenticação não está configurado.");
   }
   if (newPassword.trim().length < 6) {
     throw new Error("A nova senha deve ter pelo menos 6 caracteres.");
@@ -862,7 +859,7 @@ export async function resetUserPasswordByAdminOrSecret(params: {
         throw new Error(
           upd.data?.msg ||
             upd.data?.message ||
-            "Erro ao atualizar senha no Supabase Authentication."
+            "Erro ao atualizar senha no sistema."
         );
       }
     }
@@ -946,14 +943,14 @@ export async function registerNewAccount(input: {
 
   let targetCompanyId = "comp-mgd";
   if (!isSuperAdminSignup || input.companyName?.trim()) {
-    const trialExpires = new Date(
-      Date.now() + 14 * 24 * 60 * 60 * 1000
-    ).toISOString();
+    const defaultExpires = isSuperAdminSignup
+      ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
+      : new Date().toISOString();
     const company = await createOrUpdateCompanyByAdmin({
       name: input.companyName?.trim() || `Empresa de ${fullName}`,
-      plan_id: isSuperAdminSignup ? "plan-agency" : "plan-pro",
-      status: isSuperAdminSignup ? "ACTIVE" : "TRIAL",
-      expires_at: trialExpires,
+      plan_id: isSuperAdminSignup ? "plan-agency" : "plan-starter",
+      status: isSuperAdminSignup ? "ACTIVE" : "BLOCKED",
+      expires_at: defaultExpires,
       owner_name: fullName,
       owner_whatsapp: input.whatsapp?.trim() || "",
     });
@@ -3442,10 +3439,16 @@ export async function checkCompanyQuotaAndStatus(companyId: string): Promise<{
   }
   const plan = plans.find((p) => p.id === company.plan_id) || plans[0];
 
-  if (company.status === "BLOCKED" || company.status === "PAST_DUE") {
+  if (company.status !== "ACTIVE") {
+    const statusLabel =
+      company.status === "PAST_DUE"
+        ? "em atraso"
+        : company.status === "TRIAL"
+          ? "aguardando ativação (sem período de teste)"
+          : "aguardando ativação/bloqueada";
     return {
       allowed: false,
-      reason: `Assinatura da empresa "${company.name}" está ${company.status}. Renove ou desbloqueie no Super Admin.`,
+      reason: `Assinatura da empresa "${company.name}" está ${statusLabel}. Ative um plano no Super Admin.`,
       company,
       plan,
     };
@@ -3652,7 +3655,7 @@ export async function findDueScheduledTopics(
   const due: Array<{ company: Company; topic: Topic }> = [];
 
   for (const company of companies) {
-    if (company.status !== "ACTIVE" && company.status !== "TRIAL") continue;
+    if (company.status !== "ACTIVE") continue;
     if (new Date(company.expires_at).getTime() < Date.now()) continue;
 
     const topics = await listTopicsByCompany(company.id);

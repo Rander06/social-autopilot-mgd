@@ -4691,7 +4691,7 @@ export default function SaasAppPage() {
 
   async function handleAdminQuickToggleBlock(c: AdminCompanyRow) {
     const nextStatus: CompanyStatus =
-      c.status === "BLOCKED" ? "ACTIVE" : "BLOCKED";
+      c.status === "ACTIVE" ? "BLOCKED" : "ACTIVE";
     setGlobalNotice(null);
     try {
       const res = await fetch("/api/saas/state", {
@@ -5128,9 +5128,9 @@ export default function SaasAppPage() {
           {authScreen === "register" && (
             <form onSubmit={handleRegister} className="mt-4 space-y-3">
               <p className="text-xs text-slate-600">
-                Cadastre sua empresa no <strong>Supabase Authentication</strong>{" "}
-                com 14 dias de teste grátis no plano Pro IA. Você receberá um
-                link de confirmação no seu e-mail antes de acessar o painel.
+                Cadastre sua empresa no <strong>Social PilotFlow</strong>.
+                Após confirmar seu e-mail, fale com o administrador/suporte para
+                ativar o plano escolhido.
               </p>
               <input
                 type="text"
@@ -5219,8 +5219,8 @@ export default function SaasAppPage() {
               {recoveryMethod === "email" ? (
                 <form onSubmit={handleForgotPassword} className="space-y-3">
                   <p className="text-xs text-slate-600">
-                    O <strong>Supabase Authentication</strong> enviará um link
-                    seguro para você redefinir sua senha.
+                    O <strong>Social PilotFlow</strong> enviará um link seguro
+                    para você redefinir sua senha.
                   </p>
                   <input
                     type="email"
@@ -5246,7 +5246,8 @@ export default function SaasAppPage() {
                     <>
                       <p className="text-xs text-slate-600">
                         Se você é o administrador e ainda não configurou SMTP no
-                        Supabase, redefina usando seu <code>CRON_SECRET</code>:
+                        painel de e-mail, redefina usando seu{" "}
+                        <code>CRON_SECRET</code>:
                       </p>
                       <input
                         type="email"
@@ -5316,10 +5317,10 @@ export default function SaasAppPage() {
               </Link>
             </div>
             <span>
-              Banco:{" "}
+              Sistema:{" "}
               <strong className="text-slate-700">
                 {databaseMode === "supabase"
-                  ? "Supabase Auth + DB"
+                  ? "Nuvem Ativa"
                   : "Modo Demonstração Local"}
               </strong>
             </span>
@@ -5915,8 +5916,8 @@ export default function SaasAppPage() {
                       {adminSnapshot.metrics.total_companies}
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
-                      {adminSnapshot.metrics.trial_companies} em Trial •{" "}
-                      {adminSnapshot.metrics.blocked_or_due} bloqueadas/vencidas
+                      {adminSnapshot.metrics.active_companies} ativas •{" "}
+                      {adminSnapshot.metrics.blocked_or_due} bloqueadas/pendentes
                     </p>
                   </div>
                   <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
@@ -6420,19 +6421,17 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               <span
                                 className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${c.status === "ACTIVE"
                                   ? "bg-emerald-50 text-emerald-700"
-                                  : c.status === "TRIAL"
-                                    ? "bg-cyan-50 text-cyan-700"
-                                    : c.status === "PAST_DUE"
-                                      ? "bg-amber-50 text-amber-700"
-                                      : "bg-rose-50 text-rose-700"
+                                  : c.status === "PAST_DUE"
+                                    ? "bg-amber-50 text-amber-700"
+                                    : "bg-rose-50 text-rose-700"
                                   }`}
                               >
                                 {c.status === "ACTIVE"
                                   ? "Ativo"
-                                  : c.status === "TRIAL"
-                                    ? "Em Teste"
-                                    : c.status === "PAST_DUE"
-                                      ? "Em Atraso"
+                                  : c.status === "PAST_DUE"
+                                    ? "Em Atraso"
+                                    : c.status === "TRIAL"
+                                      ? "Pendente"
                                       : "Bloqueado"}
                               </span>
                             </td>
@@ -6522,7 +6521,6 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       className="rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-semibold outline-none focus:border-indigo-500"
                     >
                       <option value="ACTIVE">Ativo</option>
-                      <option value="TRIAL">Em Teste</option>
                       <option value="PAST_DUE">Em Atraso</option>
                       <option value="BLOCKED">Bloqueado</option>
                     </select>
@@ -6605,19 +6603,17 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             <span
                               className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${c.status === "ACTIVE"
                                 ? "bg-emerald-100 text-emerald-800"
-                                : c.status === "TRIAL"
-                                  ? "bg-cyan-100 text-cyan-800"
-                                  : c.status === "PAST_DUE"
-                                    ? "bg-amber-100 text-amber-800"
-                                    : "bg-rose-100 text-rose-800"
+                                : c.status === "PAST_DUE"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-rose-100 text-rose-800"
                                 }`}
                             >
                               {c.status === "ACTIVE"
                                 ? "Ativo"
-                                : c.status === "TRIAL"
-                                  ? "Em Teste"
-                                  : c.status === "PAST_DUE"
-                                    ? "Em Atraso"
+                                : c.status === "PAST_DUE"
+                                  ? "Em Atraso"
+                                  : c.status === "TRIAL"
+                                    ? "Pendente"
                                     : "Bloqueado"}
                             </span>
                           </div>
@@ -6646,7 +6642,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               setAdmCompOwner(c.owner_name || "");
                               setAdmCompWhatsapp(c.owner_whatsapp || "");
                               setAdmCompPlanId(c.plan_id);
-                              setAdmCompStatus(c.status);
+                              setAdmCompStatus(
+                                c.status === "TRIAL" ? "BLOCKED" : c.status
+                              );
                               setAdmCompExpires(
                                 (c.expires_at || "").slice(0, 10) ||
                                   admCompExpires
@@ -6661,11 +6659,13 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           <button
                             type="button"
                             onClick={() => handleAdminQuickToggleBlock(c)}
-                            className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700"
+                            className={`rounded-xl border px-3 py-1.5 text-xs font-bold ${
+                              c.status === "ACTIVE"
+                                ? "border-rose-200 bg-rose-50 text-rose-700"
+                                : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                            }`}
                           >
-                            {c.status === "BLOCKED"
-                              ? "Desbloquear"
-                              : "Bloquear"}
+                            {c.status === "ACTIVE" ? "Bloquear" : "Ativar"}
                           </button>
                         </div>
                       </div>
@@ -7353,6 +7353,27 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
         {/* ==================== VISÃO EMPRESA CLIENTE ==================== */}
         {viewScope === "client" && (
           <div className="space-y-6">
+            {workspace.company.status !== "ACTIVE" && !isDemoAccount && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-950 shadow-xs">
+                <span>
+                  <strong>
+                    Conta{" "}
+                    {workspace.company.status === "PAST_DUE"
+                      ? "em atraso"
+                      : "aguardando ativação do plano"}
+                    :
+                  </strong>{" "}
+                  seu acesso para gerar ou agendar publicações está bloqueado. Fale com o administrador para ativar um plano.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setClientTab("support")}
+                  className="rounded-lg bg-rose-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-rose-800"
+                >
+                  Ir para Suporte →
+                </button>
+              </div>
+            )}
             {/* ---------- ABA 1: DASHBOARD DA EMPRESA ---------- */}
             {effectiveClientTab === "dashboard" && (
               <div className="space-y-6">

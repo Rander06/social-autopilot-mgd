@@ -76,7 +76,7 @@ export default function PrivacidadePage() {
           </h2>
           <p>
             As chaves e tokens sensíveis são criptografados antes de serem gravados no
-            banco de dados (Supabase) e nunca são exibidos em texto claro na
+            banco de dados seguro da plataforma e nunca são exibidos em texto claro na
             interface após salvos. As imagens das publicações são armazenadas no
             Cloudflare R2 exclusivamente para envio às plataformas sociais.
           </p>
