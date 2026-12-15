@@ -81,6 +81,7 @@ import {
   AIPhotoMode,
   AspectRatio,
   GeneratedContentPayload,
+  isPlanAiPhotoRequired,
   PostFormat,
   PublishTargets,
   TopicPhotoRole,
@@ -1103,11 +1104,11 @@ export async function POST(request: NextRequest) {
       if (
         topicPlan &&
         topicPlan.allow_ai_photo === false &&
-        (requestedPhotoMode === "AI_FULL_CREATIVE" || requestedPhotoMode === "ENHANCE")
+        isPlanAiPhotoRequired(requestedPhotoMode)
       ) {
         return NextResponse.json(
           {
-            error: `O plano "${topicPlan.name}" não habilita Imagem/Foto com IA. Use Modo 1 (Arte Pronta) ou Modo 3 (Cards Luminosos).`,
+            error: `O plano "${topicPlan.name}" não habilita Imagem/Foto com IA. Use Padrão (Cards originais) ou Arte Pronta.`,
           },
           { status: 403 }
         );
@@ -1271,8 +1272,7 @@ export async function POST(request: NextRequest) {
       const dupPhotoMode: AIPhotoMode =
         dupPlan &&
         dupPlan.allow_ai_photo === false &&
-        (source.ai_photo_mode === "AI_FULL_CREATIVE" ||
-          source.ai_photo_mode === "ENHANCE")
+        isPlanAiPhotoRequired(source.ai_photo_mode)
           ? "NONE"
           : source.ai_photo_mode || "NONE";
 

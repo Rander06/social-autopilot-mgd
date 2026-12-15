@@ -1278,6 +1278,7 @@ export async function generateFullCreativeWithAI(params: {
   r2Config?: R2StorageConfig;
   maxWaitMs?: number;
   isCarouselSlide?: boolean;
+  strictRealPhotos?: boolean;
   logs: string[];
 }): Promise<string | null> {
   const baseCleanedPrompt = cleanCreativePrompt(params.promptText);
@@ -1344,22 +1345,46 @@ export async function generateFullCreativeWithAI(params: {
     )
   ).filter((item): item is NonNullable<typeof item> => item !== null);
 
+  const strictRealPhotos = Boolean(params.strictRealPhotos);
   if (loadedRefs.length > 0) {
     appendLog(
       params.logs,
-      `Criativo IA: ${loadedRefs.length} imagem(ns) de referência carregada(s) para composição.`
+      strictRealPhotos
+        ? `Criativo IA (Imagens Reais): ${loadedRefs.length}/${cappedRefs.length} foto(s) real(is) carregada(s) com fidelidade estrita.`
+        : `Criativo IA: ${loadedRefs.length} imagem(ns) de referência carregada(s) para composição.`
+    );
+  } else if (strictRealPhotos) {
+    throw new Error(
+      "Modo 4 - 100% IA (Imagens reais): nenhuma foto real foi anexada ou pôde ser baixada para composição. Verifique as fotos ativas do assunto."
     );
   }
 
   const needsAiImageLabel =
-    loadedRefs.length === 0 && !/Imagem gerada por IA/i.test(cleanedPrompt);
+    !strictRealPhotos &&
+    loadedRefs.length === 0 &&
+    !/Imagem gerada por IA/i.test(cleanedPrompt);
   const aiImageLabelRule = needsAiImageLabel
     ? `\nREGRA VISUAL (SEM FOTO ANEXADA): Como não há fotos anexadas, adicione a frase "Imagem gerada por IA" bem pequena e discreta exatamente no centro inferior do criativo (fonte minimalista e legível, com contraste suave).`
     : "";
-  const effectivePrompt = `${cleanedPrompt}${aiImageLabelRule}`;
+  const strictRealPrefix = strictRealPhotos
+    ? `REGRA INVIOLÁVEL — MODO IMAGENS REAIS DA EMPRESA: As fotos anexadas são fotografias reais do negócio do cliente. Preserve 100% fielmente os ambientes, arquitetura, cores das paredes, pisos, móveis, fachada, objetos e produtos reais das fotos enviadas. É TERMINANTEMENTE PROIBIDO inventar cenários que não existam nas fotos ou substituir por imagens genéricas/banco de imagens. Crie apenas a diagramação publicitária em volta/sobre as fotos reais (enquadramento full-bleed, mockup de celular com as fotos reais na tela, mini-cards, degradê suave de leitura, títulos, ícones, selos e CTA).\n\n`
+    : "";
+  const effectivePrompt = `${strictRealPrefix}${cleanedPrompt}${aiImageLabelRule}`;
 
-  const refMapPrompt =
-    loadedRefs.length === 1
+  const refMapPrompt = strictRealPhotos
+    ? loadedRefs.length === 1
+      ? `\nFOTOGRAFIA REAL OBRIGATÓRIA (${getReferenceRoleLabelPt(loadedRefs[0].role)}${
+          loadedRefs[0].label ? ` — "${loadedRefs[0].label}"` : ""
+        }): preserve 100% fielmente o ambiente/produto real desta fotografia sem inventar outro lugar ou produto.`
+      : `\nVOCÊ RECEBEU ${loadedRefs.length} FOTOGRAFIAS REAIS DA EMPRESA NUMERADAS DE 1 A ${loadedRefs.length}: escolha 1, 2, 3 ou quantas combinarem com o layout deste criativo e mantenha FIDELIDADE ABSOLUTA aos ambientes, móveis, cores, fachada e produtos reais das fotos escolhidas (proibido inventar fotos genéricas ou ambientes diferentes):\n${loadedRefs
+          .map(
+            (r, idx) =>
+              `- Foto Real ${idx + 1} (${getReferenceRoleLabelPt(r.role)})${
+                r.label ? `: "${r.label}"` : ""
+              }`
+          )
+          .join("\n")}`
+    : loadedRefs.length === 1
       ? loadedRefs[0].label || (loadedRefs[0].role && loadedRefs[0].role !== "REFERENCE")
         ? `\nIMAGEM DE REFERÊNCIA ANEXADA (${getReferenceRoleLabelPt(loadedRefs[0].role)}${
             loadedRefs[0].label ? ` — ${loadedRefs[0].label}` : ""
@@ -1614,7 +1639,13 @@ export async function generateFullCreativeWithAI(params: {
           > = [];
           if (loadedRefs.length === 1) {
             const singleRef = loadedRefs[0];
-            if (singleRef.label || (singleRef.role && singleRef.role !== "REFERENCE")) {
+            if (strictRealPhotos) {
+              parts.push({
+                text: `FOTOGRAFIA REAL DA EMPRESA (${getReferenceRoleLabelPt(singleRef.role)}${
+                  singleRef.label ? ` - ${singleRef.label}` : ""
+                }) — PRESERVAR FIELMENTE:`,
+              });
+            } else if (singleRef.label || (singleRef.role && singleRef.role !== "REFERENCE")) {
               parts.push({
                 text: `Imagem de Referência (${getReferenceRoleLabelPt(singleRef.role)}${
                   singleRef.label ? ` - ${singleRef.label}` : ""

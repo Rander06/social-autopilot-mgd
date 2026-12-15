@@ -98,6 +98,8 @@ import {
   GeneratedContentPayload,
   ImageAIProvider,
   ImprovementTip,
+  isCreativeAiPhotoMode,
+  isPlanAiPhotoRequired,
   Plan,
   PostFormat,
   PostHistoryItem,
@@ -296,6 +298,7 @@ function daysUntil(isoDate?: string | null): number | null {
 
 function normalizeVisualMode(mode?: AIPhotoMode): AIPhotoMode {
   if (mode === "RAW_ART") return "RAW_ART";
+  if (mode === "AI_REAL_PHOTOS") return "AI_REAL_PHOTOS";
   if (
     mode === "AI_FULL_CREATIVE" ||
     mode === "EDITORIAL_MOCKUP" ||
@@ -829,10 +832,12 @@ function PromptGuidePanel({
         <>
           <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-slate-600">
             <li>
-              <strong>Modo 2 (100% IA Livre):</strong> a IA obedece integralmente
-              ao prompt — se quiser texto, preço, site ou botão dentro da imagem,
-              especifique aqui. Os campos <em>Preço</em> e <em>CTA da marca</em>{" "}
-              continuam alimentando a legenda e o Modo 3 (Cards Luminosos).
+              <strong>Modos 3 e 4 (100% IA):</strong> a IA obedece integralmente
+              ao prompt (use <strong>3 - Imagens produto</strong> para cenários
+              criativos ou <strong>4 - Imagens reais</strong> para preservar fotos
+              reais da empresa sem inventar outro ambiente). Os campos{" "}
+              <em>Preço</em> e <em>CTA da marca</em> continuam alimentando a
+              legenda e o Modo 1 — Padrão (Cards originais).
             </li>
             <li>
               <strong>Título fixo (opcional):</strong> a linha{" "}
@@ -3178,14 +3183,15 @@ export default function SaasAppPage() {
     const rawNormalizedMode = normalizeVisualMode(t.ai_photo_mode);
     const normalizedMode: AIPhotoMode =
       workspace?.plan.allow_ai_photo === false &&
-      (rawNormalizedMode === "AI_FULL_CREATIVE" ||
-        rawNormalizedMode === "ENHANCE")
+      isPlanAiPhotoRequired(rawNormalizedMode)
         ? "NONE"
         : rawNormalizedMode;
     setTopicPhotoMode(normalizedMode);
     setTopicPhotoUsageMode(
-      t.photo_usage_mode ||
-        (normalizedMode === "RAW_ART" ? "SINGLE_QUEUE" : "MULTI_REFERENCE")
+      normalizedMode === "AI_REAL_PHOTOS" && t.photo_usage_mode === "NO_PHOTO"
+        ? "MULTI_REFERENCE"
+        : t.photo_usage_mode ||
+            (normalizedMode === "RAW_ART" ? "SINGLE_QUEUE" : "MULTI_REFERENCE")
     );
     setTopicTextAi(
       encodeTextSelectionOverride(t.preferred_text_ai, t.preferred_text_model)
@@ -3491,11 +3497,11 @@ export default function SaasAppPage() {
     }
     if (
       workspace.plan.allow_ai_photo === false &&
-      (topicPhotoMode === "AI_FULL_CREATIVE" || topicPhotoMode === "ENHANCE")
+      isPlanAiPhotoRequired(topicPhotoMode)
     ) {
       setGlobalNotice({
         type: "error",
-        text: `O plano "${workspace.plan.name}" não habilita Imagem/Foto com IA. Use Modo 1 (Arte Pronta) ou Modo 3 (Cards Luminosos).`,
+        text: `O plano "${workspace.plan.name}" não habilita Imagem/Foto com IA. Use 1 - Padrão (Cards originais) ou 2 - Arte Pronta (Imagem limpa).`,
       });
       return;
     }
@@ -3525,7 +3531,11 @@ export default function SaasAppPage() {
             approval_mode: topicApproval,
             ai_photo_mode: topicPhotoMode,
             ai_photo_prompt: topicPhotoPrompt,
-            photo_usage_mode: topicPhotoUsageMode,
+            photo_usage_mode:
+              topicPhotoMode === "AI_REAL_PHOTOS" &&
+              topicPhotoUsageMode === "NO_PHOTO"
+                ? "MULTI_REFERENCE"
+                : topicPhotoUsageMode,
             ...(() => {
               const txtOv = resolveTextOverrideForSave(
                 topicTextAi,
@@ -3917,16 +3927,18 @@ export default function SaasAppPage() {
     const rawStudioPhotoMode = normalizeVisualMode(found.ai_photo_mode);
     const normalizedStudioPhotoMode =
       workspace?.plan.allow_ai_photo === false &&
-      (rawStudioPhotoMode === "AI_FULL_CREATIVE" ||
-        rawStudioPhotoMode === "ENHANCE")
+      isPlanAiPhotoRequired(rawStudioPhotoMode)
         ? "NONE"
         : rawStudioPhotoMode;
     setStudioPhotoMode(normalizedStudioPhotoMode);
     setStudioPhotoUsageMode(
-      found.photo_usage_mode ||
-        (normalizedStudioPhotoMode === "AI_FULL_CREATIVE"
-          ? "MULTI_REFERENCE"
-          : "SINGLE_QUEUE")
+      normalizedStudioPhotoMode === "AI_REAL_PHOTOS" &&
+        found.photo_usage_mode === "NO_PHOTO"
+        ? "MULTI_REFERENCE"
+        : found.photo_usage_mode ||
+            (isCreativeAiPhotoMode(normalizedStudioPhotoMode)
+              ? "MULTI_REFERENCE"
+              : "SINGLE_QUEUE")
     );
     setStudioTextAi(
       encodeTextSelectionOverride(
@@ -4038,11 +4050,11 @@ export default function SaasAppPage() {
     }
     if (
       workspace.plan.allow_ai_photo === false &&
-      (effectiveMode === "AI_FULL_CREATIVE" || effectiveMode === "ENHANCE")
+      isPlanAiPhotoRequired(effectiveMode)
     ) {
       setGlobalNotice({
         type: "error",
-        text: `O plano "${workspace.plan.name}" não habilita Imagem/Foto com IA. Use Modo 1 (Arte Pronta) ou Modo 3 (Cards Luminosos).`,
+        text: `O plano "${workspace.plan.name}" não habilita Imagem/Foto com IA. Use 1 - Padrão (Cards originais) ou 2 - Arte Pronta (Imagem limpa).`,
       });
       return;
     }
@@ -4086,11 +4098,13 @@ export default function SaasAppPage() {
         format: studioFormat,
         slidesCount: studioFormat === "CAROUSEL" ? studioSlides : 1,
         aspectRatio: deriveRatioFromTargets(studioPublishTargets),
-        aiPhotoMode: options.aiPhotoModeOverride || studioPhotoMode,
-        photoUsageMode:
-          (options.aiPhotoModeOverride || studioPhotoMode) === "AI_FULL_CREATIVE"
-            ? studioPhotoUsageMode
-            : undefined,
+        aiPhotoMode: effectiveMode,
+        photoUsageMode: isCreativeAiPhotoMode(effectiveMode)
+          ? effectiveMode === "AI_REAL_PHOTOS" &&
+            studioPhotoUsageMode === "NO_PHOTO"
+            ? "MULTI_REFERENCE"
+            : studioPhotoUsageMode
+          : undefined,
         ...resolveTextOverrideForSave(studioTextAi, workspace.integrations),
         ...resolveImageOverrideForSave(studioImageAi, workspace.integrations),
         allowImageFallback: Boolean(options.allowImageFallback),
@@ -8623,17 +8637,29 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       ).length
                                     }
                                     /{topicPhotos.length} foto(s) ativas
-                                    {normalizeVisualMode(t.ai_photo_mode) ===
-                                    "AI_FULL_CREATIVE"
-                                      ? (t.photo_usage_mode ||
-                                          "MULTI_REFERENCE") === "NO_PHOTO"
-                                        ? " (Sem foto — 100% Prompt)"
-                                        : (t.photo_usage_mode ||
-                                              "MULTI_REFERENCE") ===
-                                            "MULTI_REFERENCE"
-                                          ? " (Multi-Referência IA)"
-                                          : " (Fila 1 por post)"
-                                      : " (Fila sequencial em todas as fotos)"}
+                                    {(() => {
+                                      const cardMode = normalizeVisualMode(
+                                        t.ai_photo_mode
+                                      );
+                                      if (!isCreativeAiPhotoMode(cardMode)) {
+                                        return " (Fila sequencial em todas as fotos)";
+                                      }
+                                      const prefix =
+                                        cardMode === "AI_REAL_PHOTOS"
+                                          ? "Imagens Reais • "
+                                          : "Imagens Produto • ";
+                                      const usage =
+                                        t.photo_usage_mode || "MULTI_REFERENCE";
+                                      if (
+                                        usage === "NO_PHOTO" &&
+                                        cardMode !== "AI_REAL_PHOTOS"
+                                      ) {
+                                        return ` (${prefix}Sem foto — 100% Prompt)`;
+                                      }
+                                      return usage === "SINGLE_QUEUE"
+                                        ? ` (${prefix}Fila 1 por post)`
+                                        : ` (${prefix}Multi-Referência IA)`;
+                                    })()}
                                   </p>
 
                                   <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
@@ -9508,81 +9534,138 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       <select
                         value={
                           !allowAiPhotoInPlan &&
-                          (topicPhotoMode === "AI_FULL_CREATIVE" ||
-                            topicPhotoMode === "ENHANCE")
+                          isPlanAiPhotoRequired(topicPhotoMode)
                             ? "NONE"
                             : topicPhotoMode
                         }
-                        onChange={(e) =>
-                          setTopicPhotoMode(e.target.value as AIPhotoMode)
-                        }
+                        onChange={(e) => {
+                          const nextMode = e.target.value as AIPhotoMode;
+                          setTopicPhotoMode(nextMode);
+                          if (
+                            nextMode === "AI_REAL_PHOTOS" &&
+                            topicPhotoUsageMode === "NO_PHOTO"
+                          ) {
+                            setTopicPhotoUsageMode("MULTI_REFERENCE");
+                          }
+                        }}
                         className="w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
                       >
+                        <option value="NONE">
+                          1 - Padrão (Cards originais)
+                        </option>
                         <option value="RAW_ART">
-                          1 - Arte Pronta Enviada (Publicar imagem limpa sem textos)
+                          2 - Arte Pronta (Imagem limpa)
                         </option>
                         {allowAiPhotoInPlan && (
-                          <option value="AI_FULL_CREATIVE">
-                            2 - Gerar Imagem 100% por IA via Prompt (Prompt Livre)
-                          </option>
+                          <>
+                            <option value="AI_FULL_CREATIVE">
+                              3 - 100% IA (Imagens produto)
+                            </option>
+                            <option value="AI_REAL_PHOTOS">
+                              4 - 100% IA (Imagens reais)
+                            </option>
+                          </>
                         )}
-                        <option value="NONE">
-                          3 - Padrão Original do App (Cards Luminosos + Foto da Fila)
-                        </option>
                       </select>
                     </div>
                     {!allowAiPhotoInPlan && (
                       <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
                         🔒 Criação/edição de imagem com IA (Foto com IA) bloqueada no plano{" "}
-                        <strong>{workspace.plan.name}</strong>. Use Arte Pronta (1) ou Cards Luminosos (3).
+                        <strong>{workspace.plan.name}</strong>. Use 1 - Padrão (Cards originais) ou 2 - Arte Pronta (Imagem limpa).
                       </p>
                     )}
                     <p className="text-[11px] text-cyan-900/80">
-                      {topicPhotoMode === "AI_FULL_CREATIVE" ? (
+                      {topicPhotoMode === "AI_REAL_PHOTOS" ? (
                         <>
-                          <strong>Modo 100% IA Livre:</strong> o campo{" "}
-                          <strong>Prompt / Briefing</strong> comanda toda a arte
-                          (sem layout fixo, preço ou logo forçados — se quiser texto,
-                          preço ou botão na imagem, peça no próprio prompt).
+                          <strong>Modo 4 — 100% IA (Imagens reais):</strong> exige
+                          fotos reais da empresa anexadas (nunca inventa cenário do
+                          zero) e preserva fielmente os ambientes, paredes, móveis e
+                          produtos reais das suas fotos dentro do layout do prompt.
+                        </>
+                      ) : topicPhotoMode === "AI_FULL_CREATIVE" ? (
+                        <>
+                          <strong>Modo 3 — 100% IA (Imagens produto):</strong> ideal
+                          para fotos de produto/referência onde a IA pode criar ou
+                          melhorar o cenário publicitário completo conforme o prompt.
                         </>
                       ) : topicPhotoMode === "RAW_ART" ? (
                         <>
-                          <strong>Arte Pronta:</strong> publica suas fotos/artes na
-                          sequência exata sem alterações (em carrossel, usa a
-                          sequência de slides disponíveis).
+                          <strong>Modo 2 — Arte Pronta (Imagem limpa):</strong>{" "}
+                          publica suas fotos/artes na sequência exata sem alterações
+                          (em carrossel, usa a sequência de slides disponíveis).
                         </>
                       ) : (
                         <>
-                          <strong>Cards Luminosos:</strong> mantém o card original da
-                          marca e insere a foto da fila em coluna ao lado dos benefícios
-                          percorrendo todas as fotos enviadas.
+                          <strong>Modo 1 — Padrão (Cards originais):</strong> mantém
+                          o card original da marca e insere a foto da fila em coluna ao
+                          lado dos benefícios percorrendo todas as fotos enviadas.
                         </>
                       )}
                     </p>
-                    {topicPhotoMode === "AI_FULL_CREATIVE" && (
-                      <div className="min-w-0 max-w-full rounded-lg border border-cyan-200/80 bg-white/80 p-2.5">
-                        <label className="block text-[11px] font-bold text-cyan-900">
-                          Uso das Fotos do Assunto na IA
-                        </label>
-                        <select
-                          value={topicPhotoUsageMode}
-                          onChange={(e) =>
-                            setTopicPhotoUsageMode(
-                              e.target.value as TopicPhotoUsageMode
-                            )
-                          }
-                          className="mt-1 w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
-                        >
-                          <option value="MULTI_REFERENCE">
-                            Multi-Referência (até 6 fotos ativas ou do zero)
-                          </option>
-                          <option value="SINGLE_QUEUE">
-                            Fila sem Repetição (1 foto diferente por post)
-                          </option>
-                          <option value="NO_PHOTO">
-                            Sem anexar foto (gerar 100% pelo Prompt)
-                          </option>
-                        </select>
+                    {isCreativeAiPhotoMode(topicPhotoMode) && (
+                      <div className="min-w-0 max-w-full space-y-2 rounded-lg border border-cyan-200/80 bg-white/80 p-2.5">
+                        <div>
+                          <label className="block text-[11px] font-bold text-cyan-900">
+                            Uso das Fotos do Assunto na IA
+                          </label>
+                          <select
+                            value={
+                              topicPhotoMode === "AI_REAL_PHOTOS" &&
+                              topicPhotoUsageMode === "NO_PHOTO"
+                                ? "MULTI_REFERENCE"
+                                : topicPhotoUsageMode
+                            }
+                            onChange={(e) =>
+                              setTopicPhotoUsageMode(
+                                e.target.value as TopicPhotoUsageMode
+                              )
+                            }
+                            className="mt-1 w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                          >
+                            <option value="MULTI_REFERENCE">
+                              {topicPhotoMode === "AI_REAL_PHOTOS"
+                                ? "Combinar Fotos Reais do Kit (até 6 ativas)"
+                                : "Multi-Referência (até 6 fotos ativas ou do zero)"}
+                            </option>
+                            <option value="SINGLE_QUEUE">
+                              Fila sem Repetição (1 foto diferente por post)
+                            </option>
+                            {topicPhotoMode !== "AI_REAL_PHOTOS" && (
+                              <option value="NO_PHOTO">
+                                Sem anexar foto (gerar 100% pelo Prompt)
+                              </option>
+                            )}
+                          </select>
+                        </div>
+                        {topicPhotoMode === "AI_REAL_PHOTOS" && (
+                          <div className="space-y-1 text-[10px] leading-relaxed text-amber-900">
+                            <p className="rounded bg-amber-50 px-2 py-1 font-semibold">
+                              📸 Obrigatório ter pelo menos 1 foto real ativa anexada no Assunto (se não houver foto carregada, a geração é interrompida para não inventar imagens).
+                            </p>
+                            {(() => {
+                              const defaultImgPref =
+                                resolveCompanyAIServicePreferences(
+                                  workspace?.integrations
+                                ).creative_image;
+                              const resolvedProv =
+                                topicImageAi && workspace?.integrations
+                                  ? resolveImageOverrideForSave(
+                                      topicImageAi,
+                                      workspace.integrations
+                                    ).preferredImageAI ||
+                                    defaultImgPref.provider
+                                  : defaultImgPref.provider;
+                              if (resolvedProv !== "GEMINI") {
+                                return (
+                                  <p className="rounded bg-indigo-50 px-2 py-1 font-semibold text-indigo-900">
+                                    💡 Dica: para fotos reais com layout e celular, recomendamos selecionar <strong>Google Gemini (gemini-3-pro-image)</strong> abaixo para máxima fidelidade.
+                                  </p>
+                                );
+                              }
+                              return null;
+                            })()}
+                          </div>
+                        )}
                       </div>
                     )}
                     <ServiceOverrideModelGuide
@@ -9606,7 +9689,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       allowDefault
                     />
 
-                    {allowAiPhotoInPlan && topicPhotoMode === "AI_FULL_CREATIVE" && (
+                    {allowAiPhotoInPlan && isCreativeAiPhotoMode(topicPhotoMode) && (
                       <ServiceOverrideModelGuide
                         serviceKey="creative_image"
                         value={topicImageAi}
@@ -10079,13 +10162,22 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               new Date(a.created_at).getTime() -
                               new Date(b.created_at).getTime()
                           );
-                        if (activeTopicKit.length === 0) return null;
+                        if (activeTopicKit.length === 0) {
+                          if (studioPhotoMode === "AI_REAL_PHOTOS") {
+                            return (
+                              <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
+                                ⚠️ Este Assunto não possui fotos ativas no Kit Visual. Suba uma foto acima ou adicione fotos no Assunto para usar <strong>4 - 100% IA (Imagens reais)</strong>.
+                              </p>
+                            );
+                          }
+                          return null;
+                        }
                         return (
                           <div className="rounded-lg border border-cyan-200 bg-cyan-50/70 p-2">
                             <p className="text-[11px] font-semibold text-cyan-900">
                               Kit Visual deste assunto ({activeTopicKit.length}{" "}
                               foto(s) ativa(s)
-                              {studioPhotoMode === "AI_FULL_CREATIVE"
+                              {isCreativeAiPhotoMode(studioPhotoMode)
                                 ? studioPhotoUsageMode === "SINGLE_QUEUE"
                                   ? ", 1 foto da fila por geração"
                                   : `, até ${Math.min(6, activeTopicKit.length)} sorteadas em rodízio na IA`
@@ -10146,44 +10238,68 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         );
                       })()}
 
+                    {!studioPhotoBase64 &&
+                      studioTopicId === "__free__" &&
+                      studioPhotoMode === "AI_REAL_PHOTOS" && (
+                        <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
+                          ⚠️ Em Prompt Livre Avulso com <strong>4 - 100% IA (Imagens reais)</strong>, envie uma foto real acima antes de gerar (este modo não gera imagem do zero).
+                        </p>
+                      )}
+
                     <select
                       value={
                         !allowAiPhotoInPlan &&
-                        (studioPhotoMode === "AI_FULL_CREATIVE" ||
-                          studioPhotoMode === "ENHANCE")
+                        isPlanAiPhotoRequired(studioPhotoMode)
                           ? "NONE"
                           : studioPhotoMode
                       }
-                      onChange={(e) =>
-                        setStudioPhotoMode(e.target.value as AIPhotoMode)
-                      }
+                      onChange={(e) => {
+                        const nextMode = e.target.value as AIPhotoMode;
+                        setStudioPhotoMode(nextMode);
+                        if (
+                          nextMode === "AI_REAL_PHOTOS" &&
+                          studioPhotoUsageMode === "NO_PHOTO"
+                        ) {
+                          setStudioPhotoUsageMode("MULTI_REFERENCE");
+                        }
+                      }}
                       className="w-full max-w-full truncate rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
                     >
+                      <option value="NONE">
+                        1 - Padrão (Cards originais)
+                      </option>
                       <option value="RAW_ART">
-                        1 - Arte Pronta Enviada (Publicar imagem limpa sem textos)
+                        2 - Arte Pronta (Imagem limpa)
                       </option>
                       {allowAiPhotoInPlan && (
-                        <option value="AI_FULL_CREATIVE">
-                          2 - Gerar Imagem 100% por IA via Prompt (Prompt Livre)
-                        </option>
+                        <>
+                          <option value="AI_FULL_CREATIVE">
+                            3 - 100% IA (Imagens produto)
+                          </option>
+                          <option value="AI_REAL_PHOTOS">
+                            4 - 100% IA (Imagens reais)
+                          </option>
+                        </>
                       )}
-                      <option value="NONE">
-                        3 - Padrão Original do App (Cards Luminosos + Foto da Fila)
-                      </option>
                     </select>
                     {!allowAiPhotoInPlan && (
                       <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
                         🔒 Foto/Criativo com IA bloqueado no plano{" "}
-                        <strong>{workspace.plan.name}</strong>. Use Arte Pronta (1) ou Cards Luminosos (3).
+                        <strong>{workspace.plan.name}</strong>. Use 1 - Padrão (Cards originais) ou 2 - Arte Pronta (Imagem limpa).
                       </p>
                     )}
-                    {studioPhotoMode === "AI_FULL_CREATIVE" && (
+                    {isCreativeAiPhotoMode(studioPhotoMode) && (
                       <div className="rounded-lg border border-slate-200 bg-white p-2">
                         <label className="block text-[11px] font-bold text-slate-700">
                           Uso de Fotos na IA deste Post
                         </label>
                         <select
-                          value={studioPhotoUsageMode}
+                          value={
+                            studioPhotoMode === "AI_REAL_PHOTOS" &&
+                            studioPhotoUsageMode === "NO_PHOTO"
+                              ? "MULTI_REFERENCE"
+                              : studioPhotoUsageMode
+                          }
                           onChange={(e) =>
                             setStudioPhotoUsageMode(
                               e.target.value as TopicPhotoUsageMode
@@ -10192,14 +10308,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-800"
                         >
                           <option value="MULTI_REFERENCE">
-                            Usar Kit Visual (até 6 fotos ativas ou do zero se não houver)
+                            {studioPhotoMode === "AI_REAL_PHOTOS"
+                              ? "Usar Kit Visual (até 6 fotos reais ativas)"
+                              : "Usar Kit Visual (até 6 fotos ativas ou do zero se não houver)"}
                           </option>
                           <option value="SINGLE_QUEUE">
                             Fila sem Repetição (apenas 1 foto do assunto)
                           </option>
-                          <option value="NO_PHOTO">
-                            Sem anexar foto (gerar 100% do zero pelo Prompt)
-                          </option>
+                          {studioPhotoMode !== "AI_REAL_PHOTOS" && (
+                            <option value="NO_PHOTO">
+                              Sem anexar foto (gerar 100% do zero pelo Prompt)
+                            </option>
+                          )}
                         </select>
                       </div>
                     )}
@@ -10224,7 +10344,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       allowDefault
                     />
 
-                    {allowAiPhotoInPlan && studioPhotoMode === "AI_FULL_CREATIVE" && (
+                    {allowAiPhotoInPlan && isCreativeAiPhotoMode(studioPhotoMode) && (
                       <ServiceOverrideModelGuide
                         serviceKey="creative_image"
                         value={studioImageAi}

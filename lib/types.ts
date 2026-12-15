@@ -24,7 +24,20 @@ export type AIPhotoMode =
   | "ORIGINAL_FRAME"
   | "EDITORIAL_MOCKUP"
   | "AI_FULL_CREATIVE"
+  | "AI_REAL_PHOTOS"
   | "RAW_ART";
+
+export function isCreativeAiPhotoMode(mode?: AIPhotoMode | null): boolean {
+  return mode === "AI_FULL_CREATIVE" || mode === "AI_REAL_PHOTOS";
+}
+
+export function isPlanAiPhotoRequired(mode?: AIPhotoMode | null): boolean {
+  return (
+    mode === "AI_FULL_CREATIVE" ||
+    mode === "AI_REAL_PHOTOS" ||
+    mode === "ENHANCE"
+  );
+}
 export type CompanyStatus = "ACTIVE" | "TRIAL" | "PAST_DUE" | "BLOCKED";
 export type UserRole = "SUPER_ADMIN" | "COMPANY_ADMIN";
 export type PostStatus = "PENDING_APPROVAL" | "PUBLISHED" | "ERROR";
