@@ -1427,7 +1427,20 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
-        const optimized = await optimizeOriginalPhotoForR2(rawBuffer, contentType);
+        let optimized: Awaited<ReturnType<typeof optimizeOriginalPhotoForR2>>;
+        try {
+          optimized = await optimizeOriginalPhotoForR2(rawBuffer, contentType);
+        } catch (optErr) {
+          return NextResponse.json(
+            {
+              error:
+                optErr instanceof Error
+                  ? optErr.message
+                  : "Imagem fora do padrão exigido.",
+            },
+            { status: 400 }
+          );
+        }
         const secrets = await getCompanySecrets(targetCompanyId);
         const uniqueSuffix = `${Date.now()}-${Math.random()
           .toString(36)

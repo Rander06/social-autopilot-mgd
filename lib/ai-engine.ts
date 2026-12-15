@@ -10,6 +10,11 @@ import {
   normalizeLegacyImagePreference,
   normalizeLegacyTextPreference,
 } from "./ai-catalog";
+import {
+  MAX_PHOTO_STORAGE_SIDE_PX,
+  MAX_PHOTO_UPLOAD_BYTES,
+  validatePhotoDimensions,
+} from "./presets";
 import { publishFacebookReel, publishInstagramReel } from "./reels-engine";
 import {
   AIProvider,
@@ -1111,7 +1116,7 @@ export async function applyBrandLogoToImageBuffer(
   }
 }
 
-export const MAX_ORIGINAL_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_ORIGINAL_PHOTO_UPLOAD_BYTES = MAX_PHOTO_UPLOAD_BYTES; // 10 MB
 
 function isHeicOrHeifBuffer(buf: Buffer, rawMime?: string | null): boolean {
   const mime = (rawMime || "").toLowerCase();
@@ -1166,38 +1171,46 @@ export async function optimizeOriginalPhotoForR2(
   const decoded = await decodeHeicBufferToJpeg(rawBuf, rawMime);
   const workingBuf = decoded.buffer;
   const safeMime = (decoded.mimeType || "image/jpeg").toLowerCase();
+
+  let meta: Awaited<ReturnType<ReturnType<typeof sharp>["metadata"]>>;
   try {
-    const pipeline = sharp(workingBuf).rotate();
-    const meta = await pipeline.metadata();
-    const keepPngAlpha = Boolean(meta.hasAlpha) && safeMime.includes("png");
-    const resized = pipeline.resize(1280, 1280, {
-      fit: "inside",
-      withoutEnlargement: true,
-    });
-    if (keepPngAlpha) {
-      const pngBuf = await resized
-        .png({ compressionLevel: 9, palette: true, quality: 88 })
-        .toBuffer();
-      return { buffer: pngBuf, ext: "png", contentType: "image/png" };
-    }
-    const jpgBuf = await resized
-      .flatten({ background: "#FFFFFF" })
-      .jpeg({ quality: 84, mozjpeg: true })
-      .toBuffer();
-    return { buffer: jpgBuf, ext: "jpg", contentType: "image/jpeg" };
+    meta = await sharp(workingBuf).rotate().metadata();
   } catch (err) {
     if (isHeicOrHeifBuffer(rawBuf, rawMime)) {
       throw new Error(
         `Não foi possível converter a foto HEIC/HEIF: ${err instanceof Error ? err.message : String(err)}`
       );
     }
-    const ext = safeMime.includes("png") ? "png" : "jpg";
-    return {
-      buffer: workingBuf,
-      ext,
-      contentType: ext === "png" ? "image/png" : "image/jpeg",
-    };
+    throw new Error(
+      "Não foi possível processar a imagem enviada. Verifique se é um arquivo JPG, PNG, WebP ou HEIC válido."
+    );
   }
+
+  const dimError = validatePhotoDimensions(meta.width, meta.height);
+  if (dimError) {
+    throw new Error(dimError);
+  }
+
+  const keepPngAlpha = Boolean(meta.hasAlpha) && safeMime.includes("png");
+  const resized = sharp(workingBuf).rotate().resize(
+    MAX_PHOTO_STORAGE_SIDE_PX,
+    MAX_PHOTO_STORAGE_SIDE_PX,
+    {
+      fit: "inside",
+      withoutEnlargement: true,
+    }
+  );
+  if (keepPngAlpha) {
+    const pngBuf = await resized
+      .png({ compressionLevel: 9, palette: true, quality: 88 })
+      .toBuffer();
+    return { buffer: pngBuf, ext: "png", contentType: "image/png" };
+  }
+  const jpgBuf = await resized
+    .flatten({ background: "#FFFFFF" })
+    .jpeg({ quality: 84, mozjpeg: true })
+    .toBuffer();
+  return { buffer: jpgBuf, ext: "jpg", contentType: "image/jpeg" };
 }
 
 async function encodeCreativeJpegBuffer(
@@ -1236,30 +1249,62 @@ function getReferenceRoleLabelPt(role?: string | null): string {
 async function normalizeReferenceBuffer(
   rawBuf: Buffer,
   rawMime: string
-): Promise<{ buffer: Buffer; mimeType: string }> {
+): Promise<{
+  buffer: Buffer;
+  mimeType: string;
+  width?: number;
+  height?: number;
+} | null> {
   let workingBuf = rawBuf;
-  let safeMime = rawMime.split(";")[0].trim() || "image/png";
+  const safeMime = rawMime.split(";")[0].trim().toLowerCase();
+  if (safeMime.includes("text/html") || safeMime.includes("application/json")) {
+    return null;
+  }
   if (isHeicOrHeifBuffer(rawBuf, safeMime)) {
     try {
       const converted = await decodeHeicBufferToJpeg(rawBuf, safeMime);
       workingBuf = converted.buffer;
-      safeMime = converted.mimeType;
     } catch {
-      // mantém buffer caso falhe
+      return null;
     }
   }
-  if (workingBuf.byteLength <= 2_200_000) {
-    return { buffer: workingBuf, mimeType: safeMime };
-  }
   try {
-    const resized = await sharp(workingBuf)
+    const meta = await sharp(workingBuf).metadata();
+    if (!meta.width || !meta.height) {
+      return null;
+    }
+    const needsResize =
+      meta.width > 1280 ||
+      meta.height > 1280 ||
+      workingBuf.byteLength > 1_200_000 ||
+      (meta.format !== "jpeg" && meta.format !== "png" && meta.format !== "webp");
+    if (!needsResize && (meta.format === "jpeg" || meta.format === "png" || meta.format === "webp")) {
+      const mimeType =
+        meta.format === "png"
+          ? "image/png"
+          : meta.format === "webp"
+            ? "image/webp"
+            : "image/jpeg";
+      return {
+        buffer: workingBuf,
+        mimeType,
+        width: meta.width,
+        height: meta.height,
+      };
+    }
+    const out = await sharp(workingBuf)
       .rotate()
-      .resize(1536, 1536, { fit: "inside", withoutEnlargement: true })
+      .resize(1280, 1280, { fit: "inside", withoutEnlargement: true })
       .jpeg({ quality: 86, mozjpeg: true })
-      .toBuffer();
-    return { buffer: resized, mimeType: "image/jpeg" };
+      .toBuffer({ resolveWithObject: true });
+    return {
+      buffer: out.data,
+      mimeType: "image/jpeg",
+      width: out.info.width,
+      height: out.info.height,
+    };
   } catch {
-    return { buffer: workingBuf, mimeType: safeMime };
+    return null;
   }
 }
 
@@ -1278,7 +1323,6 @@ export async function generateFullCreativeWithAI(params: {
   r2Config?: R2StorageConfig;
   maxWaitMs?: number;
   isCarouselSlide?: boolean;
-  strictRealPhotos?: boolean;
   logs: string[];
 }): Promise<string | null> {
   const baseCleanedPrompt = cleanCreativePrompt(params.promptText);
@@ -1320,71 +1364,75 @@ export async function generateFullCreativeWithAI(params: {
   if (params.referencePhotoUrl?.trim()) {
     addRefCandidate({ url: params.referencePhotoUrl.trim(), role: "REFERENCE" });
   }
+  const normalizedPref: "GEMINI" | "OPENAI" =
+    params.preferredImageAI === "OPENAI" ||
+      params.preferredImageAI === "OPENAI_MINI"
+      ? "OPENAI"
+      : "GEMINI";
   const cappedRefs = dedupedRefs.slice(0, 6);
 
+  const failedRefNotes: string[] = [];
   const loadedRefs = (
     await Promise.all(
-      cappedRefs.map(async (refItem) => {
+      cappedRefs.map(async (refItem, idx) => {
         try {
           const refRes = await fetch(refItem.url, {
             signal: AbortSignal.timeout(8000),
           });
-          if (!refRes.ok) return null;
+          if (!refRes.ok) {
+            failedRefNotes.push(`#${idx + 1} (HTTP ${refRes.status})`);
+            return null;
+          }
           const rawMime = refRes.headers.get("content-type") || "image/png";
           const rawBuf = Buffer.from(await refRes.arrayBuffer());
           const normalized = await normalizeReferenceBuffer(rawBuf, rawMime);
+          if (!normalized) {
+            failedRefNotes.push(`#${idx + 1} (imagem inválida: ${rawMime})`);
+            return null;
+          }
           return {
             ...refItem,
             buffer: normalized.buffer,
             mimeType: normalized.mimeType,
+            width: normalized.width,
+            height: normalized.height,
           };
-        } catch {
+        } catch (err) {
+          failedRefNotes.push(
+            `#${idx + 1} (${err instanceof Error ? err.message : "timeout"})`
+          );
           return null;
         }
       })
     )
   ).filter((item): item is NonNullable<typeof item> => item !== null);
 
-  const strictRealPhotos = Boolean(params.strictRealPhotos);
-  if (loadedRefs.length > 0) {
+  if (failedRefNotes.length > 0) {
     appendLog(
       params.logs,
-      strictRealPhotos
-        ? `Criativo IA (Imagens Reais): ${loadedRefs.length}/${cappedRefs.length} foto(s) real(is) carregada(s) com fidelidade estrita.`
-        : `Criativo IA: ${loadedRefs.length} imagem(ns) de referência carregada(s) para composição.`
+      `Aviso: ${failedRefNotes.length} foto(s) de referência falharam ao baixar: ${failedRefNotes.join(", ")}.`
     );
-  } else if (strictRealPhotos) {
-    throw new Error(
-      "Modo 4 - 100% IA (Imagens reais): nenhuma foto real foi anexada ou pôde ser baixada para composição. Verifique as fotos ativas do assunto."
+  }
+
+  if (loadedRefs.length > 0) {
+    const dimsSummary = loadedRefs
+      .map((r, i) => `#${i + 1}${r.width && r.height ? `(${r.width}x${r.height})` : ""}`)
+      .join(", ");
+    appendLog(
+      params.logs,
+      `Criativo IA: ${loadedRefs.length} imagem(ns) de referência carregada(s) [${dimsSummary}].`
     );
   }
 
   const needsAiImageLabel =
-    !strictRealPhotos &&
-    loadedRefs.length === 0 &&
-    !/Imagem gerada por IA/i.test(cleanedPrompt);
+    loadedRefs.length === 0 && !/Imagem gerada por IA/i.test(cleanedPrompt);
   const aiImageLabelRule = needsAiImageLabel
     ? `\nREGRA VISUAL (SEM FOTO ANEXADA): Como não há fotos anexadas, adicione a frase "Imagem gerada por IA" bem pequena e discreta exatamente no centro inferior do criativo (fonte minimalista e legível, com contraste suave).`
     : "";
-  const strictRealPrefix = strictRealPhotos
-    ? `REGRA INVIOLÁVEL — MODO IMAGENS REAIS DA EMPRESA: As fotos anexadas são fotografias reais do negócio do cliente. Preserve 100% fielmente os ambientes, arquitetura, cores das paredes, pisos, móveis, fachada, objetos e produtos reais das fotos enviadas. É TERMINANTEMENTE PROIBIDO inventar cenários que não existam nas fotos ou substituir por imagens genéricas/banco de imagens. Crie apenas a diagramação publicitária em volta/sobre as fotos reais (enquadramento full-bleed, mockup de celular com as fotos reais na tela, mini-cards, degradê suave de leitura, títulos, ícones, selos e CTA).\n\n`
-    : "";
-  const effectivePrompt = `${strictRealPrefix}${cleanedPrompt}${aiImageLabelRule}`;
+  const effectivePrompt = `${cleanedPrompt}${aiImageLabelRule}`;
 
-  const refMapPrompt = strictRealPhotos
-    ? loadedRefs.length === 1
-      ? `\nFOTOGRAFIA REAL OBRIGATÓRIA (${getReferenceRoleLabelPt(loadedRefs[0].role)}${
-          loadedRefs[0].label ? ` — "${loadedRefs[0].label}"` : ""
-        }): preserve 100% fielmente o ambiente/produto real desta fotografia sem inventar outro lugar ou produto.`
-      : `\nVOCÊ RECEBEU ${loadedRefs.length} FOTOGRAFIAS REAIS DA EMPRESA NUMERADAS DE 1 A ${loadedRefs.length}: escolha 1, 2, 3 ou quantas combinarem com o layout deste criativo e mantenha FIDELIDADE ABSOLUTA aos ambientes, móveis, cores, fachada e produtos reais das fotos escolhidas (proibido inventar fotos genéricas ou ambientes diferentes):\n${loadedRefs
-          .map(
-            (r, idx) =>
-              `- Foto Real ${idx + 1} (${getReferenceRoleLabelPt(r.role)})${
-                r.label ? `: "${r.label}"` : ""
-              }`
-          )
-          .join("\n")}`
-    : loadedRefs.length === 1
+  const refMapPrompt =
+    loadedRefs.length === 1
       ? loadedRefs[0].label || (loadedRefs[0].role && loadedRefs[0].role !== "REFERENCE")
         ? `\nIMAGEM DE REFERÊNCIA ANEXADA (${getReferenceRoleLabelPt(loadedRefs[0].role)}${
             loadedRefs[0].label ? ` — ${loadedRefs[0].label}` : ""
@@ -1401,11 +1449,6 @@ export async function generateFullCreativeWithAI(params: {
             .join("\n")}`
         : "";
 
-  const normalizedPref: "GEMINI" | "OPENAI" =
-    params.preferredImageAI === "OPENAI" ||
-      params.preferredImageAI === "OPENAI_MINI"
-      ? "OPENAI"
-      : "GEMINI";
   const otherProvider: "GEMINI" | "OPENAI" =
     normalizedPref === "OPENAI" ? "GEMINI" : "OPENAI";
   const hasPrimaryKey =
@@ -1481,6 +1524,7 @@ export async function generateFullCreativeWithAI(params: {
         try {
           let res: Response;
           if (loadedRefs.length > 0) {
+            const openAiRefs = loadedRefs.slice(0, 6);
             const rawOpenAiEditPrompt = refMapPrompt
               ? `${effectivePrompt}\n${refMapPrompt}`
               : effectivePrompt;
@@ -1506,16 +1550,16 @@ export async function generateFullCreativeWithAI(params: {
 
             appendLog(
               params.logs,
-              `Criativo IA: gerando arte completa via OpenAI (${openAiModel} edit com ${loadedRefs.length} ref)...`
+              `Criativo IA: gerando arte completa via OpenAI (${openAiModel} edit com ${openAiRefs.length} ref)...`
             );
             res = await fetch("https://api.openai.com/v1/images/edits", {
               method: "POST",
               headers: { Authorization: `Bearer ${openAiKey}` },
-              body: buildEditForm(loadedRefs, loadedRefs.length > 1),
+              body: buildEditForm(openAiRefs, openAiRefs.length > 1),
               signal: AbortSignal.timeout(remaining),
             });
 
-            if (!res.ok && loadedRefs.length > 1) {
+            if (!res.ok && openAiRefs.length > 1) {
               const fallbackRemaining = budgetMs - (Date.now() - startedAt);
               if (fallbackRemaining >= 6_000) {
                 const firstErrText = await res.clone().text().catch(() => "");
@@ -1526,7 +1570,7 @@ export async function generateFullCreativeWithAI(params: {
                 res = await fetch("https://api.openai.com/v1/images/edits", {
                   method: "POST",
                   headers: { Authorization: `Bearer ${openAiKey}` },
-                  body: buildEditForm([loadedRefs[0]], false),
+                  body: buildEditForm([openAiRefs[0]], false),
                   signal: AbortSignal.timeout(fallbackRemaining),
                 });
               }
@@ -1639,13 +1683,7 @@ export async function generateFullCreativeWithAI(params: {
           > = [];
           if (loadedRefs.length === 1) {
             const singleRef = loadedRefs[0];
-            if (strictRealPhotos) {
-              parts.push({
-                text: `FOTOGRAFIA REAL DA EMPRESA (${getReferenceRoleLabelPt(singleRef.role)}${
-                  singleRef.label ? ` - ${singleRef.label}` : ""
-                }) — PRESERVAR FIELMENTE:`,
-              });
-            } else if (singleRef.label || (singleRef.role && singleRef.role !== "REFERENCE")) {
+            if (singleRef.label || (singleRef.role && singleRef.role !== "REFERENCE")) {
               parts.push({
                 text: `Imagem de Referência (${getReferenceRoleLabelPt(singleRef.role)}${
                   singleRef.label ? ` - ${singleRef.label}` : ""

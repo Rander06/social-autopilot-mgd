@@ -1,3 +1,30 @@
+export const MAX_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MIN_PHOTO_SHORT_SIDE_PX = 600;
+export const MIN_PHOTO_LONG_SIDE_PX = 720;
+export const MAX_PHOTO_STORAGE_SIDE_PX = 1280;
+
+export const PHOTO_UPLOAD_SPEC_TEXT =
+  "Padrão obrigatório: mínimo 600 px no menor lado e 720 px no maior lado (ideal: 1080×1080 px Feed 1:1, 1080×1350 px 4:5 ou 1080×1920 px Stories 9:16) • Máx. 10 MB por foto • Formatos: JPG, PNG, WebP ou HEIC de iPhone (miniaturas abaixo do mínimo são bloqueadas; acima de 1280 px o sistema redimensiona preservando a nitidez).";
+
+export function validatePhotoDimensions(
+  width?: number | null,
+  height?: number | null,
+  fileName?: string
+): string | null {
+  if (!width || !height || width <= 0 || height <= 0) {
+    return `Não foi possível ler as dimensões${fileName ? ` de "${fileName}"` : ""}. Envie uma imagem válida (JPG, PNG, WebP ou HEIC) com mínimo de ${MIN_PHOTO_SHORT_SIDE_PX} px no menor lado e ${MIN_PHOTO_LONG_SIDE_PX} px no maior lado.`;
+  }
+  const shortSide = Math.min(width, height);
+  const longSide = Math.max(width, height);
+  if (
+    shortSide < MIN_PHOTO_SHORT_SIDE_PX ||
+    longSide < MIN_PHOTO_LONG_SIDE_PX
+  ) {
+    return `Imagem${fileName ? ` "${fileName}"` : ""} fora do padrão (${width}×${height} px). O mínimo exigido é ${MIN_PHOTO_SHORT_SIDE_PX} px no menor lado e ${MIN_PHOTO_LONG_SIDE_PX} px no maior lado (ideal: 1080×1080 px, 1080×1350 px ou 1080×1920 px).`;
+  }
+  return null;
+}
+
 export interface LuminousThemePreset {
   id: string;
   name: string;

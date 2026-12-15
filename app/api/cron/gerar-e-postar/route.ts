@@ -152,9 +152,10 @@ async function runPostPipeline(params: {
   const rawAiPhotoMode: AIPhotoMode =
     params.aiPhotoMode || topic?.ai_photo_mode || "NONE";
   const aiPhotoMode: AIPhotoMode =
-    rawAiPhotoMode === "EDITORIAL_MOCKUP" ? "AI_FULL_CREATIVE" : rawAiPhotoMode;
+    rawAiPhotoMode === "EDITORIAL_MOCKUP" || rawAiPhotoMode === "AI_REAL_PHOTOS"
+      ? "AI_FULL_CREATIVE"
+      : rawAiPhotoMode;
   const isCreativeAi = isCreativeAiPhotoMode(aiPhotoMode);
-  const isRealPhotosStrict = aiPhotoMode === "AI_REAL_PHOTOS";
   const resolvedPhotoUsageMode: TopicPhotoUsageMode =
     params.photoUsageMode ||
     topic?.photo_usage_mode ||
@@ -162,17 +163,14 @@ async function runPostPipeline(params: {
   const skipAllTopicPhotos =
     aiPhotoMode === "AI_FULL_CREATIVE" && resolvedPhotoUsageMode === "NO_PHOTO";
   const shouldUseMultiRef =
-    isCreativeAi &&
-    (isRealPhotosStrict
-      ? resolvedPhotoUsageMode !== "SINGLE_QUEUE"
-      : resolvedPhotoUsageMode === "MULTI_REFERENCE");
+    isCreativeAi && resolvedPhotoUsageMode === "MULTI_REFERENCE";
   const isSequentialMultiSlideMode =
     (aiPhotoMode === "RAW_ART" || aiPhotoMode === "NONE") && slidesCount > 1;
   const shouldPickQueuedPhoto =
     !skipAllTopicPhotos &&
     !params.manualPhotoUrl?.trim() &&
     !params.manualPhotoBase64 &&
-    !params.editedContent?.original_photo_url &&
+    (shouldUseMultiRef || !params.editedContent?.original_photo_url) &&
     Boolean(topic);
 
   const [
@@ -478,12 +476,6 @@ async function runPostPipeline(params: {
           ]
         : [];
 
-  if (isRealPhotosStrict && referencePhotosForAI.length === 0) {
-    throw new Error(
-      "O modo 4 - 100% IA (Imagens reais) exige pelo menos 1 foto real anexada no Assunto ou enviada no Estúdio. Anexe fotos reais da empresa ou selecione 3 - 100% IA (Imagens produto)."
-    );
-  }
-
   // 3. Gerar Copy com Multi-IA + Memória Anti-Repetição (ou usar texto editado do preview)
   let content: GeneratedContentPayload;
   let providerUsed = "MANUAL_EDIT";
@@ -575,8 +567,7 @@ async function runPostPipeline(params: {
       cleanCreativePrompt(topicTitle) ||
       "Crie uma arte publicitária visual de alta qualidade fiel ao tema do assunto.";
     const noRefNote =
-      !isRealPhotosStrict &&
-      (skipAllTopicPhotos || referencePhotosForAI.length === 0)
+      skipAllTopicPhotos || referencePhotosForAI.length === 0
         ? '\n\nNão há foto anexada: crie toda a cena, produto/ambiente e composição visual diretamente a partir do prompt acima e adicione a frase "Imagem gerada por IA" bem pequena no centro inferior do criativo.'
         : "";
     const normalizedOfferPrice =
@@ -605,19 +596,12 @@ async function runPostPipeline(params: {
             .map((h) => `"${h}"`)
             .join(", ")}).`
         : "";
-    const variationDirective = isRealPhotosStrict
-      ? `\n\nREGRA DE ORIGINALIDADE E FIDELIDADE DESTA EXECUÇÃO (IMAGENS REAIS):
-- Tema/gancho inédito definido para este post: "${content.headline_arte}" (${content.tema_visual}).
-- Caso o prompt acima descreva múltiplas opções de layout (ex.: 1, 2, 3, 4 ou A, B, C, D), aplique prioritariamente a opção de índice #${variationSlot} nesta geração para alternar os formatos entre postagens.
-- Varie apenas a diagramação gráfica, cores de destaque, posicionamento do celular/cards e textos ao redor — NUNCA invente ângulos fictícios nem altere ou substitua o ambiente/produto real das fotos anexadas.${recentHeadlinesNote}`
-      : `\n\nREGRA DE ORIGINALIDADE E NÃO REPETIÇÃO DESTA EXECUÇÃO:
+    const variationDirective = `\n\nREGRA DE ORIGINALIDADE E NÃO REPETIÇÃO DESTA EXECUÇÃO:
 - Tema/gancho inédito definido para este post: "${content.headline_arte}" (${content.tema_visual}).
 - Caso o prompt acima descreva múltiplas opções de layout (ex.: 1, 2, 3, 4 ou A, B, C, D), aplique prioritariamente a opção de índice #${variationSlot} nesta geração para alternar os formatos entre postagens.
 - Crie uma composição visual, ângulo e distribuição das fotos anexadas diferentes das gerações anteriores.${recentHeadlinesNote}`;
     log(
-      isRealPhotosStrict
-        ? `Modo 4 (100% IA — Imagens Reais): fidelidade estrita com ${referencePhotosForAI.length} foto(s) real(is) e variação #${variationSlot} ("${content.headline_arte}").`
-        : `Modo 3 (100% IA — Imagens Produto): enviando prompt direto com variação anti-repetição (#${variationSlot} | "${content.headline_arte}").`
+      `Modo 3 (100% IA — Prompt Livre): enviando prompt direto com variação anti-repetição (#${variationSlot} | "${content.headline_arte}").`
     );
 
     let aiResults: Array<string | null> = [];
@@ -640,7 +624,6 @@ async function runPostPipeline(params: {
           },
           r2Config: secrets.r2_config,
           maxWaitMs: Math.max(45_000, 80_000 - (Date.now() - pipelineStartedAt)),
-          strictRealPhotos: isRealPhotosStrict,
           logs,
         });
         aiResults = [singleUrl];
@@ -682,7 +665,6 @@ async function runPostPipeline(params: {
               r2Config: secrets.r2_config,
               maxWaitMs: remainingAiBudgetMs,
               isCarouselSlide: true,
-              strictRealPhotos: isRealPhotosStrict,
               logs,
             });
           })

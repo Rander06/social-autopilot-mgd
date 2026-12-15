@@ -16,9 +16,12 @@ import {
   type BrandColorFieldKey,
   createBrandColorDrafts,
   LUMINOUS_THEME_PRESETS,
+  MAX_PHOTO_UPLOAD_BYTES,
   NICHE_TOPIC_TEMPLATES,
   normalizeBrandHexColor,
+  PHOTO_UPLOAD_SPEC_TEXT,
   SCHEDULE_TIME_SLOTS,
+  validatePhotoDimensions,
   WEEKDAY_LABELS,
 } from "@/lib/presets";
 import { isDemoCompany } from "@/lib/demo-mode";
@@ -201,11 +204,12 @@ type ClientTab =
 
 type AdminTab = "overview" | "companies" | "plans" | "audit" | "tips";
 
-const MAX_UPLOAD_PHOTO_BYTES = 10 * 1024 * 1024; // 10 MB
-const PHOTO_UPLOAD_SPEC_TEXT =
-  "Dimensão ideal: 1080×1080 px (Feed 1:1), 1080×1350 px (4:5) ou 1080×1920 px (Stories 9:16) • Máx. 10 MB por foto (JPG, PNG, WebP ou HEIC de iPhone — o sistema converte, redimensiona até 1280 px e comprime automaticamente para economizar espaço no Cloudflare R2).";
-
-function fileToBase64(file: File): Promise<{ base64: string; contentType: string }> {
+function fileToBase64(file: File): Promise<{
+  base64: string;
+  contentType: string;
+  width?: number;
+  height?: number;
+}> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -220,6 +224,8 @@ function fileToBase64(file: File): Promise<{ base64: string; contentType: string
 
       const img = new Image();
       img.onload = () => {
+        const origWidth = img.width || undefined;
+        const origHeight = img.height || undefined;
         const maxSide = 1280;
         const largest = Math.max(img.width || 1, img.height || 1);
         const scale = Math.min(1, maxSide / largest);
@@ -232,6 +238,8 @@ function fileToBase64(file: File): Promise<{ base64: string; contentType: string
           resolve({
             base64: rawDataUrl,
             contentType: file.type || "image/jpeg",
+            width: origWidth,
+            height: origHeight,
           });
           return;
         }
@@ -244,6 +252,8 @@ function fileToBase64(file: File): Promise<{ base64: string; contentType: string
           resolve({
             base64: rawDataUrl,
             contentType: file.type || "image/jpeg",
+            width: origWidth,
+            height: origHeight,
           });
           return;
         }
@@ -275,6 +285,8 @@ function fileToBase64(file: File): Promise<{ base64: string; contentType: string
         resolve({
           base64: canvas.toDataURL(outputMime, 0.85),
           contentType: outputMime,
+          width: origWidth,
+          height: origHeight,
         });
       };
       img.onerror = () =>
@@ -298,9 +310,9 @@ function daysUntil(isoDate?: string | null): number | null {
 
 function normalizeVisualMode(mode?: AIPhotoMode): AIPhotoMode {
   if (mode === "RAW_ART") return "RAW_ART";
-  if (mode === "AI_REAL_PHOTOS") return "AI_REAL_PHOTOS";
   if (
     mode === "AI_FULL_CREATIVE" ||
+    mode === "AI_REAL_PHOTOS" ||
     mode === "EDITORIAL_MOCKUP" ||
     mode === "ENHANCE"
   ) {
@@ -832,12 +844,11 @@ function PromptGuidePanel({
         <>
           <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-slate-600">
             <li>
-              <strong>Modos 3 e 4 (100% IA):</strong> a IA obedece integralmente
-              ao prompt (use <strong>3 - Imagens produto</strong> para cenários
-              criativos ou <strong>4 - Imagens reais</strong> para preservar fotos
-              reais da empresa sem inventar outro ambiente). Os campos{" "}
-              <em>Preço</em> e <em>CTA da marca</em> continuam alimentando a
-              legenda e o Modo 1 — Padrão (Cards originais).
+              <strong>Modo 3 — 100% IA (Prompt Livre):</strong> a IA obedece
+              integralmente ao prompt — se quiser texto, preço, site ou botão
+              dentro da imagem, especifique aqui. Os campos <em>Preço</em> e{" "}
+              <em>CTA da marca</em> continuam alimentando a legenda e o Modo 1 —
+              Padrão (Cards originais).
             </li>
             <li>
               <strong>Título fixo (opcional):</strong> a linha{" "}
@@ -3188,10 +3199,8 @@ export default function SaasAppPage() {
         : rawNormalizedMode;
     setTopicPhotoMode(normalizedMode);
     setTopicPhotoUsageMode(
-      normalizedMode === "AI_REAL_PHOTOS" && t.photo_usage_mode === "NO_PHOTO"
-        ? "MULTI_REFERENCE"
-        : t.photo_usage_mode ||
-            (normalizedMode === "RAW_ART" ? "SINGLE_QUEUE" : "MULTI_REFERENCE")
+      t.photo_usage_mode ||
+        (normalizedMode === "RAW_ART" ? "SINGLE_QUEUE" : "MULTI_REFERENCE")
     );
     setTopicTextAi(
       encodeTextSelectionOverride(t.preferred_text_ai, t.preferred_text_model)
@@ -3529,13 +3538,12 @@ export default function SaasAppPage() {
             slides_count: topicFormat === "CAROUSEL" ? topicSlides : 1,
             aspect_ratio: deriveRatioFromTargets(topicPublishTargets),
             approval_mode: topicApproval,
-            ai_photo_mode: topicPhotoMode,
+            ai_photo_mode:
+              topicPhotoMode === "AI_REAL_PHOTOS"
+                ? "AI_FULL_CREATIVE"
+                : topicPhotoMode,
             ai_photo_prompt: topicPhotoPrompt,
-            photo_usage_mode:
-              topicPhotoMode === "AI_REAL_PHOTOS" &&
-              topicPhotoUsageMode === "NO_PHOTO"
-                ? "MULTI_REFERENCE"
-                : topicPhotoUsageMode,
+            photo_usage_mode: topicPhotoUsageMode,
             ...(() => {
               const txtOv = resolveTextOverrideForSave(
                 topicTextAi,
@@ -3719,35 +3727,49 @@ export default function SaasAppPage() {
         : Array.from(fileInput);
     if (files.length === 0) return;
 
-    const oversized = files.filter((f) => f.size > MAX_UPLOAD_PHOTO_BYTES);
-    const validFiles = files.filter((f) => f.size <= MAX_UPLOAD_PHOTO_BYTES);
-    if (oversized.length > 0 && validFiles.length === 0) {
+    const blockedReasons: string[] = [];
+    const sizedFiles: File[] = [];
+    for (const f of files) {
+      if (f.size > MAX_PHOTO_UPLOAD_BYTES) {
+        blockedReasons.push(
+          `"${f.name}" excede 10 MB (${(f.size / (1024 * 1024)).toFixed(1)} MB)`
+        );
+      } else {
+        sizedFiles.push(f);
+      }
+    }
+
+    if (sizedFiles.length === 0) {
       setGlobalNotice({
         type: "error",
-        text: `Arquivo(s) acima do limite máximo de 10 MB por foto (${oversized
-          .map((f) => f.name)
-          .slice(0, 2)
-          .join(", ")}). Reduza para até 10 MB antes de enviar.`,
+        text: `Envio bloqueado: ${blockedReasons.slice(0, 2).join(" • ")}. ${PHOTO_UPLOAD_SPEC_TEXT}`,
       });
       return;
     }
 
     setUploadingPhotoTopicId(topicId);
     setUploadingPhotoProgress(
-      validFiles.length > 1
-        ? `Comprimindo e enviando 1/${validFiles.length} ao R2...`
-        : "Comprimindo e enviando ao R2..."
+      sizedFiles.length > 1
+        ? `Validando e enviando 1/${sizedFiles.length} ao R2...`
+        : "Validando e enviando ao R2..."
     );
     let uploadedCount = 0;
     try {
-      for (let i = 0; i < validFiles.length; i += 1) {
-        const f = validFiles[i];
-        if (validFiles.length > 1) {
+      for (let i = 0; i < sizedFiles.length; i += 1) {
+        const f = sizedFiles[i];
+        if (sizedFiles.length > 1) {
           setUploadingPhotoProgress(
-            `Comprimindo e enviando ${i + 1}/${validFiles.length} ao R2...`
+            `Validando e enviando ${i + 1}/${sizedFiles.length} ao R2...`
           );
         }
-        const { base64, contentType } = await fileToBase64(f);
+        const { base64, contentType, width, height } = await fileToBase64(f);
+        if (width && height) {
+          const dimError = validatePhotoDimensions(width, height, f.name);
+          if (dimError) {
+            blockedReasons.push(dimError);
+            continue;
+          }
+        }
         const res = await fetch("/api/saas/state", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3768,38 +3790,55 @@ export default function SaasAppPage() {
           data = rawText ? (JSON.parse(rawText) as { error?: string }) : {};
         } catch {
           if (res.status === 413) {
-            throw new Error(
-              `Arquivo "${f.name}" excedeu o limite de envio da nuvem (~4,5 MB após codificação). Converta para JPG ou reduza antes de enviar.`
+            blockedReasons.push(
+              `"${f.name}" excedeu o limite de envio da nuvem (~4,5 MB após codificação).`
             );
+            continue;
           }
         }
         if (!res.ok) {
-          throw new Error(
+          const serverErr =
             data.error ||
-              (res.status === 413
-                ? `Arquivo "${f.name}" muito grande para envio na nuvem (HTTP 413).`
-                : `Erro ao enviar "${f.name}" (HTTP ${res.status}).`)
-          );
+            (res.status === 413
+              ? `Arquivo "${f.name}" muito grande para envio na nuvem (HTTP 413).`
+              : `Erro ao enviar "${f.name}" (HTTP ${res.status}).`);
+          if (sizedFiles.length === 1 && uploadedCount === 0) {
+            throw new Error(serverErr);
+          }
+          blockedReasons.push(serverErr);
+          continue;
         }
         uploadedCount += 1;
       }
-      await loadState(workspace.company.id);
       if (uploadedCount > 0) {
+        await loadState(workspace.company.id);
         setExpandedPhotoTopicIds((prev) =>
           prev.includes(topicId) ? prev : [...prev, topicId]
         );
       }
-      const skippedNotice =
-        oversized.length > 0
-          ? ` (${oversized.length} arquivo(s) ignorado(s) por passar de 10 MB)`
+      if (uploadedCount === 0) {
+        setGlobalNotice({
+          type: "error",
+          text:
+            blockedReasons.length > 0
+              ? blockedReasons.slice(0, 2).join(" | ")
+              : "Nenhuma imagem enviada atendeu ao padrão mínimo.",
+        });
+        return;
+      }
+      const blockedNotice =
+        blockedReasons.length > 0
+          ? ` ⚠️ ${blockedReasons.length} foto(s) bloqueada(s) fora do padrão: ${blockedReasons
+              .slice(0, 2)
+              .join(" | ")}`
           : "";
       setGlobalNotice({
-        type: "success",
+        type: blockedReasons.length > 0 ? "error" : "success",
         text:
           (uploadedCount > 1
             ? `${uploadedCount} fotos otimizadas e adicionadas ao Kit Visual no Cloudflare R2!`
             : "Foto otimizada e adicionada ao Kit Visual no Cloudflare R2!") +
-          skippedNotice,
+          blockedNotice,
       });
     } catch (err) {
       if (uploadedCount > 0) {
@@ -3932,13 +3971,10 @@ export default function SaasAppPage() {
         : rawStudioPhotoMode;
     setStudioPhotoMode(normalizedStudioPhotoMode);
     setStudioPhotoUsageMode(
-      normalizedStudioPhotoMode === "AI_REAL_PHOTOS" &&
-        found.photo_usage_mode === "NO_PHOTO"
-        ? "MULTI_REFERENCE"
-        : found.photo_usage_mode ||
-            (isCreativeAiPhotoMode(normalizedStudioPhotoMode)
-              ? "MULTI_REFERENCE"
-              : "SINGLE_QUEUE")
+      found.photo_usage_mode ||
+        (isCreativeAiPhotoMode(normalizedStudioPhotoMode)
+          ? "MULTI_REFERENCE"
+          : "SINGLE_QUEUE")
     );
     setStudioTextAi(
       encodeTextSelectionOverride(
@@ -4100,10 +4136,7 @@ export default function SaasAppPage() {
         aspectRatio: deriveRatioFromTargets(studioPublishTargets),
         aiPhotoMode: effectiveMode,
         photoUsageMode: isCreativeAiPhotoMode(effectiveMode)
-          ? effectiveMode === "AI_REAL_PHOTOS" &&
-            studioPhotoUsageMode === "NO_PHOTO"
-            ? "MULTI_REFERENCE"
-            : studioPhotoUsageMode
+          ? studioPhotoUsageMode
           : undefined,
         ...resolveTextOverrideForSave(studioTextAi, workspace.integrations),
         ...resolveImageOverrideForSave(studioImageAi, workspace.integrations),
@@ -8644,21 +8677,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       if (!isCreativeAiPhotoMode(cardMode)) {
                                         return " (Fila sequencial em todas as fotos)";
                                       }
-                                      const prefix =
-                                        cardMode === "AI_REAL_PHOTOS"
-                                          ? "Imagens Reais • "
-                                          : "Imagens Produto • ";
                                       const usage =
                                         t.photo_usage_mode || "MULTI_REFERENCE";
-                                      if (
-                                        usage === "NO_PHOTO" &&
-                                        cardMode !== "AI_REAL_PHOTOS"
-                                      ) {
-                                        return ` (${prefix}Sem foto — 100% Prompt)`;
+                                      if (usage === "NO_PHOTO") {
+                                        return " (Sem foto — 100% Prompt)";
                                       }
                                       return usage === "SINGLE_QUEUE"
-                                        ? ` (${prefix}Fila 1 por post)`
-                                        : ` (${prefix}Multi-Referência IA)`;
+                                        ? " (Fila 1 por post)"
+                                        : " (Multi-Referência IA)";
                                     })()}
                                   </p>
 
@@ -8839,9 +8865,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                               em rodízio aleatório por post
                                             </span>
                                           )}
-                                          <p className="rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600">
+                                          <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-amber-900">
                                             <strong>
-                                              Especificação recomendada:
+                                              Padrão obrigatório das imagens:
                                             </strong>{" "}
                                             {PHOTO_UPLOAD_SPEC_TEXT}
                                           </p>
@@ -9536,18 +9562,13 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           !allowAiPhotoInPlan &&
                           isPlanAiPhotoRequired(topicPhotoMode)
                             ? "NONE"
-                            : topicPhotoMode
+                            : topicPhotoMode === "AI_REAL_PHOTOS"
+                              ? "AI_FULL_CREATIVE"
+                              : topicPhotoMode
                         }
-                        onChange={(e) => {
-                          const nextMode = e.target.value as AIPhotoMode;
-                          setTopicPhotoMode(nextMode);
-                          if (
-                            nextMode === "AI_REAL_PHOTOS" &&
-                            topicPhotoUsageMode === "NO_PHOTO"
-                          ) {
-                            setTopicPhotoUsageMode("MULTI_REFERENCE");
-                          }
-                        }}
+                        onChange={(e) =>
+                          setTopicPhotoMode(e.target.value as AIPhotoMode)
+                        }
                         className="w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
                       >
                         <option value="NONE">
@@ -9557,14 +9578,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           2 - Arte Pronta (Imagem limpa)
                         </option>
                         {allowAiPhotoInPlan && (
-                          <>
-                            <option value="AI_FULL_CREATIVE">
-                              3 - 100% IA (Imagens produto)
-                            </option>
-                            <option value="AI_REAL_PHOTOS">
-                              4 - 100% IA (Imagens reais)
-                            </option>
-                          </>
+                          <option value="AI_FULL_CREATIVE">
+                            3 - 100% IA (Prompt Livre)
+                          </option>
                         )}
                       </select>
                     </div>
@@ -9575,18 +9591,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       </p>
                     )}
                     <p className="text-[11px] text-cyan-900/80">
-                      {topicPhotoMode === "AI_REAL_PHOTOS" ? (
+                      {isCreativeAiPhotoMode(topicPhotoMode) ? (
                         <>
-                          <strong>Modo 4 — 100% IA (Imagens reais):</strong> exige
-                          fotos reais da empresa anexadas (nunca inventa cenário do
-                          zero) e preserva fielmente os ambientes, paredes, móveis e
-                          produtos reais das suas fotos dentro do layout do prompt.
-                        </>
-                      ) : topicPhotoMode === "AI_FULL_CREATIVE" ? (
-                        <>
-                          <strong>Modo 3 — 100% IA (Imagens produto):</strong> ideal
-                          para fotos de produto/referência onde a IA pode criar ou
-                          melhorar o cenário publicitário completo conforme o prompt.
+                          <strong>Modo 3 — 100% IA (Prompt Livre):</strong> o campo{" "}
+                          <strong>Prompt / Briefing</strong> comanda toda a arte
+                          (sem layout fixo, preço ou logo forçados — se quiser texto,
+                          preço ou botão na imagem, peça no próprio prompt).
                         </>
                       ) : topicPhotoMode === "RAW_ART" ? (
                         <>
@@ -9603,69 +9613,29 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       )}
                     </p>
                     {isCreativeAiPhotoMode(topicPhotoMode) && (
-                      <div className="min-w-0 max-w-full space-y-2 rounded-lg border border-cyan-200/80 bg-white/80 p-2.5">
-                        <div>
-                          <label className="block text-[11px] font-bold text-cyan-900">
-                            Uso das Fotos do Assunto na IA
-                          </label>
-                          <select
-                            value={
-                              topicPhotoMode === "AI_REAL_PHOTOS" &&
-                              topicPhotoUsageMode === "NO_PHOTO"
-                                ? "MULTI_REFERENCE"
-                                : topicPhotoUsageMode
-                            }
-                            onChange={(e) =>
-                              setTopicPhotoUsageMode(
-                                e.target.value as TopicPhotoUsageMode
-                              )
-                            }
-                            className="mt-1 w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
-                          >
-                            <option value="MULTI_REFERENCE">
-                              {topicPhotoMode === "AI_REAL_PHOTOS"
-                                ? "Combinar Fotos Reais do Kit (até 6 ativas)"
-                                : "Multi-Referência (até 6 fotos ativas ou do zero)"}
-                            </option>
-                            <option value="SINGLE_QUEUE">
-                              Fila sem Repetição (1 foto diferente por post)
-                            </option>
-                            {topicPhotoMode !== "AI_REAL_PHOTOS" && (
-                              <option value="NO_PHOTO">
-                                Sem anexar foto (gerar 100% pelo Prompt)
-                              </option>
-                            )}
-                          </select>
-                        </div>
-                        {topicPhotoMode === "AI_REAL_PHOTOS" && (
-                          <div className="space-y-1 text-[10px] leading-relaxed text-amber-900">
-                            <p className="rounded bg-amber-50 px-2 py-1 font-semibold">
-                              📸 Obrigatório ter pelo menos 1 foto real ativa anexada no Assunto (se não houver foto carregada, a geração é interrompida para não inventar imagens).
-                            </p>
-                            {(() => {
-                              const defaultImgPref =
-                                resolveCompanyAIServicePreferences(
-                                  workspace?.integrations
-                                ).creative_image;
-                              const resolvedProv =
-                                topicImageAi && workspace?.integrations
-                                  ? resolveImageOverrideForSave(
-                                      topicImageAi,
-                                      workspace.integrations
-                                    ).preferredImageAI ||
-                                    defaultImgPref.provider
-                                  : defaultImgPref.provider;
-                              if (resolvedProv !== "GEMINI") {
-                                return (
-                                  <p className="rounded bg-indigo-50 px-2 py-1 font-semibold text-indigo-900">
-                                    💡 Dica: para fotos reais com layout e celular, recomendamos selecionar <strong>Google Gemini (gemini-3-pro-image)</strong> abaixo para máxima fidelidade.
-                                  </p>
-                                );
-                              }
-                              return null;
-                            })()}
-                          </div>
-                        )}
+                      <div className="min-w-0 max-w-full rounded-lg border border-cyan-200/80 bg-white/80 p-2.5">
+                        <label className="block text-[11px] font-bold text-cyan-900">
+                          Uso das Fotos do Assunto na IA
+                        </label>
+                        <select
+                          value={topicPhotoUsageMode}
+                          onChange={(e) =>
+                            setTopicPhotoUsageMode(
+                              e.target.value as TopicPhotoUsageMode
+                            )
+                          }
+                          className="mt-1 w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                        >
+                          <option value="MULTI_REFERENCE">
+                            Multi-Referência (até 6 fotos ativas ou do zero)
+                          </option>
+                          <option value="SINGLE_QUEUE">
+                            Fila sem Repetição (1 foto diferente por post)
+                          </option>
+                          <option value="NO_PHOTO">
+                            Sem anexar foto (gerar 100% pelo Prompt)
+                          </option>
+                        </select>
                       </div>
                     )}
                     <ServiceOverrideModelGuide
@@ -10116,16 +10086,29 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               const f = e.target.files?.[0];
                               e.target.value = "";
                               if (!f) return;
-                              if (f.size > MAX_UPLOAD_PHOTO_BYTES) {
+                              if (f.size > MAX_PHOTO_UPLOAD_BYTES) {
                                 setGlobalNotice({
                                   type: "error",
                                   text: "Imagem acima do limite máximo de 10 MB por foto. Reduza o arquivo antes de enviar.",
                                 });
                                 return;
                               }
-                              const { base64, contentType } = await fileToBase64(
-                                f
-                              );
+                              const { base64, contentType, width, height } =
+                                await fileToBase64(f);
+                              if (width && height) {
+                                const dimError = validatePhotoDimensions(
+                                  width,
+                                  height,
+                                  f.name
+                                );
+                                if (dimError) {
+                                  setGlobalNotice({
+                                    type: "error",
+                                    text: dimError,
+                                  });
+                                  return;
+                                }
+                              }
                               setStudioPhotoBase64(base64);
                               setStudioPhotoType(contentType);
                               if (studioPhotoMode === "NONE") {
@@ -10136,7 +10119,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         </label>
                       </div>
                     </div>
-                    <p className="text-[10px] leading-relaxed text-slate-500">
+                    <p className="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[10px] leading-relaxed text-amber-900">
                       {PHOTO_UPLOAD_SPEC_TEXT}
                     </p>
                     {studioPhotoBase64 && (
@@ -10162,16 +10145,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               new Date(a.created_at).getTime() -
                               new Date(b.created_at).getTime()
                           );
-                        if (activeTopicKit.length === 0) {
-                          if (studioPhotoMode === "AI_REAL_PHOTOS") {
-                            return (
-                              <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
-                                ⚠️ Este Assunto não possui fotos ativas no Kit Visual. Suba uma foto acima ou adicione fotos no Assunto para usar <strong>4 - 100% IA (Imagens reais)</strong>.
-                              </p>
-                            );
-                          }
-                          return null;
-                        }
+                        if (activeTopicKit.length === 0) return null;
                         return (
                           <div className="rounded-lg border border-cyan-200 bg-cyan-50/70 p-2">
                             <p className="text-[11px] font-semibold text-cyan-900">
@@ -10238,31 +10212,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         );
                       })()}
 
-                    {!studioPhotoBase64 &&
-                      studioTopicId === "__free__" &&
-                      studioPhotoMode === "AI_REAL_PHOTOS" && (
-                        <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
-                          ⚠️ Em Prompt Livre Avulso com <strong>4 - 100% IA (Imagens reais)</strong>, envie uma foto real acima antes de gerar (este modo não gera imagem do zero).
-                        </p>
-                      )}
-
                     <select
                       value={
                         !allowAiPhotoInPlan &&
                         isPlanAiPhotoRequired(studioPhotoMode)
                           ? "NONE"
-                          : studioPhotoMode
+                          : studioPhotoMode === "AI_REAL_PHOTOS"
+                            ? "AI_FULL_CREATIVE"
+                            : studioPhotoMode
                       }
-                      onChange={(e) => {
-                        const nextMode = e.target.value as AIPhotoMode;
-                        setStudioPhotoMode(nextMode);
-                        if (
-                          nextMode === "AI_REAL_PHOTOS" &&
-                          studioPhotoUsageMode === "NO_PHOTO"
-                        ) {
-                          setStudioPhotoUsageMode("MULTI_REFERENCE");
-                        }
-                      }}
+                      onChange={(e) =>
+                        setStudioPhotoMode(e.target.value as AIPhotoMode)
+                      }
                       className="w-full max-w-full truncate rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
                     >
                       <option value="NONE">
@@ -10272,14 +10233,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         2 - Arte Pronta (Imagem limpa)
                       </option>
                       {allowAiPhotoInPlan && (
-                        <>
-                          <option value="AI_FULL_CREATIVE">
-                            3 - 100% IA (Imagens produto)
-                          </option>
-                          <option value="AI_REAL_PHOTOS">
-                            4 - 100% IA (Imagens reais)
-                          </option>
-                        </>
+                        <option value="AI_FULL_CREATIVE">
+                          3 - 100% IA (Prompt Livre)
+                        </option>
                       )}
                     </select>
                     {!allowAiPhotoInPlan && (
@@ -10294,12 +10250,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           Uso de Fotos na IA deste Post
                         </label>
                         <select
-                          value={
-                            studioPhotoMode === "AI_REAL_PHOTOS" &&
-                            studioPhotoUsageMode === "NO_PHOTO"
-                              ? "MULTI_REFERENCE"
-                              : studioPhotoUsageMode
-                          }
+                          value={studioPhotoUsageMode}
                           onChange={(e) =>
                             setStudioPhotoUsageMode(
                               e.target.value as TopicPhotoUsageMode
@@ -10308,18 +10259,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-800"
                         >
                           <option value="MULTI_REFERENCE">
-                            {studioPhotoMode === "AI_REAL_PHOTOS"
-                              ? "Usar Kit Visual (até 6 fotos reais ativas)"
-                              : "Usar Kit Visual (até 6 fotos ativas ou do zero se não houver)"}
+                            Usar Kit Visual (até 6 fotos ativas ou do zero se não houver)
                           </option>
                           <option value="SINGLE_QUEUE">
                             Fila sem Repetição (apenas 1 foto do assunto)
                           </option>
-                          {studioPhotoMode !== "AI_REAL_PHOTOS" && (
-                            <option value="NO_PHOTO">
-                              Sem anexar foto (gerar 100% do zero pelo Prompt)
-                            </option>
-                          )}
+                          <option value="NO_PHOTO">
+                            Sem anexar foto (gerar 100% do zero pelo Prompt)
+                          </option>
                         </select>
                       </div>
                     )}
@@ -10555,6 +10502,23 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           <span className="inline-flex items-center gap-1 rounded-full border border-cyan-200 bg-cyan-50 px-2.5 py-0.5 font-bold text-cyan-800">
                             IA Imagem: {resolveStudioImageProvider(studioPreview)}
                           </span>
+                          {(() => {
+                            const refSummaryLine = (studioPreview.logs || []).find(
+                              (l) =>
+                                /foto\(s\)\s+real\(is\)\s+carregada|imagem\(ns\)\s+de\s+referência\s+carregada/i.test(
+                                  l
+                                )
+                            );
+                            const countMatch = refSummaryLine?.match(
+                              /(\d+(?:\/\d+)?)\s*(?:foto\(s\)|imagem\(ns\))/i
+                            );
+                            if (!countMatch) return null;
+                            return (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-bold text-emerald-800">
+                                Fotos na IA: {countMatch[1]} carregada(s)
+                              </span>
+                            );
+                          })()}
                         </div>
                         {studioPreview.logs && studioPreview.logs.length > 0 && (
                           <details className="text-[11px] text-slate-600">

@@ -3153,6 +3153,27 @@ export async function pickNextTopicPhotosBatch(
   return picked;
 }
 
+function sortAndShuffleByUsage(items: TopicPhoto[]): TopicPhoto[] {
+  const tiers = new Map<number, TopicPhoto[]>();
+  for (const photo of items) {
+    const bucket = tiers.get(photo.times_used) || [];
+    bucket.push(photo);
+    tiers.set(photo.times_used, bucket);
+  }
+  const orderedTiers = Array.from(tiers.entries()).sort((a, b) => a[0] - b[0]);
+  const out: TopicPhoto[] = [];
+  for (const [, bucket] of orderedTiers) {
+    for (let i = bucket.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = bucket[i];
+      bucket[i] = bucket[j];
+      bucket[j] = tmp;
+    }
+    out.push(...bucket);
+  }
+  return out;
+}
+
 export async function pickTopicReferencePhotos(
   companyId: string,
   topicId: string,
@@ -3164,30 +3185,36 @@ export async function pickTopicReferencePhotos(
   );
   if (active.length === 0) return [];
 
-  // Agrupa por menor número de usos (times_used) e embaralha aleatoriamente dentro de cada nível
-  // para sortear até 6 fotos sem ficar preso sempre nas mesmas quando há 10–20+ fotos no assunto.
-  const tiers = new Map<number, TopicPhoto[]>();
+  const targetCount = Math.max(1, limit);
+  const groupsMap = new Map<string, TopicPhoto[]>();
   for (const photo of active) {
-    const bucket = tiers.get(photo.times_used) || [];
-    bucket.push(photo);
-    tiers.set(photo.times_used, bucket);
+    const cleanLabel = photo.label?.trim().toLowerCase();
+    const key = cleanLabel
+      ? `label:${cleanLabel}`
+      : `role:${photo.role || "REFERENCE"}`;
+    const list = groupsMap.get(key) || [];
+    list.push(photo);
+    groupsMap.set(key, list);
   }
 
-  const orderedTiers = Array.from(tiers.entries()).sort((a, b) => a[0] - b[0]);
+  // Ordena cada grupo por menor uso e faz rodízio entre papéis/etiquetas distintos
+  const queues = Array.from(groupsMap.values())
+    .map((group) => sortAndShuffleByUsage(group))
+    .sort((a, b) => (a[0]?.times_used ?? 0) - (b[0]?.times_used ?? 0));
+
   const selected: TopicPhoto[] = [];
-  for (const [, bucket] of orderedTiers) {
-    for (let i = bucket.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(Math.random() * (i + 1));
-      const tmp = bucket[i];
-      bucket[i] = bucket[j];
-      bucket[j] = tmp;
-    }
-    for (const photo of bucket) {
-      selected.push(photo);
-      if (selected.length >= Math.max(1, limit)) {
-        return selected;
+  let round = 0;
+  while (selected.length < targetCount) {
+    let addedInRound = false;
+    for (const queue of queues) {
+      if (round < queue.length) {
+        selected.push(queue[round]);
+        addedInRound = true;
+        if (selected.length >= targetCount) break;
       }
     }
+    if (!addedInRound) break;
+    round += 1;
   }
 
   return selected;
