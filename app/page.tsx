@@ -11,8 +11,13 @@ import packageJson from "../package.json";
 const APP_VERSION = packageJson.version;
 import {
   AI_PHOTO_PROMPT_EXAMPLES,
+  applyBrandColorDraft,
+  BRAND_COLOR_FIELDS,
+  type BrandColorFieldKey,
+  createBrandColorDrafts,
   LUMINOUS_THEME_PRESETS,
   NICHE_TOPIC_TEMPLATES,
+  normalizeBrandHexColor,
   SCHEDULE_TIME_SLOTS,
   WEEKDAY_LABELS,
 } from "@/lib/presets";
@@ -1817,6 +1822,12 @@ export default function SaasAppPage() {
 
   // Brand form
   const [brandForm, setBrandForm] = useState<BrandSettings | null>(null);
+  const [brandColorDrafts, setBrandColorDrafts] = useState<
+    Record<BrandColorFieldKey, string>
+  >(() => createBrandColorDrafts({}));
+  const [brandColorErrors, setBrandColorErrors] = useState<
+    Partial<Record<BrandColorFieldKey, string>>
+  >({});
   const [savingBrand, setSavingBrand] = useState(false);
   const [uploadingBrandLogo, setUploadingBrandLogo] = useState<
     "light" | "dark" | null
@@ -2172,6 +2183,8 @@ export default function SaasAppPage() {
   const syncWorkspaceForms = useCallback((ws: WorkspaceData | null) => {
     if (!ws) return;
     setBrandForm(ws.brand);
+    setBrandColorDrafts(createBrandColorDrafts(ws.brand));
+    setBrandColorErrors({});
     setIntegTextAi(ws.integrations.preferred_text_ai);
     setIntegImageAi(ws.integrations.preferred_image_ai);
     setIntegServicePrefs(resolveCompanyAIServicePreferences(ws.integrations));
@@ -2574,9 +2587,69 @@ export default function SaasAppPage() {
     }
   }
 
+  function commitBrandColorField(
+    field: BrandColorFieldKey,
+    rawOverride?: string
+  ) {
+    if (!brandForm) return;
+    const rawValue = rawOverride ?? brandColorDrafts[field] ?? "";
+    const result = applyBrandColorDraft(
+      brandForm,
+      brandColorDrafts,
+      field,
+      rawValue
+    );
+    setBrandForm(result.brand);
+    setBrandColorDrafts(result.drafts);
+    setBrandColorErrors((prev) => {
+      const next = { ...prev };
+      if (result.error) {
+        next[field] = result.error;
+      } else {
+        delete next[field];
+      }
+      return next;
+    });
+  }
+
   async function handleSaveBrand(e: React.FormEvent) {
     e.preventDefault();
     if (!workspace || !brandForm) return;
+
+    let validatedBrand = brandForm;
+    let validatedDrafts = { ...brandColorDrafts };
+    const nextErrors: Partial<Record<BrandColorFieldKey, string>> = {};
+    let firstInvalidMsg: string | null = null;
+
+    for (const { field } of BRAND_COLOR_FIELDS) {
+      const res = applyBrandColorDraft(
+        validatedBrand,
+        validatedDrafts,
+        field,
+        validatedDrafts[field] ?? String(validatedBrand[field] || "")
+      );
+      validatedDrafts = res.drafts;
+      if (res.error) {
+        nextErrors[field] = res.error;
+        if (!firstInvalidMsg) firstInvalidMsg = res.error;
+      } else {
+        validatedBrand = res.brand;
+      }
+    }
+
+    if (firstInvalidMsg) {
+      setBrandColorDrafts(validatedDrafts);
+      setBrandColorErrors(nextErrors);
+      setGlobalNotice({
+        type: "error",
+        text: `Corrija a cor antes de salvar: ${firstInvalidMsg}`,
+      });
+      return;
+    }
+
+    setBrandForm(validatedBrand);
+    setBrandColorDrafts(validatedDrafts);
+    setBrandColorErrors({});
     setSavingBrand(true);
     setGlobalNotice(null);
     try {
@@ -2586,12 +2659,14 @@ export default function SaasAppPage() {
         body: JSON.stringify({
           action: "save_brand",
           companyId: workspace.company.id,
-          brand: brandForm,
+          brand: validatedBrand,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       setWorkspace({ ...workspace, brand: data.brand });
+      setBrandForm(data.brand);
+      setBrandColorDrafts(createBrandColorDrafts(data.brand));
       setGlobalNotice({
         type: "success",
         text: "Identidade visual salva com sucesso!",
@@ -11047,17 +11122,32 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       <button
                         key={preset.id}
                         type="button"
-                        onClick={() =>
-                          setBrandForm({
-                            ...brandForm,
-                            theme_preset: preset.id,
-                            primary_color: preset.primary_color,
-                            secondary_color: preset.secondary_color,
-                            accent_color: preset.accent_color,
-                            bg_color: preset.bg_color,
-                            text_color: preset.text_color,
-                          })
-                        }
+                        onClick={() => {
+                          if (preset.id === "personalizado") {
+                            setBrandForm((prev) =>
+                              prev
+                                ? { ...prev, theme_preset: "personalizado" }
+                                : prev
+                            );
+                            setBrandColorErrors({});
+                            return;
+                          }
+                          setBrandForm((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  theme_preset: preset.id,
+                                  primary_color: preset.primary_color,
+                                  secondary_color: preset.secondary_color,
+                                  accent_color: preset.accent_color,
+                                  bg_color: preset.bg_color,
+                                  text_color: preset.text_color,
+                                }
+                              : prev
+                          );
+                          setBrandColorDrafts(createBrandColorDrafts(preset));
+                          setBrandColorErrors({});
+                        }}
                         className={`rounded-xl border p-3 text-left transition ${brandForm.theme_preset === preset.id
                           ? "border-indigo-500 bg-indigo-50/50"
                           : "border-slate-200 bg-white hover:bg-slate-50"
@@ -11088,34 +11178,122 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     ))}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">
-                    {(
-                      [
-                        ["primary_color", "Primária"],
-                        ["secondary_color", "Secundária"],
-                        ["accent_color", "Selo/Sucesso"],
-                        ["bg_color", "Fundo"],
-                        ["text_color", "Texto"],
-                      ] as Array<[keyof BrandSettings, string]>
-                    ).map(([field, label]) => (
-                      <div key={field}>
-                        <label className="block text-[11px] font-bold text-slate-600">
-                          {label}
-                        </label>
-                        <input
-                          type="color"
-                          value={String(brandForm[field] || "#4F46E5")}
-                          onChange={(e) =>
-                            setBrandForm({
-                              ...brandForm,
-                              theme_preset: "personalizado",
-                              [field]: e.target.value,
-                            })
-                          }
-                          className="mt-1 h-10 w-full cursor-pointer rounded-lg border border-slate-200"
-                        />
-                      </div>
-                    ))}
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                      {BRAND_COLOR_FIELDS.map(({ field, label, fallback }) => {
+                        const pickerValue =
+                          normalizeBrandHexColor(
+                            String(brandForm[field] || "")
+                          ) || fallback;
+                        const draftValue =
+                          brandColorDrafts[field] ?? pickerValue;
+                        const fieldError = brandColorErrors[field];
+                        return (
+                          <div
+                            key={field}
+                            className="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5"
+                          >
+                            <label
+                              htmlFor={`brand-hex-${field}`}
+                              className="block text-[11px] font-bold text-slate-700"
+                            >
+                              {label}
+                            </label>
+                            <div className="mt-1.5 flex items-center gap-2">
+                              <input
+                                type="color"
+                                aria-label={`Seletor visual de cor ${label}`}
+                                value={pickerValue}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                  }
+                                }}
+                                onChange={(e) => {
+                                  const nextHex = e.target.value.toUpperCase();
+                                  setBrandForm((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          theme_preset: "personalizado",
+                                          [field]: nextHex,
+                                        }
+                                      : prev
+                                  );
+                                  setBrandColorDrafts((prev) => ({
+                                    ...prev,
+                                    [field]: nextHex,
+                                  }));
+                                  setBrandColorErrors((prev) => {
+                                    if (!prev[field]) return prev;
+                                    const next = { ...prev };
+                                    delete next[field];
+                                    return next;
+                                  });
+                                }}
+                                className="h-9 w-10 shrink-0 cursor-pointer rounded-lg border border-slate-300 bg-white p-0.5"
+                              />
+                              <input
+                                id={`brand-hex-${field}`}
+                                type="text"
+                                inputMode="text"
+                                autoComplete="off"
+                                spellCheck={false}
+                                maxLength={22}
+                                placeholder="#C2511F"
+                                value={draftValue}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  setBrandColorDrafts((prev) => ({
+                                    ...prev,
+                                    [field]: nextVal,
+                                  }));
+                                  setBrandColorErrors((prev) => {
+                                    if (!prev[field]) return prev;
+                                    const next = { ...prev };
+                                    delete next[field];
+                                    return next;
+                                  });
+                                }}
+                                onBlur={(e) =>
+                                  commitBrandColorField(
+                                    field,
+                                    e.currentTarget.value
+                                  )
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    commitBrandColorField(
+                                      field,
+                                      e.currentTarget.value
+                                    );
+                                    e.currentTarget.blur();
+                                  }
+                                }}
+                                className={`min-w-0 flex-1 rounded-lg border bg-white px-2.5 py-1.5 font-mono text-xs font-semibold uppercase tracking-wide text-slate-800 outline-none focus:ring-2 ${
+                                  fieldError
+                                    ? "border-rose-400 focus:border-rose-500 focus:ring-rose-100"
+                                    : "border-slate-200 focus:border-indigo-500 focus:ring-indigo-100"
+                                }`}
+                              />
+                            </div>
+                            {fieldError && (
+                              <p className="mt-1 text-[10px] font-semibold text-rose-600">
+                                {fieldError}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      Digite o código hex ao lado de cada cor (ex.:{" "}
+                      <code>#C2511F</code>) e saia do campo para aplicar na
+                      prévia.
+                    </p>
                   </div>
 
                   {/* Logomarca Oficial da Empresa (PNG Sem Fundo — 2 Versões: Fundo Claro e Fundo Escuro) */}
@@ -11349,32 +11527,54 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
-                      <label className="block text-xs font-bold text-slate-600">
+                      <label
+                        htmlFor="brand-footer-name"
+                        className="block text-xs font-bold text-slate-600"
+                      >
                         Nome da Empresa / Assinatura (Usado nas legendas e
                         quando sem logo PNG)
                       </label>
                       <input
+                        id="brand-footer-name"
+                        name="brand_footer_name"
+                        type="text"
+                        autoComplete="off"
                         value={brandForm.footer_name}
                         onChange={(e) =>
-                          setBrandForm({
-                            ...brandForm,
-                            footer_name: e.target.value,
-                          })
+                          setBrandForm((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  footer_name: e.target.value,
+                                }
+                              : prev
+                          )
                         }
                         className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-slate-600">
+                      <label
+                        htmlFor="brand-cta-default"
+                        className="block text-xs font-bold text-slate-600"
+                      >
                         CTA Padrão do Botão
                       </label>
                       <input
+                        id="brand-cta-default"
+                        name="brand_cta_default"
+                        type="text"
+                        autoComplete="off"
                         value={brandForm.cta_default}
                         onChange={(e) =>
-                          setBrandForm({
-                            ...brandForm,
-                            cta_default: e.target.value,
-                          })
+                          setBrandForm((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  cta_default: e.target.value,
+                                }
+                              : prev
+                          )
                         }
                         className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                       />
@@ -11382,12 +11582,20 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   </div>
 
                   <input
+                    id="brand-subtitle-default"
+                    name="brand_subtitle_default"
+                    type="text"
+                    autoComplete="off"
                     value={brandForm.subtitle_default}
                     onChange={(e) =>
-                      setBrandForm({
-                        ...brandForm,
-                        subtitle_default: e.target.value,
-                      })
+                      setBrandForm((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              subtitle_default: e.target.value,
+                            }
+                          : prev
+                      )
                     }
                     placeholder="Subtítulo no rodapé (ex: Enviamos para todo o Brasil)"
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"

@@ -9,6 +9,113 @@ export interface LuminousThemePreset {
   text_color: string;
 }
 
+export type BrandColorFieldKey =
+  | "primary_color"
+  | "secondary_color"
+  | "accent_color"
+  | "bg_color"
+  | "text_color";
+
+export const BRAND_COLOR_FIELDS: Array<{
+  field: BrandColorFieldKey;
+  label: string;
+  fallback: string;
+}> = [
+  { field: "primary_color", label: "Primária", fallback: "#4F46E5" },
+  { field: "secondary_color", label: "Secundária", fallback: "#06B6D4" },
+  { field: "accent_color", label: "Selo/Sucesso", fallback: "#10B981" },
+  { field: "bg_color", label: "Fundo", fallback: "#F8FAFC" },
+  { field: "text_color", label: "Texto", fallback: "#0F172A" },
+];
+
+/** Normaliza #RRGGBB, RRGGBB, #RGB, RGB ou rgb(r, g, b) para #RRGGBB em maiúsculas; retorna null se inválido. */
+export function normalizeBrandHexColor(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const fullHex = trimmed.match(/^#?([0-9a-fA-F]{6})$/);
+  if (fullHex) {
+    return `#${fullHex[1].toUpperCase()}`;
+  }
+
+  const shortHex = trimmed.match(/^#?([0-9a-fA-F]{3})$/);
+  if (shortHex) {
+    const [r, g, b] = shortHex[1].toUpperCase().split("");
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+
+  const rgbMatch = trimmed.match(
+    /^(?:rgb\s*\(\s*)?(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)?$/i
+  );
+  if (rgbMatch) {
+    const channels = [rgbMatch[1], rgbMatch[2], rgbMatch[3]].map(Number);
+    if (channels.every((c) => Number.isInteger(c) && c >= 0 && c <= 255)) {
+      return `#${channels
+        .map((c) => c.toString(16).padStart(2, "0").toUpperCase())
+        .join("")}`;
+    }
+  }
+
+  return null;
+}
+
+export function createBrandColorDrafts(
+  brand: Partial<Record<BrandColorFieldKey, string>>
+): Record<BrandColorFieldKey, string> {
+  const drafts = {} as Record<BrandColorFieldKey, string>;
+  for (const { field, fallback } of BRAND_COLOR_FIELDS) {
+    drafts[field] = normalizeBrandHexColor(String(brand[field] || "")) || fallback;
+  }
+  return drafts;
+}
+
+/**
+ * Valida e aplica uma cor digitada ao estado da marca sem alterar Nome/CTA nem demais campos.
+ * Quando inválido, mantém a última cor válida em `brand` e restaura o draft para ela.
+ */
+export function applyBrandColorDraft<
+  T extends Record<BrandColorFieldKey, string> & { theme_preset: string },
+>(
+  brand: T,
+  drafts: Record<BrandColorFieldKey, string>,
+  field: BrandColorFieldKey,
+  rawInput: string
+): {
+  brand: T;
+  drafts: Record<BrandColorFieldKey, string>;
+  error: string | null;
+} {
+  const fallback =
+    BRAND_COLOR_FIELDS.find((item) => item.field === field)?.fallback || "#4F46E5";
+  const currentValid =
+    normalizeBrandHexColor(String(brand[field] || "")) || fallback;
+  const normalized = normalizeBrandHexColor(rawInput);
+
+  if (!normalized) {
+    return {
+      brand,
+      drafts: {
+        ...drafts,
+        [field]: currentValid,
+      },
+      error: `Cor inválida ("${rawInput.trim() || "vazio"}"). Use #RRGGBB (ex: #C2511F).`,
+    };
+  }
+
+  return {
+    brand: {
+      ...brand,
+      theme_preset: "personalizado",
+      [field]: normalized,
+    },
+    drafts: {
+      ...drafts,
+      [field]: normalized,
+    },
+    error: null,
+  };
+}
+
 export const LUMINOUS_THEME_PRESETS: LuminousThemePreset[] = [
   {
     id: "luminoso-tech",
