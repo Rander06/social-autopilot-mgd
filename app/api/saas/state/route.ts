@@ -8,6 +8,7 @@ import {
 } from "@/lib/ai-catalog";
 import { validateProviderApiKey } from "@/lib/ai-key-validator";
 import {
+  assembleAndCleanupR2Chunks,
   buildVertical916FromFeedUrl,
   deleteMetaPublishedPosts,
   deleteR2AssetsByUrls,
@@ -16,8 +17,10 @@ import {
   optimizeOriginalPhotoForR2,
   publishToMetaChannels,
   publishToTikTok,
+  type R2StorageConfig,
   testR2Connection,
   uploadBufferToR2,
+  uploadPhotoChunkToR2,
 } from "@/lib/ai-engine";
 import {
   getSessionFromRequest,
@@ -91,6 +94,35 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+async function resolveUploadedPhotoBuffer(params: {
+  body: Record<string, unknown>;
+  companyId: string;
+  r2Config?: R2StorageConfig;
+}): Promise<Buffer> {
+  const { body, companyId, r2Config } = params;
+  let rawBuffer: Buffer | null = null;
+  if (typeof body.chunkUploadId === "string" && body.chunkUploadId.trim()) {
+    rawBuffer = await assembleAndCleanupR2Chunks({
+      companyId,
+      uploadId: body.chunkUploadId.trim(),
+      chunkCount: Number(body.chunkCount),
+      r2Config,
+    });
+  } else if (typeof body.fileBase64 === "string") {
+    const base64Clean = body.fileBase64.replace(/^data:[^;]+;base64,/, "");
+    rawBuffer = Buffer.from(base64Clean, "base64");
+  }
+  if (!rawBuffer || rawBuffer.byteLength === 0) {
+    throw new Error("Envie uma imagem válida.");
+  }
+  if (rawBuffer.byteLength > MAX_ORIGINAL_PHOTO_UPLOAD_BYTES) {
+    throw new Error(
+      "Imagem excede o limite máximo de 10 MB por foto. Reduza o tamanho ou envie outra imagem."
+    );
+  }
+  return rawBuffer;
+}
 
 async function buildAuthenticatedResponse(
   user: Omit<UserAccount, "password_hash">
@@ -1389,6 +1421,84 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ topic: updatedTopic });
     }
 
+    if (action === "upload_photo_chunk") {
+      const uploadId = String(body.uploadId || "").trim();
+      const chunkIndex = Number(body.chunkIndex);
+      const chunkBase64Raw =
+        typeof body.chunkBase64 === "string" ? body.chunkBase64 : "";
+      const chunkBase64Clean = chunkBase64Raw.replace(
+        /^data:[^;]+;base64,/,
+        ""
+      );
+      if (!uploadId || !chunkBase64Clean) {
+        return NextResponse.json(
+          { error: "Informe uploadId e os dados da parte do arquivo." },
+          { status: 400 }
+        );
+      }
+      const chunkBuffer = Buffer.from(chunkBase64Clean, "base64");
+      if (chunkBuffer.byteLength === 0 || chunkBuffer.byteLength > 2_500_000) {
+        return NextResponse.json(
+          { error: "Tamanho inválido para parte de upload." },
+          { status: 400 }
+        );
+      }
+      try {
+        const secrets = await getCompanySecrets(targetCompanyId);
+        await uploadPhotoChunkToR2({
+          companyId: targetCompanyId,
+          uploadId,
+          chunkIndex,
+          buffer: chunkBuffer,
+          r2Config: secrets.r2_config,
+        });
+        return NextResponse.json({ ok: true });
+      } catch (chunkErr) {
+        return NextResponse.json(
+          {
+            error:
+              chunkErr instanceof Error
+                ? chunkErr.message
+                : "Falha ao gravar parte da foto no R2.",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
+    if (action === "optimize_studio_photo") {
+      const contentType =
+        typeof body.contentType === "string"
+          ? body.contentType
+          : "image/jpeg";
+      try {
+        const secrets = await getCompanySecrets(targetCompanyId);
+        const rawBuffer = await resolveUploadedPhotoBuffer({
+          body,
+          companyId: targetCompanyId,
+          r2Config: secrets.r2_config,
+        });
+        const optimized = await optimizeOriginalPhotoForR2(
+          rawBuffer,
+          contentType
+        );
+        return NextResponse.json({
+          dataUrl: `data:${optimized.contentType};base64,${optimized.buffer.toString("base64")}`,
+          contentType: optimized.contentType,
+        });
+      } catch (optErr) {
+        return NextResponse.json(
+          {
+            error:
+              optErr instanceof Error
+                ? optErr.message
+                : "Imagem fora do padrão exigido.",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     if (action === "upload_topic_photo") {
       const topicId = String(body.topicId || "");
       const aiPromptUsed =
@@ -1408,27 +1518,25 @@ export async function POST(request: NextRequest) {
       let originalUrl =
         typeof body.imageUrl === "string" ? body.imageUrl.trim() : "";
 
-      if (!originalUrl && typeof body.fileBase64 === "string") {
-        const base64Clean = body.fileBase64.replace(
-          /^data:[^;]+;base64,/,
-          ""
-        );
+      const hasChunkedUpload =
+        typeof body.chunkUploadId === "string" &&
+        body.chunkUploadId.trim().length > 0;
+      if (
+        !originalUrl &&
+        (hasChunkedUpload || typeof body.fileBase64 === "string")
+      ) {
         const contentType =
           typeof body.contentType === "string"
             ? body.contentType
             : "image/jpeg";
-        const rawBuffer = Buffer.from(base64Clean, "base64");
-        if (rawBuffer.byteLength > MAX_ORIGINAL_PHOTO_UPLOAD_BYTES) {
-          return NextResponse.json(
-            {
-              error:
-                "Imagem excede o limite máximo de 10 MB por foto. Reduza o tamanho ou envie outra imagem.",
-            },
-            { status: 400 }
-          );
-        }
+        const secrets = await getCompanySecrets(targetCompanyId);
         let optimized: Awaited<ReturnType<typeof optimizeOriginalPhotoForR2>>;
         try {
+          const rawBuffer = await resolveUploadedPhotoBuffer({
+            body,
+            companyId: targetCompanyId,
+            r2Config: secrets.r2_config,
+          });
           optimized = await optimizeOriginalPhotoForR2(rawBuffer, contentType);
         } catch (optErr) {
           return NextResponse.json(
@@ -1441,7 +1549,6 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
-        const secrets = await getCompanySecrets(targetCompanyId);
         const uniqueSuffix = `${Date.now()}-${Math.random()
           .toString(36)
           .slice(2, 7)}`;

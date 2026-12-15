@@ -1,5 +1,6 @@
 import {
   DeleteObjectsCommand,
+  GetObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -101,6 +102,117 @@ export async function uploadBufferToR2(
     })
   );
   return `${publicUrl}/${key}`;
+}
+
+const VALID_CHUNK_UPLOAD_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+export const MAX_PHOTO_UPLOAD_CHUNKS = 16;
+
+function buildPhotoChunkKey(
+  companyId: string,
+  uploadId: string,
+  chunkIndex: number
+): string {
+  return `companies/${companyId}/tmp-uploads/${uploadId}/part-${String(
+    chunkIndex
+  ).padStart(4, "0")}`;
+}
+
+/**
+ * Grava uma parte binária temporária no R2 para uploads acima do limite HTTP serverless.
+ */
+export async function uploadPhotoChunkToR2(params: {
+  companyId: string;
+  uploadId: string;
+  chunkIndex: number;
+  buffer: Buffer;
+  r2Config?: R2StorageConfig;
+}): Promise<void> {
+  if (!VALID_CHUNK_UPLOAD_ID_RE.test(params.uploadId)) {
+    throw new Error("Identificador de upload em partes inválido.");
+  }
+  if (
+    !Number.isInteger(params.chunkIndex) ||
+    params.chunkIndex < 0 ||
+    params.chunkIndex >= MAX_PHOTO_UPLOAD_CHUNKS
+  ) {
+    throw new Error("Índice de parte do upload inválido.");
+  }
+  const { client, bucketName } = getR2Client(params.r2Config);
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucketName,
+      Key: buildPhotoChunkKey(
+        params.companyId,
+        params.uploadId,
+        params.chunkIndex
+      ),
+      Body: params.buffer,
+      ContentType: "application/octet-stream",
+    })
+  );
+}
+
+/**
+ * Reúne partes temporárias do R2 em um Buffer único e remove os arquivos temporários ao concluir.
+ */
+export async function assembleAndCleanupR2Chunks(params: {
+  companyId: string;
+  uploadId: string;
+  chunkCount: number;
+  r2Config?: R2StorageConfig;
+}): Promise<Buffer> {
+  if (!VALID_CHUNK_UPLOAD_ID_RE.test(params.uploadId)) {
+    throw new Error("Identificador de upload em partes inválido.");
+  }
+  if (
+    !Number.isInteger(params.chunkCount) ||
+    params.chunkCount < 1 ||
+    params.chunkCount > MAX_PHOTO_UPLOAD_CHUNKS
+  ) {
+    throw new Error("Quantidade de partes do upload inválida.");
+  }
+  const { client, bucketName } = getR2Client(params.r2Config);
+  const keys = Array.from({ length: params.chunkCount }, (_, idx) =>
+    buildPhotoChunkKey(params.companyId, params.uploadId, idx)
+  );
+
+  try {
+    const partBuffers = await Promise.all(
+      keys.map(async (key, idx) => {
+        const res = await client.send(
+          new GetObjectCommand({ Bucket: bucketName, Key: key })
+        );
+        const byteArr = await res.Body?.transformToByteArray();
+        if (!byteArr || byteArr.byteLength === 0) {
+          throw new Error(
+            `Parte ${idx + 1} do envio temporário não encontrada ou vazia.`
+          );
+        }
+        return Buffer.from(byteArr);
+      })
+    );
+    const totalBytes = partBuffers.reduce((acc, b) => acc + b.byteLength, 0);
+    if (totalBytes > MAX_ORIGINAL_PHOTO_UPLOAD_BYTES) {
+      throw new Error(
+        "Imagem excede o limite máximo de 10 MB por foto. Reduza o tamanho ou envie outra imagem."
+      );
+    }
+    return Buffer.concat(partBuffers, totalBytes);
+  } finally {
+    try {
+      await client.send(
+        new DeleteObjectsCommand({
+          Bucket: bucketName,
+          Delete: {
+            Objects: keys.map((Key) => ({ Key })),
+            Quiet: true,
+          },
+        })
+      );
+    } catch {
+      // limpeza melhor-esforço para não mascarar erro principal
+    }
+  }
 }
 
 function extractR2KeyFromPublicUrl(

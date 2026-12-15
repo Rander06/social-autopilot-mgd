@@ -301,6 +301,75 @@ function fileToBase64(file: File): Promise<{
   });
 }
 
+const MAX_SINGLE_REQUEST_BASE64_LEN = 2_800_000;
+const CHUNK_RAW_BYTES = 1_800_000;
+
+function blobToBase64Data(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const str = String(r.result || "");
+      const idx = str.indexOf(",");
+      resolve(idx >= 0 ? str.slice(idx + 1) : str);
+    };
+    r.onerror = () => reject(new Error("Falha ao ler arquivo para envio."));
+    r.readAsDataURL(blob);
+  });
+}
+
+async function preparePhotoUploadPayload(params: {
+  file: File;
+  base64: string;
+  contentType: string;
+  companyId: string;
+  onChunkProgress?: (chunkNum: number, totalChunks: number) => void;
+}): Promise<{
+  fileBase64?: string;
+  chunkUploadId?: string;
+  chunkCount?: number;
+  contentType: string;
+}> {
+  const { file, base64, contentType, companyId, onChunkProgress } = params;
+  if (base64.length <= MAX_SINGLE_REQUEST_BASE64_LEN) {
+    return { fileBase64: base64, contentType };
+  }
+  const chunkCount = Math.max(1, Math.ceil(file.size / CHUNK_RAW_BYTES));
+  const uploadId = `up-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
+  for (let idx = 0; idx < chunkCount; idx += 1) {
+    onChunkProgress?.(idx + 1, chunkCount);
+    const start = idx * CHUNK_RAW_BYTES;
+    const end = Math.min(file.size, start + CHUNK_RAW_BYTES);
+    const chunkBase64 = await blobToBase64Data(file.slice(start, end));
+    const chunkRes = await fetch("/api/saas/state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "upload_photo_chunk",
+        companyId,
+        uploadId,
+        chunkIndex: idx,
+        chunkBase64,
+      }),
+    });
+    const chunkData = (await chunkRes.json().catch(() => ({}))) as {
+      error?: string;
+    };
+    if (!chunkRes.ok) {
+      throw new Error(
+        chunkData.error ||
+          `Erro ao enviar parte ${idx + 1}/${chunkCount} de "${file.name}" (HTTP ${chunkRes.status}).`
+      );
+    }
+  }
+  return {
+    chunkUploadId: uploadId,
+    chunkCount,
+    contentType: file.type || contentType || "image/heic",
+  };
+}
+
 function daysUntil(isoDate?: string | null): number | null {
   if (!isoDate) return null;
   return Math.ceil(
@@ -3770,6 +3839,31 @@ export default function SaasAppPage() {
             continue;
           }
         }
+        let uploadPayload: Awaited<ReturnType<typeof preparePhotoUploadPayload>>;
+        try {
+          uploadPayload = await preparePhotoUploadPayload({
+            file: f,
+            base64,
+            contentType,
+            companyId: workspace.company.id,
+            onChunkProgress: (partNum, totalParts) =>
+              setUploadingPhotoProgress(
+                sizedFiles.length > 1
+                  ? `Enviando foto ${i + 1}/${sizedFiles.length} (parte ${partNum}/${totalParts})...`
+                  : `Convertendo e enviando parte ${partNum}/${totalParts} ao R2...`
+              ),
+          });
+        } catch (chunkErr) {
+          const msg =
+            chunkErr instanceof Error
+              ? chunkErr.message
+              : `Erro ao enviar "${f.name}".`;
+          if (sizedFiles.length === 1 && uploadedCount === 0) {
+            throw new Error(msg);
+          }
+          blockedReasons.push(msg);
+          continue;
+        }
         const res = await fetch("/api/saas/state", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3777,8 +3871,7 @@ export default function SaasAppPage() {
             action: "upload_topic_photo",
             companyId: workspace.company.id,
             topicId,
-            fileBase64: base64,
-            contentType,
+            ...uploadPayload,
             aiPromptUsed: topicPhotoPrompt,
             role: "REFERENCE" as TopicPhotoRole,
             includeInAi: true,
@@ -8865,10 +8958,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                               em rodízio aleatório por post
                                             </span>
                                           )}
-                                          <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-amber-900">
-                                            <strong>
-                                              Padrão obrigatório das imagens:
-                                            </strong>{" "}
+                                          <p className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600">
                                             {PHOTO_UPLOAD_SPEC_TEXT}
                                           </p>
                                           {orderedPhotos.length > 0 && (() => {
@@ -10109,8 +10199,63 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                   return;
                                 }
                               }
-                              setStudioPhotoBase64(base64);
-                              setStudioPhotoType(contentType);
+                              if (
+                                (!width ||
+                                  !height ||
+                                  base64.length >
+                                    MAX_SINGLE_REQUEST_BASE64_LEN) &&
+                                workspace
+                              ) {
+                                try {
+                                  const uploadPayload =
+                                    await preparePhotoUploadPayload({
+                                      file: f,
+                                      base64,
+                                      contentType,
+                                      companyId: workspace.company.id,
+                                    });
+                                  const optRes = await fetch("/api/saas/state", {
+                                    method: "POST",
+                                    headers: {
+                                      "Content-Type": "application/json",
+                                    },
+                                    body: JSON.stringify({
+                                      action: "optimize_studio_photo",
+                                      companyId: workspace.company.id,
+                                      ...uploadPayload,
+                                    }),
+                                  });
+                                  const optData = (await optRes
+                                    .json()
+                                    .catch(() => ({}))) as {
+                                    dataUrl?: string;
+                                    contentType?: string;
+                                    error?: string;
+                                  };
+                                  if (!optRes.ok || !optData.dataUrl) {
+                                    throw new Error(
+                                      optData.error ||
+                                        `Não foi possível processar "${f.name}" (HTTP ${optRes.status}).`
+                                    );
+                                  }
+                                  setStudioPhotoBase64(optData.dataUrl);
+                                  setStudioPhotoType(
+                                    optData.contentType || "image/jpeg"
+                                  );
+                                } catch (optErr) {
+                                  setGlobalNotice({
+                                    type: "error",
+                                    text:
+                                      optErr instanceof Error
+                                        ? optErr.message
+                                        : "Erro ao processar foto no servidor.",
+                                  });
+                                  return;
+                                }
+                              } else {
+                                setStudioPhotoBase64(base64);
+                                setStudioPhotoType(contentType);
+                              }
                               if (studioPhotoMode === "NONE") {
                                 setStudioPhotoMode("RAW_ART");
                               }
@@ -10119,7 +10264,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         </label>
                       </div>
                     </div>
-                    <p className="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[10px] leading-relaxed text-amber-900">
+                    <p className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600">
                       {PHOTO_UPLOAD_SPEC_TEXT}
                     </p>
                     {studioPhotoBase64 && (
