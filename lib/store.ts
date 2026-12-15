@@ -14,7 +14,11 @@ import {
   toLegacyImageProvider,
   toLegacyTextProvider,
 } from "./ai-catalog";
-import { LUMINOUS_THEME_PRESETS, NICHE_TOPIC_TEMPLATES } from "./presets";
+import {
+  LUMINOUS_THEME_PRESETS,
+  NICHE_TOPIC_TEMPLATES,
+  normalizeBrandCardLayout,
+} from "./presets";
 import {
   buildDemoMirrorPostFromMgd,
   enrichDemoWorkspaceCategories,
@@ -34,6 +38,7 @@ import {
   AdProvider,
   AdsAIProviderPreference,
   AuditLogItem,
+  BrandCardLayout,
   BrandSettings,
   Company,
   CompanyIntegrations,
@@ -1437,19 +1442,46 @@ export async function getCompanyById(companyId: string): Promise<Company | null>
 }
 
 const DARK_LOGO_MARKER = "||dark:";
+const CARD_LAYOUT_MARKER = "||layout:";
+
+function packBrandThemePreset(
+  themePreset?: string | null,
+  cardLayout?: BrandCardLayout | null
+): string {
+  const cleanPreset =
+    String(themePreset || "")
+      .split(CARD_LAYOUT_MARKER)[0]
+      ?.trim() || "luminoso-tech";
+  const normalizedLayout = normalizeBrandCardLayout(cardLayout);
+  if (normalizedLayout !== "classic_luminous") {
+    return `${cleanPreset}${CARD_LAYOUT_MARKER}${normalizedLayout}`;
+  }
+  return cleanPreset;
+}
 
 function unpackBrandRow(b: BrandSettings): BrandSettings {
+  const rawTheme = String(b.theme_preset || "");
+  const [presetPart, layoutPart] = rawTheme.includes(CARD_LAYOUT_MARKER)
+    ? rawTheme.split(CARD_LAYOUT_MARKER)
+    : [rawTheme, undefined];
+  const cleanPreset = presetPart?.trim() || "luminoso-tech";
+  const resolvedLayout = normalizeBrandCardLayout(layoutPart || b.card_layout);
+
   const raw = b.logo_url || "";
   if (raw.includes(DARK_LOGO_MARKER)) {
     const [lightPart, darkPart] = raw.split(DARK_LOGO_MARKER);
     return {
       ...b,
+      theme_preset: cleanPreset,
+      card_layout: resolvedLayout,
       logo_url: lightPart.trim() || null,
       logo_dark_url: darkPart?.trim() || null,
     };
   }
   return {
     ...b,
+    theme_preset: cleanPreset,
+    card_layout: resolvedLayout,
     logo_url: raw.trim() || null,
     logo_dark_url: b.logo_dark_url || null,
   };
@@ -1487,6 +1519,7 @@ export async function getBrandSettings(
   return {
     company_id: companyId,
     theme_preset: preset.id,
+    card_layout: "classic_luminous",
     footer_name: "Sua Empresa",
     subtitle_default: "",
     cta_default: 'COMENTE "EU QUERO"',
@@ -2443,19 +2476,35 @@ export async function saveBrandSettings(
   userId?: string
 ): Promise<BrandSettings> {
   const current = await getBrandSettings(companyId);
+  const rawThemePreset = String(
+    payload.theme_preset !== undefined
+      ? payload.theme_preset
+      : current.theme_preset || "luminoso-tech"
+  );
+  const cleanThemePreset =
+    rawThemePreset.split(CARD_LAYOUT_MARKER)[0]?.trim() || "luminoso-tech";
+  const resolvedCardLayout = normalizeBrandCardLayout(
+    payload.card_layout !== undefined
+      ? payload.card_layout
+      : current.card_layout
+  );
   const next: BrandSettings = {
     ...current,
     ...payload,
     company_id: companyId,
+    theme_preset: cleanThemePreset,
+    card_layout: resolvedCardLayout,
   };
 
   if (isSupabaseConfigured()) {
     const dbRow: Record<string, unknown> = {
       ...next,
+      theme_preset: packBrandThemePreset(next.theme_preset, next.card_layout),
       logo_url: packBrandLogoField(next.logo_url, next.logo_dark_url),
       updated_at: new Date().toISOString(),
     };
     delete dbRow.logo_dark_url;
+    delete dbRow.card_layout;
     await sbRequest("brand_settings?on_conflict=company_id", {
       method: "POST",
       headers: { Prefer: "resolution=merge-duplicates" },
@@ -2472,7 +2521,11 @@ export async function saveBrandSettings(
     company_id: companyId,
     user_id: userId,
     action: "BRAND_UPDATED",
-    details_json: { theme_preset: next.theme_preset, footer_name: next.footer_name },
+    details_json: {
+      theme_preset: next.theme_preset,
+      card_layout: next.card_layout,
+      footer_name: next.footer_name,
+    },
   });
 
   return next;

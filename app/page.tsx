@@ -12,12 +12,14 @@ const APP_VERSION = packageJson.version;
 import {
   AI_PHOTO_PROMPT_EXAMPLES,
   applyBrandColorDraft,
+  BRAND_CARD_LAYOUTS,
   BRAND_COLOR_FIELDS,
   type BrandColorFieldKey,
   createBrandColorDrafts,
   LUMINOUS_THEME_PRESETS,
   MAX_PHOTO_UPLOAD_BYTES,
   NICHE_TOPIC_TEMPLATES,
+  normalizeBrandCardLayout,
   normalizeBrandHexColor,
   PHOTO_UPLOAD_SPEC_TEXT,
   SCHEDULE_TIME_SLOTS,
@@ -11839,76 +11841,366 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   </button>
                 </form>
 
-                {/* Preview ao vivo da identidade */}
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm lg:col-span-5">
-                  <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                    Prévia ao Vivo das Cores Luminosas
-                  </p>
-                  <div
-                    className="mt-4 flex aspect-square flex-col justify-between overflow-hidden rounded-2xl border border-slate-200 p-3.5 shadow-inner sm:p-5"
-                    style={{
-                      backgroundColor: brandForm.bg_color,
-                      color: brandForm.text_color,
-                    }}
-                  >
-                    <div
-                      className="rounded-2xl p-3.5 text-white sm:p-5"
-                      style={{
-                        backgroundImage: `linear-gradient(135deg, ${brandForm.primary_color} 0%, ${brandForm.secondary_color} 100%)`,
-                      }}
-                    >
-                      <span
-                        className="inline-block rounded-full px-3 py-1 text-[10px] font-extrabold uppercase"
-                        style={{ backgroundColor: brandForm.accent_color }}
-                      >
-                        OFERTA EM DESTAQUE
-                      </span>
-                      <p className="mt-2.5 text-base font-extrabold leading-tight sm:mt-3 sm:text-xl">
-                        Sua Headline Publicitária Aparece Aqui
-                      </p>
-                      <p className="mt-1 text-xs opacity-90">
-                        Design moderno e luminoso gerado sob medida.
-                      </p>
-                    </div>
+                {/* Preview ao vivo da identidade (3 modelos selecionáveis) */}
+                {(() => {
+                  const activeCardLayout = normalizeBrandCardLayout(
+                    brandForm.card_layout
+                  );
+                  const activeLayoutSpec =
+                    BRAND_CARD_LAYOUTS.find(
+                      (item) => item.id === activeCardLayout
+                    ) || BRAND_CARD_LAYOUTS[0];
+                  const activePreviewPhotos = (workspace?.photos || [])
+                    .filter((p) => p.include_in_ai !== false)
+                    .slice(0, 2);
+                  const previewPhoto1 =
+                    activePreviewPhotos[0]?.enhanced_url ||
+                    activePreviewPhotos[0]?.original_url ||
+                    null;
+                  const previewPhoto2 =
+                    activePreviewPhotos[1]?.enhanced_url ||
+                    activePreviewPhotos[1]?.original_url ||
+                    null;
+                  const splitUsableLogo =
+                    brandForm.logo_dark_url || brandForm.logo_url;
 
-                    <div className="rounded-xl border border-slate-200/70 bg-white p-3 text-xs shadow-xs sm:p-4">
-                      <p className="font-bold">Diferenciais da sua empresa</p>
-                      <p className="mt-1 text-slate-500">
-                        Cards luminosos com ícones nítidos e foto do produto.
+                  return (
+                    <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm lg:col-span-5">
+                      <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                        Prévia ao Vivo das Cores Luminosas
                       </p>
-                    </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white p-3 shadow-xs sm:p-3.5">
-                      <div className="flex items-center gap-2.5">
-                        {brandForm.logo_url ? (
-                          /* eslint-disable-next-line @next/next/no-img-element */
-                          <img
-                            src={brandForm.logo_url}
-                            alt={brandForm.footer_name}
-                            className="h-9 max-w-[140px] object-contain"
-                          />
-                        ) : (
-                          <div>
-                            <p className="text-xs font-extrabold">
-                              {brandForm.footer_name}
+                      <div className="mt-3 grid grid-cols-3 gap-1.5">
+                        {BRAND_CARD_LAYOUTS.map((layoutOpt) => {
+                          const isSelected =
+                            activeCardLayout === layoutOpt.id;
+                          return (
+                            <button
+                              key={layoutOpt.id}
+                              type="button"
+                              onClick={() =>
+                                setBrandForm((prev) =>
+                                  prev
+                                    ? { ...prev, card_layout: layoutOpt.id }
+                                    : prev
+                                )
+                              }
+                              className={`rounded-xl border px-2 py-2 text-center text-[11px] font-bold transition ${
+                                isSelected
+                                  ? "border-indigo-500 bg-indigo-50 text-indigo-700 shadow-xs"
+                                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                              }`}
+                            >
+                              {layoutOpt.shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="mt-2 text-[11px] leading-snug text-slate-500">
+                        <strong className="text-slate-700">
+                          {activeLayoutSpec.label}:
+                        </strong>{" "}
+                        {activeLayoutSpec.description} Clique em{" "}
+                        <strong>Salvar Identidade Visual</strong> para usar nos
+                        posts do modo <strong>1 - Padrão</strong>.
+                      </p>
+
+                      {activeCardLayout === "classic_luminous" && (
+                        <div
+                          className="mt-4 flex aspect-square flex-col justify-between overflow-hidden rounded-2xl border border-slate-200 p-3.5 shadow-inner sm:p-5"
+                          style={{
+                            backgroundColor: brandForm.bg_color,
+                            color: brandForm.text_color,
+                          }}
+                        >
+                          <div
+                            className="rounded-2xl p-3.5 text-white sm:p-5"
+                            style={{
+                              backgroundImage: `linear-gradient(135deg, ${brandForm.primary_color} 0%, ${brandForm.secondary_color} 100%)`,
+                            }}
+                          >
+                            <span
+                              className="inline-block rounded-full px-3 py-1 text-[10px] font-extrabold uppercase"
+                              style={{ backgroundColor: brandForm.accent_color }}
+                            >
+                              OFERTA EM DESTAQUE
+                            </span>
+                            <p className="mt-2.5 text-base font-extrabold leading-tight sm:mt-3 sm:text-xl">
+                              Sua Headline Publicitária Aparece Aqui
                             </p>
-                            <p className="text-[10px] text-slate-500">
-                              {brandForm.subtitle_default}
+                            <p className="mt-1 text-xs opacity-90">
+                              Design moderno e luminoso gerado sob medida.
                             </p>
                           </div>
-                        )}
-                      </div>
-                      <span
-                        className="rounded-lg px-3 py-1.5 text-[10px] font-extrabold text-white"
-                        style={{
-                          backgroundImage: `linear-gradient(135deg, ${brandForm.primary_color} 0%, ${brandForm.secondary_color} 100%)`,
-                        }}
-                      >
-                        {brandForm.cta_default}
-                      </span>
+
+                          <div className="rounded-xl border border-slate-200/70 bg-white p-3 text-xs shadow-xs sm:p-4">
+                            <p className="font-bold">
+                              Diferenciais da sua empresa
+                            </p>
+                            <p className="mt-1 text-slate-500">
+                              Cards luminosos com ícones nítidos e foto do
+                              produto.
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white p-3 shadow-xs sm:p-3.5">
+                            <div className="flex items-center gap-2.5">
+                              {brandForm.logo_url ? (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                  src={brandForm.logo_url}
+                                  alt={brandForm.footer_name}
+                                  className="h-9 max-w-[140px] object-contain"
+                                />
+                              ) : (
+                                <div>
+                                  <p className="text-xs font-extrabold">
+                                    {brandForm.footer_name}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500">
+                                    {brandForm.subtitle_default}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                            <span
+                              className="rounded-lg px-3 py-1.5 text-[10px] font-extrabold text-white"
+                              style={{
+                                backgroundImage: `linear-gradient(135deg, ${brandForm.primary_color} 0%, ${brandForm.secondary_color} 100%)`,
+                              }}
+                            >
+                              {brandForm.cta_default}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {activeCardLayout === "split_dual_photo" && (
+                        <div
+                          className="mt-4 flex aspect-square overflow-hidden rounded-2xl border border-slate-200 shadow-inner"
+                          style={{ backgroundColor: brandForm.primary_color }}
+                        >
+                          {/* Coluna esquerda: 2 fotos empilhadas */}
+                          <div className="flex h-full w-1/2 flex-col overflow-hidden">
+                            <div className="relative h-1/2 w-full overflow-hidden">
+                              {previewPhoto1 ? (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                  src={previewPhoto1}
+                                  alt="Foto Real 1"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <div
+                                  className="flex h-full w-full items-center justify-center p-2 text-center text-[10px] font-bold text-white/90"
+                                  style={{
+                                    backgroundImage: `linear-gradient(155deg, ${brandForm.secondary_color} 0%, ${brandForm.primary_color} 100%)`,
+                                  }}
+                                >
+                                  Foto Real #1 do Assunto
+                                </div>
+                              )}
+                            </div>
+                            <div className="relative h-1/2 w-full overflow-hidden border-t border-white/15">
+                              {previewPhoto2 || previewPhoto1 ? (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                  src={previewPhoto2 || previewPhoto1 || ""}
+                                  alt="Foto Real 2"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <div
+                                  className="flex h-full w-full items-center justify-center p-2 text-center text-[10px] font-bold text-white/90"
+                                  style={{
+                                    backgroundImage: `linear-gradient(135deg, ${brandForm.primary_color} 0%, ${brandForm.secondary_color} 100%)`,
+                                  }}
+                                >
+                                  Foto Real #2 do Assunto
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Coluna direita: escrita lateral na cor da marca */}
+                          <div className="flex h-full w-1/2 flex-col items-center justify-between p-3 text-center text-white sm:p-4">
+                            <div className="flex flex-col items-center">
+                              {splitUsableLogo ? (
+                                <div
+                                  className={
+                                    brandForm.logo_dark_url
+                                      ? ""
+                                      : "rounded-lg bg-white/95 px-2 py-1"
+                                  }
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={splitUsableLogo}
+                                    alt={brandForm.footer_name}
+                                    className="h-7 max-w-[115px] object-contain sm:h-8"
+                                  />
+                                </div>
+                              ) : (
+                                <>
+                                  <p className="text-xs font-extrabold leading-tight sm:text-sm">
+                                    {brandForm.footer_name || "Sua Empresa"}
+                                  </p>
+                                  {brandForm.subtitle_default && (
+                                    <p className="mt-0.5 line-clamp-1 text-[8px] text-white/80">
+                                      {brandForm.subtitle_default}
+                                    </p>
+                                  )}
+                                </>
+                              )}
+                            </div>
+
+                            <div className="px-1">
+                              <p className="text-[11px] font-extrabold leading-tight sm:text-[13px]">
+                                Sua comemoração perfeita{" "}
+                                <span
+                                  style={{ color: brandForm.accent_color }}
+                                >
+                                  começa aqui!
+                                </span>
+                              </p>
+                            </div>
+
+                            <div className="w-full space-y-1.5 text-left text-[9px] font-bold sm:space-y-2 sm:text-[10px]">
+                              {[
+                                "Diferencial principal em destaque",
+                                "Estrutura completa garantida",
+                                "Condição especial no site",
+                              ].map((label, idx) => (
+                                <div
+                                  key={idx}
+                                  className="flex items-center gap-1.5"
+                                >
+                                  <span
+                                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[9px] font-black"
+                                    style={{
+                                      borderColor: brandForm.accent_color,
+                                      color: brandForm.accent_color,
+                                    }}
+                                  >
+                                    ✓
+                                  </span>
+                                  <span className="line-clamp-2 leading-tight">
+                                    {label}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="w-full space-y-1">
+                              <div
+                                className="w-full rounded-full px-2 py-1.5 text-[9px] font-extrabold uppercase text-white shadow-sm sm:text-[10px]"
+                                style={{
+                                  backgroundColor: brandForm.secondary_color,
+                                }}
+                              >
+                                {(
+                                  brandForm.cta_default || "RESERVE AGORA"
+                                ).slice(0, 26)}
+                              </div>
+                              <p className="line-clamp-1 text-[7px] text-white/80 sm:text-[8px]">
+                                {brandForm.subtitle_default ||
+                                  brandForm.footer_name}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {activeCardLayout === "editorial_full_photo" && (
+                        <div
+                          className="relative mt-4 flex aspect-square flex-col justify-between overflow-hidden rounded-2xl border border-slate-200 p-4 text-white shadow-inner sm:p-5"
+                          style={{
+                            backgroundImage: `linear-gradient(145deg, ${brandForm.primary_color} 0%, ${brandForm.secondary_color} 100%)`,
+                          }}
+                        >
+                          {previewPhoto1 && (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={previewPhoto1}
+                              alt="Prévia Full-Bleed"
+                              className="absolute inset-0 h-full w-full object-cover"
+                            />
+                          )}
+                          <div
+                            className="absolute inset-0"
+                            style={{
+                              backgroundImage: `linear-gradient(180deg, rgba(15,23,42,0.35) 0%, rgba(15,23,42,0.08) 40%, ${brandForm.primary_color}E0 75%, ${brandForm.primary_color}FA 100%)`,
+                            }}
+                          />
+
+                          <div className="relative flex items-center justify-between gap-2">
+                            {splitUsableLogo ? (
+                              <div
+                                className={
+                                  brandForm.logo_dark_url
+                                    ? ""
+                                    : "rounded-lg bg-white/90 px-2 py-1"
+                                }
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={splitUsableLogo}
+                                  alt={brandForm.footer_name}
+                                  className="h-7 max-w-[120px] object-contain"
+                                />
+                              </div>
+                            ) : (
+                              <span className="text-xs font-extrabold">
+                                {brandForm.footer_name}
+                              </span>
+                            )}
+                            <span
+                              className="rounded-full px-2.5 py-1 text-[9px] font-extrabold uppercase text-white shadow"
+                              style={{ backgroundColor: brandForm.accent_color }}
+                            >
+                              DESTAQUE
+                            </span>
+                          </div>
+
+                          <div className="relative space-y-2.5">
+                            <div>
+                              <p className="text-base font-extrabold leading-tight sm:text-lg">
+                                Sua Headline Full-Bleed Aparece Aqui
+                              </p>
+                              <p className="mt-1 text-[10px] text-white/90">
+                                Foto inteira sem cortes com leitura contrastada.
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {["Benefício #1", "Benefício #2"].map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="rounded-full border border-white/30 bg-white/15 px-2.5 py-0.5 text-[9px] font-bold"
+                                >
+                                  ✓ {tag}
+                                </span>
+                              ))}
+                            </div>
+                            <div className="flex items-center justify-between gap-2 border-t border-white/20 pt-2">
+                              <span className="line-clamp-1 text-[9px] text-white/85">
+                                {brandForm.subtitle_default ||
+                                  brandForm.footer_name}
+                              </span>
+                              <span
+                                className="shrink-0 rounded-full px-3 py-1 text-[9px] font-extrabold uppercase text-white shadow"
+                                style={{
+                                  backgroundColor: brandForm.secondary_color,
+                                }}
+                              >
+                                {brandForm.cta_default || "SAIBA MAIS"}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                </div>
+                  );
+                })()}
               </div>
             )}
 

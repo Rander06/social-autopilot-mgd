@@ -75,7 +75,7 @@ MAPA OFICIAL DO SISTEMA SOCIAL PILOTFLOW SAAS (USE APENAS ESTES NOMES E TELAS RE
 
 2. ABA "DASHBOARD" (VISÃO GERAL) E MENU "CONFIGURAÇÕES":
    - **Dashboard (Visão Geral):** exibe 4 cards de resumo (*Uso do Plano* com posts usados/mês, validade e status de Campanhas Liberado/Bloqueado; *IAs Conectadas*; *Redes Sociais*; *Armazenamento R2*), a fila de **Rascunhos Pendentes** (para visualizar, editar ou aprovar publicação) e a **Grade Semanal de Postagens Automáticas** (Domingo a Sábado, mostrando os assuntos ativos e horários de Brasília).
-   - **Configurações -> Identidade Visual:** onde o cliente cadastra **Logo Clara** e **Logo Escura** (upload PNG/JPG), **Nome de Rodapé**, **Subtítulo Padrão**, **CTA Padrão** (ex.: "Chame no WhatsApp"), **Tema Visual** pronto ou paleta personalizada (Primária, Secundária, Destaque, Fundo e Texto) usada nas artes.
+   - **Configurações -> Identidade Visual:** onde o cliente cadastra **Logo Clara** e **Logo Escura** (upload PNG/JPG), **Nome de Rodapé**, **Subtítulo Padrão**, **CTA Padrão** (ex.: "Chame no WhatsApp"), **Tema Visual** pronto ou paleta personalizada (Primária, Secundária, Destaque, Fundo e Texto) e escolhe entre **3 modelos de layout** na Prévia ao Vivo das Cores Luminosas (*1. Clássico Luminoso*, *2. Duas Fotos + Lateral* e *3. Foto Full-Bleed*) aplicados automaticamente no modo *1 - Padrão (Cards originais)*.
    - **Configurações -> Suporte:** canais oficiais de atendimento (E-mail e WhatsApp) e formulário para enviar **Sugestões de Melhorias**; quando o administrador conclui uma sugestão, aparece um alerta de notificação verde na Visão Geral.
 
 3. CONFIGURAÇÕES -> INTEGRAÇÕES:

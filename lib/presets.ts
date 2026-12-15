@@ -1,3 +1,5 @@
+import type { BrandCardLayout } from "./types";
+
 export const MAX_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MIN_PHOTO_SHORT_SIDE_PX = 600;
 export const MIN_PHOTO_LONG_SIDE_PX = 720;
@@ -383,3 +385,43 @@ export const SCHEDULE_TIME_SLOTS: string[] = (() => {
   }
   return slots;
 })();
+
+export const DEFAULT_BRAND_CARD_LAYOUT: BrandCardLayout = "classic_luminous";
+
+export function normalizeBrandCardLayout(
+  raw?: string | null
+): BrandCardLayout {
+  if (raw === "split_dual_photo" || raw === "editorial_full_photo") {
+    return raw;
+  }
+  return "classic_luminous";
+}
+
+export const BRAND_CARD_LAYOUTS: Array<{
+  id: BrandCardLayout;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: "classic_luminous",
+    label: "1. Clássico Luminoso",
+    shortLabel: "Clássico",
+    description:
+      "Cabeçalho em degradê, card central claro com diferenciais e rodapé com botão CTA.",
+  },
+  {
+    id: "split_dual_photo",
+    label: "2. Duas Fotos + Lateral",
+    shortLabel: "2 Fotos + Lateral",
+    description:
+      "Duas fotos reais empilhadas à esquerda (50%) e painel lateral na cor primária com logo, título em destaque, ícones e botão CTA.",
+  },
+  {
+    id: "editorial_full_photo",
+    label: "3. Foto Full-Bleed",
+    shortLabel: "Full-Bleed",
+    description:
+      "Foto em tela inteira de ponta a ponta com degradê na base, selo no topo, benefícios translúcidos e CTA de alto contraste.",
+  },
+];

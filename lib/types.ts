@@ -78,9 +78,15 @@ export interface UserAccount {
   created_at: string;
 }
 
+export type BrandCardLayout =
+  | "classic_luminous"
+  | "split_dual_photo"
+  | "editorial_full_photo";
+
 export interface BrandSettings {
   company_id: string;
   theme_preset: string;
+  card_layout?: BrandCardLayout;
   footer_name: string;
   subtitle_default: string;
   cta_default: string;

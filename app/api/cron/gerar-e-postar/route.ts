@@ -22,6 +22,7 @@ import {
   uploadBufferToR2,
 } from "@/lib/ai-engine";
 import { renderArtSlidesBuffers } from "@/lib/art-renderer";
+import { normalizeBrandCardLayout } from "@/lib/presets";
 import { getSessionFromRequest } from "@/lib/crypto";
 import {
   buildDemoStudioPreviewResult,
@@ -173,29 +174,48 @@ async function runPostPipeline(params: {
     (shouldUseMultiRef || !params.editedContent?.original_photo_url) &&
     Boolean(topic);
 
-  const [
-    brand,
-    secrets,
-    prefetchedPhotoBatch,
-    prefetchedRefPhotos,
-    prefetchedHeadlines,
-  ] = await Promise.all([
+  const [brand, secrets, prefetchedHeadlines] = await Promise.all([
     getBrandSettings(params.companyId),
     getCompanySecrets(params.companyId),
-    shouldPickQueuedPhoto && topic && !shouldUseMultiRef
-      ? isSequentialMultiSlideMode
-        ? pickNextTopicPhotosBatch(params.companyId, topic.id, slidesCount)
-        : pickNextTopicPhoto(params.companyId, topic.id).then((p) =>
-            p ? [p] : []
-          )
-      : Promise.resolve([]),
-    shouldPickQueuedPhoto && topic && shouldUseMultiRef
-      ? pickTopicReferencePhotos(params.companyId, topic.id, 6)
-      : Promise.resolve([]),
     !params.editedContent && topic
       ? getLastTopicHeadlines(params.companyId, topic.id, 10)
       : Promise.resolve([] as string[]),
   ]);
+  const effectiveQueueCount =
+    aiPhotoMode === "NONE" &&
+    normalizeBrandCardLayout(brand.card_layout) === "split_dual_photo"
+      ? slidesCount === 1
+        ? 2
+        : Math.min(12, slidesCount * 2)
+      : isSequentialMultiSlideMode
+        ? slidesCount
+        : 1;
+  const [prefetchedPhotoBatch, prefetchedRefPhotos] =
+    shouldPickQueuedPhoto && topic
+      ? shouldUseMultiRef
+        ? [
+            [] as Awaited<ReturnType<typeof pickNextTopicPhotosBatch>>,
+            await pickTopicReferencePhotos(params.companyId, topic.id, 6),
+          ]
+        : effectiveQueueCount > 1
+          ? [
+              await pickNextTopicPhotosBatch(
+                params.companyId,
+                topic.id,
+                effectiveQueueCount
+              ),
+              [] as Awaited<ReturnType<typeof pickTopicReferencePhotos>>,
+            ]
+          : [
+              await pickNextTopicPhoto(params.companyId, topic.id).then((p) =>
+                p ? [p] : []
+              ),
+              [] as Awaited<ReturnType<typeof pickTopicReferencePhotos>>,
+            ]
+      : [
+          [] as Awaited<ReturnType<typeof pickNextTopicPhotosBatch>>,
+          [] as Awaited<ReturnType<typeof pickTopicReferencePhotos>>,
+        ];
   const publishTargets = normalizePublishTargets(
     params.publishTargets || topic?.publish_targets,
     params.publishToStories ?? topic?.publish_to_stories
