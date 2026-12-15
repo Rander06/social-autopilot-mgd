@@ -3145,7 +3145,10 @@ export class CampaignOrchestratorService {
   }
 
   static async syncRemoteAdAccounts(companyId: string) {
-    const secrets = await getCompanySecrets(companyId);
+    const [secrets, savedAccounts] = await Promise.all([
+      getCompanySecrets(companyId),
+      listAdAccountsByCompany(companyId, "META"),
+    ]);
     if (!secrets.meta_access_token) {
       throw new Error(
         "Token da Meta não configurado nas Integrações desta empresa."
@@ -3153,10 +3156,10 @@ export class CampaignOrchestratorService {
     }
 
     const metaAds = new MetaAdsService(secrets.meta_access_token);
-    const [permissions, bmData, savedAccounts, pageSummary] = await Promise.all([
+    const knownAccountIds = savedAccounts.map((a) => a.ad_account_id);
+    const [permissions, bmData, pageSummary] = await Promise.all([
       metaAds.checkAdsPermissions(),
-      metaAds.listBusinessesWithAdAccounts(secrets.fb_page_id),
-      listAdAccountsByCompany(companyId, "META"),
+      metaAds.listBusinessesWithAdAccounts(secrets.fb_page_id, knownAccountIds),
       secrets.fb_page_id
         ? metaAds.getPageSummary(secrets.fb_page_id)
         : Promise.resolve(null),
@@ -3177,6 +3180,7 @@ export class CampaignOrchestratorService {
       remote_accounts: bmData.accounts,
       saved_accounts: refreshedSaved,
       updated_bm_count: updatedCount,
+      warnings: bmData.warnings,
     };
   }
 
@@ -4532,7 +4536,10 @@ export class CampaignOrchestratorService {
         const secrets = await getCompanySecrets(companyId);
         if (secrets.meta_access_token) {
           const metaAds = new MetaAdsService(secrets.meta_access_token);
-          const bmData = await metaAds.listBusinessesWithAdAccounts();
+          const bmData = await metaAds.listBusinessesWithAdAccounts(
+            secrets.fb_page_id,
+            savedAccounts.map((acc) => acc.ad_account_id)
+          );
           await CampaignOrchestratorService.syncSavedAccountsBusinessMetadata(
             companyId,
             bmData.accounts,

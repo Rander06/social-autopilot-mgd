@@ -735,6 +735,87 @@ export class MetaAdsService {
     return fallbackUrl;
   }
 
+  private async requestAllPages<T>(
+    path: string,
+    query: Record<string, string | number | undefined> = {},
+    maxPages = 10
+  ): Promise<T[]> {
+    type PaginatedResp = {
+      data?: T[];
+      paging?: {
+        cursors?: { after?: string };
+        next?: string;
+      };
+    };
+
+    const allItems: T[] = [];
+    let currentQuery: Record<string, string | number | undefined> = { ...query };
+    const seenCursors = new Set<string>();
+
+    for (let page = 0; page < maxPages; page += 1) {
+      const resp = await this.request<PaginatedResp>(path, {
+        query: currentQuery,
+      });
+      if (Array.isArray(resp.data) && resp.data.length > 0) {
+        allItems.push(...resp.data);
+      }
+
+      const nextUrlStr = resp.paging?.next;
+      if (!nextUrlStr) break;
+
+      let nextAfter = resp.paging?.cursors?.after?.trim() || "";
+      let nextOffset = "";
+      try {
+        const nextUrl = new URL(nextUrlStr);
+        if (!nextAfter) {
+          nextAfter = nextUrl.searchParams.get("after")?.trim() || "";
+        }
+        nextOffset = nextUrl.searchParams.get("offset")?.trim() || "";
+      } catch {
+        // ignora URL malformada
+      }
+
+      const cursorToken = nextAfter
+        ? `after:${nextAfter}`
+        : nextOffset
+          ? `offset:${nextOffset}`
+          : "";
+      if (!cursorToken || seenCursors.has(cursorToken)) break;
+      seenCursors.add(cursorToken);
+
+      currentQuery = {
+        ...query,
+        ...(nextAfter ? { after: nextAfter } : { offset: nextOffset }),
+      };
+    }
+
+    return allItems;
+  }
+
+  private mapRawAdAccountSummary(acc: {
+    id: string;
+    name?: string;
+    currency?: string;
+    account_status?: number;
+    business_name?: string;
+    business?: { id?: string; name?: string };
+  }): MetaAdAccountSummary {
+    const statusCode = Number(acc.account_status ?? 0);
+    const businessId = acc.business?.id?.trim() || null;
+    const businessName =
+      acc.business?.name?.trim() || acc.business_name?.trim() || null;
+    return {
+      id: normalizeAdAccountId(acc.id),
+      name: acc.name?.trim() || acc.id,
+      currency: (acc.currency || "BRL").toUpperCase(),
+      account_status: statusCode,
+      business_id: businessId,
+      business_name: businessName,
+      ownership_type: businessId || businessName ? "OWNED" : "PERSONAL",
+      is_active: statusCode === 1,
+    };
+  }
+
   async listAdAccounts(): Promise<MetaAdAccountSummary[]> {
     type RawMetaAdAccount = {
       id: string;
@@ -745,54 +826,69 @@ export class MetaAdsService {
       business?: { id?: string; name?: string };
     };
 
-    let data: { data?: RawMetaAdAccount[] };
+    let rows: RawMetaAdAccount[];
     try {
-      data = await this.request<{ data?: RawMetaAdAccount[] }>("/me/adaccounts", {
-        query: {
-          fields: "id,name,currency,account_status,business_name,business{id,name}",
-          limit: 100,
-        },
+      rows = await this.requestAllPages<RawMetaAdAccount>("/me/adaccounts", {
+        fields: "id,name,currency,account_status,business_name,business{id,name}",
+        limit: 100,
       });
     } catch {
-      data = await this.request<{ data?: RawMetaAdAccount[] }>("/me/adaccounts", {
-        query: {
-          fields: "id,name,currency,account_status,business_name",
-          limit: 100,
-        },
+      rows = await this.requestAllPages<RawMetaAdAccount>("/me/adaccounts", {
+        fields: "id,name,currency,account_status,business_name",
+        limit: 100,
       });
     }
 
-    return (data.data || []).map((acc) => {
-      const statusCode = Number(acc.account_status ?? 0);
-      const businessId = acc.business?.id?.trim() || null;
-      const businessName =
-        acc.business?.name?.trim() || acc.business_name?.trim() || null;
-      return {
-        id: normalizeAdAccountId(acc.id),
-        name: acc.name?.trim() || acc.id,
-        currency: (acc.currency || "BRL").toUpperCase(),
-        account_status: statusCode,
-        business_id: businessId,
-        business_name: businessName,
-        ownership_type:
-          businessId || businessName ? "OWNED" : "PERSONAL",
-        is_active: statusCode === 1,
-      };
-    });
+    return rows.map((acc) => this.mapRawAdAccountSummary(acc));
+  }
+
+  async getAdAccountSummary(
+    adAccountId: string
+  ): Promise<MetaAdAccountSummary | null> {
+    const cleanAcc = normalizeAdAccountId(adAccountId);
+    if (!cleanAcc) return null;
+
+    type RawMetaAdAccount = {
+      id?: string;
+      name?: string;
+      currency?: string;
+      account_status?: number;
+      business_name?: string;
+      business?: { id?: string; name?: string };
+    };
+
+    let acc: RawMetaAdAccount;
+    try {
+      acc = await this.request<RawMetaAdAccount>(`/${cleanAcc}`, {
+        query: {
+          fields: "id,name,currency,account_status,business_name,business{id,name}",
+        },
+      });
+    } catch {
+      try {
+        acc = await this.request<RawMetaAdAccount>(`/${cleanAcc}`, {
+          query: {
+            fields: "id,name,currency,account_status,business_name",
+          },
+        });
+      } catch {
+        return null;
+      }
+    }
+
+    if (!acc?.id) return null;
+    return this.mapRawAdAccountSummary({ ...acc, id: acc.id });
   }
 
   async getAccountPromotablePageIds(adAccountId: string): Promise<string[] | null> {
     const cleanAcc = normalizeAdAccountId(adAccountId);
     if (!cleanAcc) return null;
     try {
-      const resp = await this.request<{
-        data?: Array<{ id?: string; name?: string }>;
-      }>(`/${cleanAcc}/promote_pages`, {
-        query: { fields: "id,name", limit: 100 },
-      });
-      return (resp.data || [])
-        .map((p) => String(p.id || "").trim())
-        .filter(Boolean);
+      const pages = await this.requestAllPages<{ id?: string; name?: string }>(
+        `/${cleanAcc}/promote_pages`,
+        { fields: "id,name", limit: 100 }
+      );
+      return pages.map((p) => String(p.id || "").trim()).filter(Boolean);
     } catch {
       return null;
     }
@@ -818,9 +914,13 @@ export class MetaAdsService {
     }
   }
 
-  async listBusinessesWithAdAccounts(companyFbPageId?: string | null): Promise<{
+  async listBusinessesWithAdAccounts(
+    companyFbPageId?: string | null,
+    knownAdAccountIds?: string[]
+  ): Promise<{
     businesses: Array<{ id: string; name: string; ad_account_count: number }>;
     accounts: MetaAdAccountSummary[];
+    warnings: string[];
   }> {
     type RawMetaAdAccount = {
       id: string;
@@ -831,18 +931,43 @@ export class MetaAdsService {
       business?: { id?: string; name?: string };
     };
 
-    const [meAccounts, bmListResp] = await Promise.all([
+    const warnings: string[] = [];
+
+    const [meAccountsRes, bmListRes] = await Promise.allSettled([
       this.listAdAccounts(),
-      this.request<{ data?: Array<{ id: string; name?: string }> }>(
+      this.requestAllPages<{ id: string; name?: string }>(
         "/me/businesses",
         {
-          query: {
-            fields: "id,name",
-            limit: 50,
-          },
-        }
-      ).catch(() => ({ data: [] as Array<{ id: string; name?: string }> })),
+          fields: "id,name",
+          limit: 50,
+        },
+        5
+      ),
     ]);
+
+    const meAccounts =
+      meAccountsRes.status === "fulfilled" ? meAccountsRes.value : [];
+    if (meAccountsRes.status === "rejected") {
+      const msg =
+        meAccountsRes.reason instanceof Error
+          ? meAccountsRes.reason.message
+          : "erro desconhecido";
+      warnings.push(
+        `Falha ao consultar contas diretas do token (/me/adaccounts): ${msg}`
+      );
+    }
+
+    const remoteBusinesses =
+      bmListRes.status === "fulfilled" ? bmListRes.value : [];
+    if (bmListRes.status === "rejected") {
+      const msg =
+        bmListRes.reason instanceof Error
+          ? bmListRes.reason.message
+          : "erro desconhecido";
+      warnings.push(
+        `Não foi possível listar Portfólios Empresariais (/me/businesses): ${msg}`
+      );
+    }
 
     const accountMap = new Map<string, MetaAdAccountSummary>();
     for (const acc of meAccounts) {
@@ -859,7 +984,6 @@ export class MetaAdsService {
       }
     }
 
-    const remoteBusinesses = (bmListResp.data || []).slice(0, 15);
     for (const bm of remoteBusinesses) {
       if (bm.id) {
         businessMap.set(bm.id, {
@@ -892,55 +1016,111 @@ export class MetaAdsService {
       };
     };
 
-    await Promise.all(
-      remoteBusinesses.map(async (bm) => {
-        if (!bm.id) return;
-        const [ownedResp, clientResp] = await Promise.all([
-          this.request<{ data?: RawMetaAdAccount[] }>(
-            `/${encodeURIComponent(bm.id)}/owned_ad_accounts`,
-            {
-              query: {
-                fields:
-                  "id,name,currency,account_status,business_name,business{id,name}",
-                limit: 100,
-              },
+    let bmEdgePermissionWarned = false;
+    const bmChunkSize = 5;
+    for (let i = 0; i < remoteBusinesses.length; i += bmChunkSize) {
+      const chunk = remoteBusinesses.slice(i, i + bmChunkSize);
+      await Promise.all(
+        chunk.map(async (bm) => {
+          if (!bm.id) return;
+          const fetchBmEdge = async (
+            edge: "owned_ad_accounts" | "client_ad_accounts"
+          ): Promise<RawMetaAdAccount[]> => {
+            try {
+              return await this.requestAllPages<RawMetaAdAccount>(
+                `/${encodeURIComponent(bm.id)}/${edge}`,
+                {
+                  fields:
+                    "id,name,currency,account_status,business_name,business{id,name}",
+                  limit: 100,
+                }
+              );
+            } catch (err) {
+              try {
+                return await this.requestAllPages<RawMetaAdAccount>(
+                  `/${encodeURIComponent(bm.id)}/${edge}`,
+                  {
+                    fields: "id,name,currency,account_status,business_name",
+                    limit: 100,
+                  }
+                );
+              } catch (fallbackErr) {
+                if (!bmEdgePermissionWarned) {
+                  bmEdgePermissionWarned = true;
+                  const errMsg =
+                    fallbackErr instanceof Error
+                      ? fallbackErr.message
+                      : err instanceof Error
+                        ? err.message
+                        : "sem permissão";
+                  warnings.push(
+                    `Aviso ao consultar contas da BM ${bm.name || bm.id} (${edge}): ${errMsg}`
+                  );
+                }
+                return [];
+              }
             }
-          ).catch(() => ({ data: [] as RawMetaAdAccount[] })),
-          this.request<{ data?: RawMetaAdAccount[] }>(
-            `/${encodeURIComponent(bm.id)}/client_ad_accounts`,
-            {
-              query: {
-                fields:
-                  "id,name,currency,account_status,business_name,business{id,name}",
-                limit: 100,
-              },
-            }
-          ).catch(() => ({ data: [] as RawMetaAdAccount[] })),
-        ]);
+          };
 
-        for (const raw of ownedResp.data || []) {
-          const mapped = mapBmRawAccount(raw, bm, "OWNED");
-          const prev = accountMap.get(mapped.id);
-          accountMap.set(mapped.id, {
-            ...prev,
-            ...mapped,
-            business_id: mapped.business_id || prev?.business_id || null,
-            business_name: mapped.business_name || prev?.business_name || null,
-          });
-        }
+          const [ownedRows, clientRows] = await Promise.all([
+            fetchBmEdge("owned_ad_accounts"),
+            fetchBmEdge("client_ad_accounts"),
+          ]);
 
-        for (const raw of clientResp.data || []) {
-          const mapped = mapBmRawAccount(raw, bm, "CLIENT");
-          const prev = accountMap.get(mapped.id);
-          accountMap.set(mapped.id, {
-            ...prev,
-            ...mapped,
-            business_id: mapped.business_id || prev?.business_id || null,
-            business_name: mapped.business_name || prev?.business_name || null,
-          });
+          for (const raw of ownedRows) {
+            const mapped = mapBmRawAccount(raw, bm, "OWNED");
+            const prev = accountMap.get(mapped.id);
+            accountMap.set(mapped.id, {
+              ...prev,
+              ...mapped,
+              business_id: mapped.business_id || prev?.business_id || null,
+              business_name: mapped.business_name || prev?.business_name || null,
+            });
+          }
+
+          for (const raw of clientRows) {
+            const mapped = mapBmRawAccount(raw, bm, "CLIENT");
+            const prev = accountMap.get(mapped.id);
+            accountMap.set(mapped.id, {
+              ...prev,
+              ...mapped,
+              business_id: mapped.business_id || prev?.business_id || null,
+              business_name: mapped.business_name || prev?.business_name || null,
+            });
+          }
+        })
+      );
+    }
+
+    const uniqueKnownIds = Array.from(
+      new Set(
+        (knownAdAccountIds || [])
+          .map((id) => normalizeAdAccountId(id))
+          .filter(Boolean)
+      )
+    ).filter((id) => !accountMap.has(id));
+
+    if (uniqueKnownIds.length > 0) {
+      const directResults = await Promise.all(
+        uniqueKnownIds.map(async (knownId) => ({
+          knownId,
+          summary: await this.getAdAccountSummary(knownId),
+        }))
+      );
+      const missingDirectIds: string[] = [];
+      for (const { knownId, summary } of directResults) {
+        if (summary) {
+          accountMap.set(summary.id, summary);
+        } else {
+          missingDirectIds.push(knownId);
         }
-      })
-    );
+      }
+      if (missingDirectIds.length > 0) {
+        warnings.push(
+          `Conta(s) já conectada(s) no painel (${missingDirectIds.join(", ")}) não foram retornadas pela Meta para o token atual — verifique se o Usuário do Sistema tem acesso a essa conta no Meta Business Manager.`
+        );
+      }
+    }
 
     const rawAccountsList = Array.from(accountMap.values());
     const cleanCompanyPageId = companyFbPageId?.trim() || "";
@@ -982,7 +1162,7 @@ export class MetaAdsService {
       }))
       .filter((bm) => !cleanCompanyPageId || bm.ad_account_count > 0);
 
-    return { businesses, accounts };
+    return { businesses, accounts, warnings };
   }
 
   async searchGeoLocations(

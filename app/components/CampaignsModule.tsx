@@ -4943,6 +4943,9 @@ export function CampaignsPanel({
   const [remoteAccounts, setRemoteAccounts] = useState<RemoteMetaAdAccount[]>(
     []
   );
+  const [remoteWarnings, setRemoteWarnings] = useState<string[]>([]);
+  const [hasSearchedRemote, setHasSearchedRemote] = useState(false);
+  const [showIneligibleRemote, setShowIneligibleRemote] = useState(false);
   const [permissions, setPermissions] = useState<AdsPermissionsState | null>(
     null
   );
@@ -5139,11 +5142,17 @@ export function CampaignsPanel({
       if (!res.ok) throw new Error(data.error || "Erro ao buscar contas Meta.");
       const list = (data.remote_accounts || []) as RemoteMetaAdAccount[];
       const bms = (data.businesses || []) as RemoteMetaBusiness[];
+      const warnings = Array.isArray(data.warnings)
+        ? (data.warnings as string[])
+        : [];
       const updatedSaved = Array.isArray(data.saved_accounts)
         ? (data.saved_accounts as AdAccountConfig[])
         : null;
       setRemoteBusinesses(bms);
       setRemoteAccounts(list);
+      setRemoteWarnings(warnings);
+      setHasSearchedRemote(true);
+      setShowIneligibleRemote(false);
       setPermissions((data.permissions || null) as AdsPermissionsState | null);
       if (updatedSaved) {
         setState((prev) =>
@@ -5161,17 +5170,38 @@ export function CampaignsPanel({
         onAccountsLoaded?.(updatedSaved);
       }
       const updatedBmCount = Number(data.updated_bm_count || 0);
-      setNotice({
-        type: "success",
-        text:
-          bms.length > 0
-            ? `${bms.length} BM(s) e ${list.length} conta(s) encontrada(s) na Meta${
-                updatedBmCount > 0
-                  ? ` (${updatedBmCount} conta(s) conectada(s) associada(s) à BM automaticamente)`
-                  : ""
-              }.`
-            : `${list.length} conta(s) de anúncio encontrada(s) na Meta.`,
-      });
+      const eligibleCount = list.filter(
+        (acc) => acc.matches_company_page !== false
+      ).length;
+      const hiddenCount = list.length - eligibleCount;
+
+      if (list.length === 0) {
+        setNotice({
+          type: "error",
+          text:
+            warnings[0] ||
+            "Nenhuma conta de anúncios retornada pelo token da Meta. Veja o diagnóstico abaixo.",
+        });
+      } else if (eligibleCount === 0) {
+        const pageRef =
+          (data.company_fb_page_id as string | null) || state?.fb_page_id;
+        setNotice({
+          type: "error",
+          text: `${list.length} conta(s) encontrada(s) na Meta, mas todas ficaram ocultas por não terem permissão para anunciar a Página desta empresa${pageRef ? ` (${pageRef})` : ""}. Clique em "Ver ${hiddenCount} conta(s) ocultada(s)" abaixo para diagnosticar.`,
+        });
+      } else {
+        setNotice({
+          type: "success",
+          text:
+            bms.length > 0
+              ? `${bms.length} BM(s) e ${eligibleCount} conta(s) elegível(is) encontrada(s) na Meta${
+                  updatedBmCount > 0
+                    ? ` (${updatedBmCount} conta(s) conectada(s) associada(s) à BM automaticamente)`
+                    : ""
+                }${hiddenCount > 0 ? ` • ${hiddenCount} ocultada(s) de outra Página` : ""}.`
+              : `${eligibleCount} conta(s) de anúncio encontrada(s) na Meta${hiddenCount > 0 ? ` (${hiddenCount} ocultada(s) de outra Página)` : ""}.`,
+        });
+      }
     } catch (err) {
       setNotice({
         type: "error",
@@ -6610,7 +6640,7 @@ export function CampaignsPanel({
             </div>
           )}
 
-        {remoteAccounts.length > 0 &&
+        {(hasSearchedRemote || remoteAccounts.length > 0) &&
           (() => {
             const remoteGroupsMap = new Map<
               string,
@@ -6637,8 +6667,10 @@ export function CampaignsPanel({
             const eligibleRemoteAccounts = remoteAccounts.filter(
               (acc) => acc.matches_company_page !== false
             );
-            const ineligibleRemoteCount =
-              remoteAccounts.length - eligibleRemoteAccounts.length;
+            const ineligibleRemoteAccounts = remoteAccounts.filter(
+              (acc) => acc.matches_company_page === false
+            );
+            const ineligibleRemoteCount = ineligibleRemoteAccounts.length;
 
             for (const acc of eligibleRemoteAccounts) {
               const bId = acc.business_id?.trim() || null;
@@ -6678,12 +6710,28 @@ export function CampaignsPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-[11px] font-bold text-slate-700">
-                      Contas encontradas na Meta autorizadas para a Página desta empresa (agrupadas por BM):
+                      {remoteAccounts.length > 0
+                        ? "Contas encontradas na Meta autorizadas para a Página desta empresa (agrupadas por BM):"
+                        : "Diagnóstico da busca de contas na Meta:"}
                     </p>
                     {ineligibleRemoteCount > 0 && (
-                      <p className="text-[10px] font-semibold text-amber-700">
-                        {ineligibleRemoteCount} conta(s) de outras páginas foram ocultadas pela regra de 1 Página por empresa.
-                      </p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                        <p className="text-[10px] font-semibold text-amber-700">
+                          {ineligibleRemoteCount} conta(s) de outras páginas foram ocultadas pela regra de 1 Página por empresa
+                          {state?.fb_page_id ? ` (Página ${state.fb_page_id})` : ""}.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowIneligibleRemote((prev) => !prev)
+                          }
+                          className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+                        >
+                          {showIneligibleRemote
+                            ? "Ocultar diagnóstico"
+                            : `Ver ${ineligibleRemoteCount} conta(s) ocultada(s)`}
+                        </button>
+                      </div>
                     )}
                   </div>
                   <button
@@ -6691,12 +6739,116 @@ export function CampaignsPanel({
                     onClick={() => {
                       setRemoteAccounts([]);
                       setRemoteBusinesses([]);
+                      setRemoteWarnings([]);
+                      setHasSearchedRemote(false);
+                      setShowIneligibleRemote(false);
                     }}
                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
                   >
                     Fechar
                   </button>
                 </div>
+
+                {remoteWarnings.length > 0 && (
+                  <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50/90 p-3 text-[11px] text-amber-900">
+                    <p className="font-bold">Avisos retornados pela Meta API:</p>
+                    <ul className="list-disc space-y-0.5 pl-4">
+                      {remoteWarnings.map((warning, idx) => (
+                        <li key={idx}>{warning}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {remoteAccounts.length === 0 && (
+                  <div className="space-y-1.5 rounded-xl border border-rose-200 bg-rose-50/80 p-3 text-[11px] text-rose-900">
+                    <p className="font-bold">
+                      Nenhuma conta de anúncios foi retornada pelo token da Meta.
+                    </p>
+                    <ul className="list-disc space-y-1 pl-4 leading-relaxed">
+                      <li>
+                        No <strong>Meta Business Manager → Usuários do Sistema</strong>, verifique se o usuário dono do token recebeu atribuição com controle total na <strong>Conta de Anúncios</strong> e na <strong>Página</strong>.
+                      </li>
+                      <li>
+                        Ao gerar o token permanente, marque as permissões{" "}
+                        <code>ads_management</code>, <code>ads_read</code> e{" "}
+                        <code>business_management</code>
+                        {permissions && !permissions.has_business_management
+                          ? " (o token atual não possui business_management)"
+                          : ""}
+                        .
+                      </li>
+                      <li>
+                        Se a conta já aparece em{" "}
+                        <strong>Contas de Anúncios Conectadas</strong> acima, você pode clicar em <strong>Editar</strong> nela diretamente — ela continuará funcionando se o token tiver acesso à conta.
+                      </li>
+                    </ul>
+                  </div>
+                )}
+
+                {remoteAccounts.length > 0 &&
+                  eligibleRemoteAccounts.length === 0 &&
+                  !showIneligibleRemote && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-[11px] text-amber-900">
+                      A Meta retornou <strong>{remoteAccounts.length} conta(s)</strong>, mas nenhuma lista a Página desta empresa
+                      {state?.fb_page_id ? ` (${state.fb_page_id})` : ""} como Página promovível (<code>promote_pages</code>). Vincule a Página à Conta de Anúncios na BM ou clique em{" "}
+                      <strong>Ver {ineligibleRemoteCount} conta(s) ocultada(s)</strong> acima para conferir os IDs retornados.
+                    </div>
+                  )}
+
+                {showIneligibleRemote && ineligibleRemoteAccounts.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                    <p className="text-[11px] font-bold text-amber-900">
+                      Contas retornadas pela Meta sem vínculo detectado com a Página{" "}
+                      {state?.fb_page_id || "desta empresa"}:
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {ineligibleRemoteAccounts.map((acc) => {
+                        const isSaved = savedIdsSet.has(acc.id.toLowerCase());
+                        const linkedPagesCount = acc.promotable_page_ids?.length || 0;
+                        return (
+                          <button
+                            key={`hidden-${acc.id}`}
+                            type="button"
+                            onClick={() => {
+                              const existing = state?.ad_accounts.find(
+                                (saved) =>
+                                  saved.ad_account_id.toLowerCase() ===
+                                  acc.id.toLowerCase()
+                              );
+                              if (existing) {
+                                applyAccountToForm({
+                                  ...existing,
+                                  business_id:
+                                    existing.business_id ||
+                                    acc.business_id ||
+                                    null,
+                                  business_name:
+                                    existing.business_name ||
+                                    acc.business_name ||
+                                    null,
+                                });
+                                return;
+                              }
+                              setNotice({
+                                type: "error",
+                                text: `A conta ${acc.name} (${acc.id}) não tem a Página ${state?.fb_page_id || "desta empresa"} vinculada em promote_pages na Meta (${linkedPagesCount} página(s) encontrada(s): ${acc.promotable_page_ids?.slice(0, 5).join(", ") || "nenhuma"}). Atribua a Página a essa conta no Business Manager e busque novamente.`,
+                              });
+                            }}
+                            className="max-w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-left text-[11px] font-semibold text-amber-900 whitespace-normal break-words hover:bg-amber-50"
+                          >
+                            {acc.name} ({acc.id} • {acc.currency})
+                            {acc.business_name ? ` • ${acc.business_name}` : ""}
+                            {isSaved
+                              ? " • ✓ Conectada no PilotFlow (clique para editar)"
+                              : ` • Páginas na conta: ${linkedPagesCount}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-2.5">
                   {remoteGroups.map((group) => {
                     const importBusy =
