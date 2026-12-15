@@ -379,6 +379,7 @@ interface RemoteMetaAdAccount {
   is_active: boolean;
   promotable_page_ids?: string[];
   matches_company_page?: boolean;
+  page_match_reason?: string;
 }
 
 function formatAccountDisplayLabel(acc: {
@@ -5187,7 +5188,7 @@ export function CampaignsPanel({
           (data.company_fb_page_id as string | null) || state?.fb_page_id;
         setNotice({
           type: "error",
-          text: `${list.length} conta(s) encontrada(s) na Meta, mas todas ficaram ocultas por não terem permissão para anunciar a Página desta empresa${pageRef ? ` (${pageRef})` : ""}. Clique em "Ver ${hiddenCount} conta(s) ocultada(s)" abaixo para diagnosticar.`,
+          text: `${list.length} conta(s) encontrada(s) na Meta, mas todas ficaram ocultas por pertencerem a outra BM ou não incluírem a Página desta empresa${pageRef ? ` (${pageRef})` : ""}. Clique em "Ver ${hiddenCount} conta(s) ocultada(s)" abaixo para diagnosticar.`,
         });
       } else {
         setNotice({
@@ -6790,8 +6791,8 @@ export function CampaignsPanel({
                   eligibleRemoteAccounts.length === 0 &&
                   !showIneligibleRemote && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-[11px] text-amber-900">
-                      A Meta retornou <strong>{remoteAccounts.length} conta(s)</strong>, mas nenhuma lista a Página desta empresa
-                      {state?.fb_page_id ? ` (${state.fb_page_id})` : ""} como Página promovível (<code>promote_pages</code>). Vincule a Página à Conta de Anúncios na BM ou clique em{" "}
+                      A Meta retornou <strong>{remoteAccounts.length} conta(s)</strong>, mas nenhuma está vinculada à Página desta empresa
+                      {state?.fb_page_id ? ` (${state.fb_page_id})` : ""} via <code>promote_pages</code> ou na mesma BM. Mantenha Página e conta na mesma BM ou clique em{" "}
                       <strong>Ver {ineligibleRemoteCount} conta(s) ocultada(s)</strong> acima para conferir os IDs retornados.
                     </div>
                   )}
@@ -6799,13 +6800,17 @@ export function CampaignsPanel({
                 {showIneligibleRemote && ineligibleRemoteAccounts.length > 0 && (
                   <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
                     <p className="text-[11px] font-bold text-amber-900">
-                      Contas retornadas pela Meta sem vínculo detectado com a Página{" "}
+                      Contas retornadas pela Meta fora da BM / sem vínculo com a Página{" "}
                       {state?.fb_page_id || "desta empresa"}:
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {ineligibleRemoteAccounts.map((acc) => {
                         const isSaved = savedIdsSet.has(acc.id.toLowerCase());
                         const linkedPagesCount = acc.promotable_page_ids?.length || 0;
+                        const reasonText =
+                          acc.page_match_reason === "different_bm"
+                            ? "BM diferente da Página"
+                            : "Não pertence à mesma BM nem consta em promote_pages";
                         return (
                           <button
                             key={`hidden-${acc.id}`}
@@ -6832,7 +6837,7 @@ export function CampaignsPanel({
                               }
                               setNotice({
                                 type: "error",
-                                text: `A conta ${acc.name} (${acc.id}) não tem a Página ${state?.fb_page_id || "desta empresa"} vinculada em promote_pages na Meta (${linkedPagesCount} página(s) encontrada(s): ${acc.promotable_page_ids?.slice(0, 5).join(", ") || "nenhuma"}). Atribua a Página a essa conta no Business Manager e busque novamente.`,
+                                text: `A conta ${acc.name} (${acc.id}) não pôde ser vinculada à Página ${state?.fb_page_id || "desta empresa"}: ${reasonText} (${linkedPagesCount} página(s) em promote_pages: ${acc.promotable_page_ids?.slice(0, 5).join(", ") || "nenhuma"}).`,
                               });
                             }}
                             className="max-w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-left text-[11px] font-semibold text-amber-900 whitespace-normal break-words hover:bg-amber-50"
@@ -6841,7 +6846,7 @@ export function CampaignsPanel({
                             {acc.business_name ? ` • ${acc.business_name}` : ""}
                             {isSaved
                               ? " • ✓ Conectada no PilotFlow (clique para editar)"
-                              : ` • Páginas na conta: ${linkedPagesCount}`}
+                              : ` • ${reasonText}`}
                           </button>
                         );
                       })}

@@ -135,6 +135,30 @@ export class MetaAdsApiError extends Error {
   }
 }
 
+export type MetaPageMatchReason =
+  | "promote_pages"
+  | "same_bm_business_id"
+  | "same_bm_owned_assets"
+  | "different_bm"
+  | "not_linked_or_empty"
+  | "unverified";
+
+export interface MetaPageSummary {
+  id: string;
+  name: string;
+  business_id: string | null;
+  business_name: string | null;
+}
+
+export interface MetaAdAccountPageCompatibility {
+  allowed: boolean;
+  reason: MetaPageMatchReason;
+  promotable_page_ids: string[] | null;
+  page_business_id: string | null;
+  account_business_id: string | null;
+  matched_bm_id: string | null;
+}
+
 export interface MetaAdAccountSummary {
   id: string;
   name: string;
@@ -142,10 +166,12 @@ export interface MetaAdAccountSummary {
   account_status: number;
   business_id: string | null;
   business_name: string | null;
+  owner_business_id?: string | null;
   ownership_type?: "OWNED" | "CLIENT" | "PERSONAL";
   is_active: boolean;
   promotable_page_ids?: string[];
   matches_company_page?: boolean;
+  page_match_reason?: MetaPageMatchReason;
 }
 
 export interface MetaAdPixelSummary {
@@ -801,7 +827,7 @@ export class MetaAdsService {
     business?: { id?: string; name?: string };
   }): MetaAdAccountSummary {
     const statusCode = Number(acc.account_status ?? 0);
-    const businessId = acc.business?.id?.trim() || null;
+    const ownerBusinessId = acc.business?.id?.trim() || null;
     const businessName =
       acc.business?.name?.trim() || acc.business_name?.trim() || null;
     return {
@@ -809,9 +835,11 @@ export class MetaAdsService {
       name: acc.name?.trim() || acc.id,
       currency: (acc.currency || "BRL").toUpperCase(),
       account_status: statusCode,
-      business_id: businessId,
+      business_id: ownerBusinessId,
       business_name: businessName,
-      ownership_type: businessId || businessName ? "OWNED" : "PERSONAL",
+      owner_business_id: ownerBusinessId,
+      ownership_type:
+        ownerBusinessId || businessName ? "OWNED" : "PERSONAL",
       is_active: statusCode === 1,
     };
   }
@@ -894,24 +922,264 @@ export class MetaAdsService {
     }
   }
 
-  async getPageSummary(
-    fbPageId: string
-  ): Promise<{ id: string; name: string } | null> {
+  async getPageSummary(fbPageId: string): Promise<MetaPageSummary | null> {
     const cleanPage = fbPageId.trim();
     if (!cleanPage) return null;
+    type RawPage = {
+      id?: string;
+      name?: string;
+      business?: { id?: string; name?: string };
+    };
+    let resp: RawPage;
     try {
-      const resp = await this.request<{ id?: string; name?: string }>(
-        `/${encodeURIComponent(cleanPage)}`,
-        { query: { fields: "id,name" } }
+      resp = await this.request<RawPage>(`/${encodeURIComponent(cleanPage)}`, {
+        query: { fields: "id,name,business{id,name}" },
+      });
+    } catch {
+      try {
+        resp = await this.request<RawPage>(`/${encodeURIComponent(cleanPage)}`, {
+          query: { fields: "id,name" },
+        });
+      } catch {
+        return null;
+      }
+    }
+    if (!resp?.id) return null;
+    return {
+      id: String(resp.id).trim(),
+      name: resp.name?.trim() || `Página ${resp.id}`,
+      business_id: resp.business?.id?.trim() || null,
+      business_name: resp.business?.name?.trim() || null,
+    };
+  }
+
+  async getBmOwnedPageIds(bmId: string): Promise<Set<string> | null> {
+    const cleanBm = bmId.trim();
+    if (!cleanBm) return null;
+    try {
+      const pages = await this.requestAllPages<{ id?: string }>(
+        `/${encodeURIComponent(cleanBm)}/owned_pages`,
+        { fields: "id", limit: 100 }
       );
-      if (!resp.id) return null;
-      return {
-        id: String(resp.id).trim(),
-        name: resp.name?.trim() || `Página ${resp.id}`,
-      };
+      return new Set(
+        pages.map((p) => String(p.id || "").trim()).filter(Boolean)
+      );
     } catch {
       return null;
     }
+  }
+
+  async getBmOwnedAdAccountIds(bmId: string): Promise<Set<string> | null> {
+    const cleanBm = bmId.trim();
+    if (!cleanBm) return null;
+    try {
+      const accounts = await this.requestAllPages<{ id?: string }>(
+        `/${encodeURIComponent(cleanBm)}/owned_ad_accounts`,
+        { fields: "id", limit: 100 }
+      );
+      return new Set(
+        accounts
+          .map((a) => normalizeAdAccountId(String(a.id || "")))
+          .filter(Boolean)
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  async validateAdAccountForPage(
+    adAccountId: string,
+    fbPageId: string,
+    context?: {
+      accountSummary?: MetaAdAccountSummary | null;
+      pageSummary?: MetaPageSummary | null;
+      bmOwnedPagesCache?: Map<string, Promise<Set<string> | null>>;
+      bmOwnedAccountsCache?: Map<string, Promise<Set<string> | null>>;
+      businessesPromise?: Promise<Array<{ id: string; name?: string }>>;
+    }
+  ): Promise<MetaAdAccountPageCompatibility> {
+    const cleanAcc = normalizeAdAccountId(adAccountId);
+    const cleanPage = fbPageId.trim();
+    if (!cleanAcc || !cleanPage) {
+      return {
+        allowed: false,
+        reason: "not_linked_or_empty",
+        promotable_page_ids: null,
+        page_business_id: null,
+        account_business_id: null,
+        matched_bm_id: null,
+      };
+    }
+
+    const [promotablePages, accSummary, pageSummary] = await Promise.all([
+      this.getAccountPromotablePageIds(cleanAcc),
+      context?.accountSummary !== undefined
+        ? Promise.resolve(context.accountSummary)
+        : this.getAdAccountSummary(cleanAcc),
+      context?.pageSummary !== undefined
+        ? Promise.resolve(context.pageSummary)
+        : this.getPageSummary(cleanPage),
+    ]);
+
+    const pageBmId = pageSummary?.business_id?.trim() || null;
+    const accOwnerBmId =
+      accSummary?.owner_business_id !== undefined
+        ? accSummary.owner_business_id
+        : accSummary?.ownership_type !== "CLIENT"
+          ? accSummary?.business_id?.trim() || null
+          : null;
+
+    if (promotablePages !== null && promotablePages.includes(cleanPage)) {
+      return {
+        allowed: true,
+        reason: "promote_pages",
+        promotable_page_ids: promotablePages,
+        page_business_id: pageBmId,
+        account_business_id: accOwnerBmId || accSummary?.business_id || null,
+        matched_bm_id:
+          pageBmId && accOwnerBmId && pageBmId === accOwnerBmId
+            ? pageBmId
+            : null,
+      };
+    }
+
+    if (pageBmId && accOwnerBmId) {
+      if (pageBmId === accOwnerBmId) {
+        return {
+          allowed: true,
+          reason: "same_bm_business_id",
+          promotable_page_ids: promotablePages,
+          page_business_id: pageBmId,
+          account_business_id: accOwnerBmId,
+          matched_bm_id: accOwnerBmId,
+        };
+      }
+      return {
+        allowed: false,
+        reason: "different_bm",
+        promotable_page_ids: promotablePages,
+        page_business_id: pageBmId,
+        account_business_id: accOwnerBmId,
+        matched_bm_id: null,
+      };
+    }
+
+    const bmPagesCache =
+      context?.bmOwnedPagesCache || new Map<string, Promise<Set<string> | null>>();
+    const bmAccountsCache =
+      context?.bmOwnedAccountsCache ||
+      new Map<string, Promise<Set<string> | null>>();
+
+    const loadBmOwnedPages = (bmId: string) => {
+      let cached = bmPagesCache.get(bmId);
+      if (!cached) {
+        cached = this.getBmOwnedPageIds(bmId);
+        bmPagesCache.set(bmId, cached);
+      }
+      return cached;
+    };
+
+    const loadBmOwnedAccounts = (bmId: string) => {
+      let cached = bmAccountsCache.get(bmId);
+      if (!cached) {
+        cached = this.getBmOwnedAdAccountIds(bmId);
+        bmAccountsCache.set(bmId, cached);
+      }
+      return cached;
+    };
+
+    const initialCandidateBms = Array.from(
+      new Set(
+        [accOwnerBmId, pageBmId, accSummary?.business_id?.trim() || null].filter(
+          (id): id is string => Boolean(id)
+        )
+      )
+    );
+
+    const candidateBms =
+      initialCandidateBms.length > 0
+        ? initialCandidateBms
+        : (
+            await (context?.businessesPromise ??
+              this.requestAllPages<{ id: string; name?: string }>(
+                "/me/businesses",
+                { fields: "id,name", limit: 50 },
+                5
+              ).catch(() => [] as Array<{ id: string; name?: string }>))
+          )
+            .map((bm) => String(bm.id || "").trim())
+            .filter(Boolean);
+
+    let resolvedPageBmId: string | null = pageBmId;
+    let resolvedAccBmId: string | null = accOwnerBmId;
+    let verifiedAnyEdge = Boolean(pageBmId || accOwnerBmId);
+
+    for (const bmId of candidateBms) {
+      const [ownedPages, ownedAccounts] = await Promise.all([
+        pageBmId ? Promise.resolve(null) : loadBmOwnedPages(bmId),
+        accOwnerBmId ? Promise.resolve(null) : loadBmOwnedAccounts(bmId),
+      ]);
+
+      if (ownedPages !== null || ownedAccounts !== null) {
+        verifiedAnyEdge = true;
+      }
+
+      const bmOwnsPage = pageBmId
+        ? pageBmId === bmId
+        : Boolean(ownedPages?.has(cleanPage));
+      const bmOwnsAcc = accOwnerBmId
+        ? accOwnerBmId === bmId
+        : Boolean(ownedAccounts?.has(cleanAcc));
+
+      if (!resolvedPageBmId && ownedPages?.has(cleanPage)) {
+        resolvedPageBmId = bmId;
+      }
+      if (!resolvedAccBmId && ownedAccounts?.has(cleanAcc)) {
+        resolvedAccBmId = bmId;
+      }
+
+      if (bmOwnsPage && bmOwnsAcc) {
+        return {
+          allowed: true,
+          reason: "same_bm_owned_assets",
+          promotable_page_ids: promotablePages,
+          page_business_id: resolvedPageBmId || bmId,
+          account_business_id: resolvedAccBmId || bmId,
+          matched_bm_id: bmId,
+        };
+      }
+    }
+
+    if (resolvedPageBmId && resolvedAccBmId && resolvedPageBmId !== resolvedAccBmId) {
+      return {
+        allowed: false,
+        reason: "different_bm",
+        promotable_page_ids: promotablePages,
+        page_business_id: resolvedPageBmId,
+        account_business_id: resolvedAccBmId,
+        matched_bm_id: null,
+      };
+    }
+
+    if (promotablePages === null && !verifiedAnyEdge) {
+      return {
+        allowed: true,
+        reason: "unverified",
+        promotable_page_ids: null,
+        page_business_id: resolvedPageBmId,
+        account_business_id: resolvedAccBmId,
+        matched_bm_id: null,
+      };
+    }
+
+    return {
+      allowed: false,
+      reason: "not_linked_or_empty",
+      promotable_page_ids: promotablePages,
+      page_business_id: resolvedPageBmId,
+      account_business_id: resolvedAccBmId,
+      matched_bm_id: null,
+    };
   }
 
   async listBusinessesWithAdAccounts(
@@ -932,17 +1200,29 @@ export class MetaAdsService {
     };
 
     const warnings: string[] = [];
+    const cleanCompanyPageId = companyFbPageId?.trim() || "";
 
-    const [meAccountsRes, bmListRes] = await Promise.allSettled([
-      this.listAdAccounts(),
-      this.requestAllPages<{ id: string; name?: string }>(
-        "/me/businesses",
-        {
-          fields: "id,name",
-          limit: 50,
-        },
-        5
+    const businessesPromise = this.requestAllPages<{ id: string; name?: string }>(
+      "/me/businesses",
+      {
+        fields: "id,name",
+        limit: 50,
+      },
+      5
+    );
+
+    const [meAccountsRes, bmListRes, pageSummary] = await Promise.all([
+      this.listAdAccounts().then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason })
       ),
+      businessesPromise.then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason })
+      ),
+      cleanCompanyPageId
+        ? this.getPageSummary(cleanCompanyPageId)
+        : Promise.resolve(null),
     ]);
 
     const meAccounts =
@@ -1000,21 +1280,28 @@ export class MetaAdsService {
     ): MetaAdAccountSummary => {
       const normalizedId = normalizeAdAccountId(raw.id);
       const statusCode = Number(raw.account_status ?? 0);
+      const rawBusinessId = raw.business?.id?.trim() || null;
+      const ownerBusinessId =
+        ownershipType === "OWNED" ? rawBusinessId || bm.id : rawBusinessId;
       return {
         id: normalizedId,
         name: raw.name?.trim() || raw.id,
         currency: (raw.currency || "BRL").toUpperCase(),
         account_status: statusCode,
-        business_id: raw.business?.id?.trim() || bm.id,
+        business_id: rawBusinessId || bm.id,
         business_name:
           bm.name?.trim() ||
           raw.business?.name?.trim() ||
           raw.business_name?.trim() ||
           `BM ${bm.id}`,
+        owner_business_id: ownerBusinessId,
         ownership_type: ownershipType,
         is_active: statusCode === 1,
       };
     };
+
+    const bmOwnedAccountsCache = new Map<string, Promise<Set<string> | null>>();
+    const bmOwnedPagesCache = new Map<string, Promise<Set<string> | null>>();
 
     let bmEdgePermissionWarned = false;
     const bmChunkSize = 5;
@@ -1025,9 +1312,9 @@ export class MetaAdsService {
           if (!bm.id) return;
           const fetchBmEdge = async (
             edge: "owned_ad_accounts" | "client_ad_accounts"
-          ): Promise<RawMetaAdAccount[]> => {
+          ): Promise<{ ok: boolean; rows: RawMetaAdAccount[] }> => {
             try {
-              return await this.requestAllPages<RawMetaAdAccount>(
+              const rows = await this.requestAllPages<RawMetaAdAccount>(
                 `/${encodeURIComponent(bm.id)}/${edge}`,
                 {
                   fields:
@@ -1035,15 +1322,17 @@ export class MetaAdsService {
                   limit: 100,
                 }
               );
+              return { ok: true, rows };
             } catch (err) {
               try {
-                return await this.requestAllPages<RawMetaAdAccount>(
+                const rows = await this.requestAllPages<RawMetaAdAccount>(
                   `/${encodeURIComponent(bm.id)}/${edge}`,
                   {
                     fields: "id,name,currency,account_status,business_name",
                     limit: 100,
                   }
                 );
+                return { ok: true, rows };
               } catch (fallbackErr) {
                 if (!bmEdgePermissionWarned) {
                   bmEdgePermissionWarned = true;
@@ -1057,17 +1346,26 @@ export class MetaAdsService {
                     `Aviso ao consultar contas da BM ${bm.name || bm.id} (${edge}): ${errMsg}`
                   );
                 }
-                return [];
+                return { ok: false, rows: [] };
               }
             }
           };
 
-          const [ownedRows, clientRows] = await Promise.all([
+          const [ownedRes, clientRes] = await Promise.all([
             fetchBmEdge("owned_ad_accounts"),
             fetchBmEdge("client_ad_accounts"),
           ]);
 
-          for (const raw of ownedRows) {
+          if (ownedRes.ok) {
+            bmOwnedAccountsCache.set(
+              bm.id,
+              Promise.resolve(
+                new Set(ownedRes.rows.map((r) => normalizeAdAccountId(r.id)))
+              )
+            );
+          }
+
+          for (const raw of ownedRes.rows) {
             const mapped = mapBmRawAccount(raw, bm, "OWNED");
             const prev = accountMap.get(mapped.id);
             accountMap.set(mapped.id, {
@@ -1075,10 +1373,12 @@ export class MetaAdsService {
               ...mapped,
               business_id: mapped.business_id || prev?.business_id || null,
               business_name: mapped.business_name || prev?.business_name || null,
+              owner_business_id:
+                mapped.owner_business_id || prev?.owner_business_id || null,
             });
           }
 
-          for (const raw of clientRows) {
+          for (const raw of clientRes.rows) {
             const mapped = mapBmRawAccount(raw, bm, "CLIENT");
             const prev = accountMap.get(mapped.id);
             accountMap.set(mapped.id, {
@@ -1086,6 +1386,8 @@ export class MetaAdsService {
               ...mapped,
               business_id: mapped.business_id || prev?.business_id || null,
               business_name: mapped.business_name || prev?.business_name || null,
+              owner_business_id:
+                mapped.owner_business_id || prev?.owner_business_id || null,
             });
           }
         })
@@ -1123,19 +1425,45 @@ export class MetaAdsService {
     }
 
     const rawAccountsList = Array.from(accountMap.values());
-    const cleanCompanyPageId = companyFbPageId?.trim() || "";
+    const safeBusinessesPromise = businessesPromise.catch(
+      () => [] as Array<{ id: string; name?: string }>
+    );
 
     const accounts = await Promise.all(
       rawAccountsList.map(async (acc) => {
         if (!cleanCompanyPageId) return acc;
-        const pageIds = await this.getAccountPromotablePageIds(acc.id);
-        if (pageIds === null) {
-          return acc;
+        const compatibility = await this.validateAdAccountForPage(
+          acc.id,
+          cleanCompanyPageId,
+          {
+            accountSummary: acc,
+            pageSummary,
+            bmOwnedPagesCache,
+            bmOwnedAccountsCache,
+            businessesPromise: safeBusinessesPromise,
+          }
+        );
+
+        const resolvedBusinessId =
+          acc.business_id ||
+          compatibility.matched_bm_id ||
+          compatibility.account_business_id ||
+          null;
+
+        if (compatibility.reason === "unverified") {
+          return {
+            ...acc,
+            ...(resolvedBusinessId ? { business_id: resolvedBusinessId } : {}),
+            page_match_reason: compatibility.reason,
+          };
         }
+
         return {
           ...acc,
-          promotable_page_ids: pageIds,
-          matches_company_page: pageIds.includes(cleanCompanyPageId),
+          ...(resolvedBusinessId ? { business_id: resolvedBusinessId } : {}),
+          promotable_page_ids: compatibility.promotable_page_ids ?? undefined,
+          matches_company_page: compatibility.allowed,
+          page_match_reason: compatibility.reason,
         };
       })
     );

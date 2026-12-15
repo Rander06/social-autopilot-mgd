@@ -3184,6 +3184,21 @@ export class CampaignOrchestratorService {
     };
   }
 
+  private static formatAccountPageCompatibilityError(
+    accountLabel: string,
+    pageId: string,
+    compatibility: {
+      reason: string;
+      page_business_id: string | null;
+      account_business_id: string | null;
+    }
+  ): string {
+    if (compatibility.reason === "different_bm") {
+      return `A conta de anúncios ${accountLabel} pertence à BM ${compatibility.account_business_id || "(outra BM)"}, diferente da BM da Página desta empresa (${pageId}${compatibility.page_business_id ? ` / BM ${compatibility.page_business_id}` : ""}), e não está vinculada em promote_pages. Conecte conta e Página na mesma BM no Meta Business Manager.`;
+    }
+    return `A conta de anúncios ${accountLabel} não possui a Página única desta empresa (${pageId}) em promote_pages nem pertence à mesma BM que ela. Vincule a Página e a conta na mesma BM no Meta Business Manager primeiro.`;
+  }
+
   static async saveAdAccountSettings(input: {
     companyId: string;
     userId?: string | null;
@@ -3204,15 +3219,27 @@ export class CampaignOrchestratorService {
   }) {
     const secrets = await getCompanySecrets(input.companyId);
     const cleanPageId = secrets.fb_page_id?.trim() || "";
+    let resolvedBusinessId = input.business_id;
     if (secrets.meta_access_token && cleanPageId) {
       const metaAds = new MetaAdsService(secrets.meta_access_token);
-      const promotablePages = await metaAds.getAccountPromotablePageIds(
-        input.ad_account_id
+      const compatibility = await metaAds.validateAdAccountForPage(
+        input.ad_account_id,
+        cleanPageId
       );
-      if (promotablePages !== null && !promotablePages.includes(cleanPageId)) {
+      if (!compatibility.allowed) {
         throw new Error(
-          `Esta conta de anúncios (${input.ad_account_id}) não possui permissão para anunciar a Página única desta empresa (${cleanPageId}). Vincule a Página à conta/BM no Meta Business Manager primeiro.`
+          CampaignOrchestratorService.formatAccountPageCompatibilityError(
+            `(${input.ad_account_id})`,
+            cleanPageId,
+            compatibility
+          )
         );
+      }
+      if (!resolvedBusinessId) {
+        resolvedBusinessId =
+          compatibility.matched_bm_id ||
+          compatibility.account_business_id ||
+          resolvedBusinessId;
       }
     }
 
@@ -3222,7 +3249,7 @@ export class CampaignOrchestratorService {
       provider: "META",
       ad_account_id: input.ad_account_id,
       account_name: input.account_name,
-      business_id: input.business_id,
+      business_id: resolvedBusinessId,
       business_name: input.business_name,
       currency: input.currency,
       account_status: input.account_status,
@@ -3258,6 +3285,11 @@ export class CampaignOrchestratorService {
       secrets.meta_access_token && cleanPageId
         ? new MetaAdsService(secrets.meta_access_token)
         : null;
+    const sharedPageSummary = metaAdsForValidation
+      ? await metaAdsForValidation.getPageSummary(cleanPageId)
+      : null;
+    const bmOwnedPagesCache = new Map<string, Promise<Set<string> | null>>();
+    const bmOwnedAccountsCache = new Map<string, Promise<Set<string> | null>>();
     let hasDefault = existingList.some((a) => a.is_default);
 
     const savedAccounts: AdAccountConfig[] = [];
@@ -3265,14 +3297,28 @@ export class CampaignOrchestratorService {
       const cleanId = item.ad_account_id?.trim();
       if (!cleanId) continue;
       const normalizedId = normalizeAdAccountId(cleanId);
+      let matchedBmId: string | null = null;
       if (metaAdsForValidation && cleanPageId) {
-        const promotablePages =
-          await metaAdsForValidation.getAccountPromotablePageIds(normalizedId);
-        if (promotablePages !== null && !promotablePages.includes(cleanPageId)) {
+        const compatibility = await metaAdsForValidation.validateAdAccountForPage(
+          normalizedId,
+          cleanPageId,
+          {
+            pageSummary: sharedPageSummary,
+            bmOwnedPagesCache,
+            bmOwnedAccountsCache,
+          }
+        );
+        if (!compatibility.allowed) {
           throw new Error(
-            `A conta ${item.account_name || normalizedId} não está vinculada à Página única desta empresa (${cleanPageId}). Apenas contas da Página cadastrada podem ser adicionadas.`
+            CampaignOrchestratorService.formatAccountPageCompatibilityError(
+              `${item.account_name || normalizedId}`,
+              cleanPageId,
+              compatibility
+            )
           );
         }
+        matchedBmId =
+          compatibility.matched_bm_id || compatibility.account_business_id;
       }
       const existing = existingList.find(
         (a) => a.ad_account_id === normalizedId
@@ -3289,8 +3335,8 @@ export class CampaignOrchestratorService {
         account_name: item.account_name?.trim() || existing?.account_name || normalizedId,
         business_id:
           item.business_id !== undefined
-            ? item.business_id
-            : existing?.business_id,
+            ? item.business_id || matchedBmId
+            : existing?.business_id || matchedBmId,
         business_name:
           item.business_name !== undefined
             ? item.business_name
