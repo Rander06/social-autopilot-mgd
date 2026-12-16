@@ -2968,11 +2968,21 @@ export class MetaAdsService {
       body.end_time = parsedEnd.toISOString();
     }
     if (Object.keys(body).length === 0) return { success: true };
-    const res = await this.request<{ success?: boolean }>(`/${cleanId}`, {
-      method: "POST",
-      body,
-    });
-    return { success: res.success !== false };
+    try {
+      const res = await this.request<{ success?: boolean }>(`/${cleanId}`, {
+        method: "POST",
+        body,
+      });
+      return { success: res.success !== false };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (/start_time.*cannot be edited|already started/i.test(msg)) {
+        throw new Error(
+          "A Meta não permite alterar a data de início porque este conjunto já começou (mesmo pausado). Mantenha o início atual e altere apenas a data de término."
+        );
+      }
+      throw err;
+    }
   }
 
   async updateAdFields(

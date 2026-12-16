@@ -24,6 +24,7 @@ import {
   Topic,
 } from "@/lib/types";
 import type { AIServiceKey, AIServicePreference } from "@/lib/ai-catalog";
+import { canEditMetaAdSetStartTime } from "@/lib/ads-schedule-rules";
 import { INTEGRATION_GUIDES } from "@/lib/integration-guides";
 import { CampaignsReportCharts } from "./CampaignsReportCharts";
 import { ImageLightboxModal } from "./ImageLightboxModal";
@@ -3829,6 +3830,8 @@ function EditCampaignModal({
   const [endDateTimeInput, setEndDateTimeInput] = useState("");
   const [noEndDate, setNoEndDate] = useState(true);
   const [scheduleTouched, setScheduleTouched] = useState(false);
+  const [canEditStartTime, setCanEditStartTime] = useState(false);
+  const [startTimeTouched, setStartTimeTouched] = useState(false);
 
   // Nomes dos anúncios
   const [adNames, setAdNames] = useState<
@@ -3872,6 +3875,7 @@ function EditCampaignModal({
           location_summary: string;
           location_radius_km: number;
           start_time: string | null;
+          can_edit_start_time?: boolean;
           end_time: string | null;
           no_end_date: boolean;
         };
@@ -3895,6 +3899,12 @@ function EditCampaignModal({
             setStartDateTimeInput(toLocalDateTimeInputValue(parsedStart));
           }
         }
+        setCanEditStartTime(
+          typeof d.can_edit_start_time === "boolean"
+            ? d.can_edit_start_time
+            : canEditMetaAdSetStartTime(d.start_time)
+        );
+        setStartTimeTouched(false);
         setNoEndDate(Boolean(d.no_end_date));
         if (d.end_time) {
           const parsedEnd = new Date(d.end_time);
@@ -3979,9 +3989,16 @@ function EditCampaignModal({
         ? new Date(endDateTimeInput).toISOString()
         : null;
 
+    const effectiveStartChanged = canEditStartTime && startTimeTouched;
+
     if (scheduleTouched && !noEndDate && endIso) {
+      const endMs = new Date(endIso).getTime();
+      if (endMs <= Date.now() + 60_000) {
+        setErrorMsg("A data/hora de término deve estar no futuro.");
+        return;
+      }
       const startMs = startIso ? new Date(startIso).getTime() : Date.now();
-      if (new Date(endIso).getTime() <= startMs + 60_000) {
+      if (endMs <= startMs + 60_000) {
         setErrorMsg(
           "A data/hora de término deve ser posterior à data/hora de início."
         );
@@ -4012,7 +4029,8 @@ function EditCampaignModal({
             ? { ...selectedLocation, radius_km: parsedRadius }
             : undefined,
           scheduleChanged: scheduleTouched,
-          startTime: startIso,
+          startTimeChanged: effectiveStartChanged,
+          startTime: effectiveStartChanged ? startIso : undefined,
           endTime: endIso,
           noEndDate,
           adNames: adNames.map((a) => ({ id: a.id, adName: a.adName })),
@@ -4310,20 +4328,38 @@ function EditCampaignModal({
           </p>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
-              <label className="block text-[10px] font-bold text-slate-600">
-                Data e Hora de Início
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <label className="block text-[10px] font-bold text-slate-600">
+                  Data e Hora de Início
+                </label>
+                {!loadingDetails && !canEditStartTime && (
+                  <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[9px] font-bold text-slate-600">
+                    Bloqueado (igual à Meta)
+                  </span>
+                )}
+              </div>
               <input
                 type="datetime-local"
                 value={startDateTimeInput}
+                disabled={!canEditStartTime || loadingDetails}
                 onChange={(e) => {
+                  if (!canEditStartTime) return;
                   setScheduleTouched(true);
+                  setStartTimeTouched(true);
                   setStartDateTimeInput(e.target.value);
                 }}
-                className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                className={`mt-0.5 w-full rounded-lg border px-2.5 py-1.5 text-xs ${
+                  !canEditStartTime || loadingDetails
+                    ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500"
+                    : "border-slate-200 bg-white text-slate-900"
+                }`}
               />
-              <span className="mt-0.5 block text-[9px] text-slate-500">
-                A Meta só altera o início se a nova data estiver no futuro.
+              <span className="mt-0.5 block text-[9px] leading-snug text-slate-500">
+                {loadingDetails
+                  ? "Verificando regra de agendamento na Meta..."
+                  : !canEditStartTime
+                    ? "Bloqueado como na Meta: após criar/iniciar o conjunto (mesmo pausado), a data de início não pode ser alterada. Você ainda pode editar a data de término."
+                    : "Agendamento futuro: a Meta permite alterar o início enquanto o horário agendado ainda não começou."}
               </span>
             </div>
             <div>

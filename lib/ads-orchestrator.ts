@@ -21,6 +21,10 @@ import {
 } from "./demo-mode";
 import { formatMetaRejectionReasonPtBr } from "./ads-report-helpers";
 import {
+  canEditMetaAdSetStartTime,
+  isStartTimeDifferent,
+} from "./ads-schedule-rules";
+import {
   appendAuditLog,
   createAdCampaignAdRecord,
   createAdCampaignRecord,
@@ -3950,6 +3954,8 @@ export class CampaignOrchestratorService {
         ? dbTargeting._no_end_date
         : !endTime;
 
+    const canEditStartTime = canEditMetaAdSetStartTime(startTime);
+
     return {
       campaign_name: campaign.name,
       adset_name:
@@ -3968,6 +3974,7 @@ export class CampaignOrchestratorService {
       location_summary: locationSummary || "Brasil",
       location_radius_km: locationRadiusKm,
       start_time: startTime,
+      can_edit_start_time: canEditStartTime,
       end_time: endTime,
       no_end_date: noEndDate,
     };
@@ -3987,6 +3994,7 @@ export class CampaignOrchestratorService {
     locationRadiusKm?: number;
     selectedLocation?: AdGeoLocationSelection | null;
     scheduleChanged?: boolean;
+    startTimeChanged?: boolean;
     startTime?: string | null;
     endTime?: string | null;
     noEndDate?: boolean;
@@ -4069,13 +4077,17 @@ export class CampaignOrchestratorService {
       dbPatch.daily_budget_cents = nextBudget;
     }
 
+    let liveAdsetDetails: Awaited<
+      ReturnType<MetaAdsService["fetchAdSetDetails"]>
+    > | undefined;
+
     if (params.audienceChanged) {
-      const liveDetails = campaign.meta_adset_id
+      liveAdsetDetails = campaign.meta_adset_id
         ? await metaAds.fetchAdSetDetails(campaign.meta_adset_id).catch(() => null)
         : null;
       const baseMetaTargeting: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(
-        liveDetails?.targeting || campaign.targeting_json || {}
+        liveAdsetDetails?.targeting || campaign.targeting_json || {}
       )) {
         if (!k.startsWith("_")) {
           baseMetaTargeting[k] = v;
@@ -4154,6 +4166,51 @@ export class CampaignOrchestratorService {
     }
 
     if (params.scheduleChanged) {
+      if (liveAdsetDetails === undefined && campaign.meta_adset_id) {
+        liveAdsetDetails = await metaAds
+          .fetchAdSetDetails(campaign.meta_adset_id)
+          .catch(() => null);
+      }
+      const existingStartTime =
+        liveAdsetDetails?.start_time ||
+        (typeof campaign.targeting_json?._start_time === "string"
+          ? campaign.targeting_json._start_time
+          : null);
+      const canEditStart = canEditMetaAdSetStartTime(existingStartTime);
+      const wantsStartChange = Boolean(
+        params.startTime &&
+          (params.startTimeChanged === true ||
+            (params.startTimeChanged === undefined &&
+              isStartTimeDifferent(existingStartTime, params.startTime)))
+      );
+
+      let effectiveStartMs = existingStartTime
+        ? new Date(existingStartTime).getTime()
+        : NaN;
+
+      if (wantsStartChange && params.startTime) {
+        if (!canEditStart) {
+          if (params.startTimeChanged === true) {
+            throw new Error(
+              "A Meta não permite alterar a data de início de um conjunto que já começou (mesmo pausado). Você pode alterar a data de término ou criar/duplicar o conjunto para agendar outro início."
+            );
+          }
+        } else {
+          const startDate = new Date(params.startTime);
+          if (
+            Number.isNaN(startDate.getTime()) ||
+            startDate.getTime() <= Date.now() + 60_000
+          ) {
+            throw new Error(
+              "A nova data/hora de início precisa estar no futuro."
+            );
+          }
+          adsetUpdate.startTime = params.startTime;
+          nextTargetingJson._start_time = params.startTime;
+          effectiveStartMs = startDate.getTime();
+        }
+      }
+
       if (params.noEndDate) {
         adsetUpdate.noEndDate = true;
         nextTargetingJson._no_end_date = true;
@@ -4162,26 +4219,27 @@ export class CampaignOrchestratorService {
         adsetUpdate.noEndDate = false;
         nextTargetingJson._no_end_date = false;
         if (params.endTime !== undefined) {
+          if (params.endTime) {
+            const endDate = new Date(params.endTime);
+            if (Number.isNaN(endDate.getTime())) {
+              throw new Error("Data/hora de término inválida.");
+            }
+            if (endDate.getTime() <= Date.now() + 60_000) {
+              throw new Error(
+                "A data/hora de término deve estar no futuro em relação ao horário atual."
+              );
+            }
+            if (
+              Number.isFinite(effectiveStartMs) &&
+              endDate.getTime() <= effectiveStartMs + 60_000
+            ) {
+              throw new Error(
+                "A data/hora de término deve ser posterior à data/hora de início."
+              );
+            }
+          }
           adsetUpdate.endTime = params.endTime;
           nextTargetingJson._end_time = params.endTime;
-        }
-      }
-      if (params.startTime) {
-        const startDate = new Date(params.startTime);
-        if (!Number.isNaN(startDate.getTime())) {
-          if (
-            !params.noEndDate &&
-            params.endTime &&
-            new Date(params.endTime).getTime() <= startDate.getTime() + 60_000
-          ) {
-            throw new Error(
-              "A data/hora de término deve ser posterior à data/hora de início."
-            );
-          }
-          if (startDate.getTime() > Date.now() + 60_000) {
-            adsetUpdate.startTime = params.startTime;
-          }
-          nextTargetingJson._start_time = params.startTime;
         }
       }
     }

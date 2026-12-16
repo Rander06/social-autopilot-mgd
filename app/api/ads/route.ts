@@ -800,6 +800,10 @@ export async function POST(request: NextRequest) {
             ? null
             : undefined;
       const scheduleChanged = Boolean(body.scheduleChanged);
+      const startTimeChanged =
+        typeof body.startTimeChanged === "boolean"
+          ? body.startTimeChanged
+          : undefined;
       const startTime =
         typeof body.startTime === "string"
           ? body.startTime.trim() || null
@@ -832,6 +836,7 @@ export async function POST(request: NextRequest) {
         locationRadiusKm,
         selectedLocation,
         scheduleChanged,
+        startTimeChanged,
         startTime,
         endTime,
         noEndDate,

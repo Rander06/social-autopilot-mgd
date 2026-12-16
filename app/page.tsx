@@ -1957,6 +1957,7 @@ export default function SaasAppPage() {
     string,
     unknown
   > | null>(null);
+  const [aiModelsSectionOpen, setAiModelsSectionOpen] = useState(false);
 
   // Topic Editor & Categorias
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
@@ -12361,103 +12362,153 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   })()}
 
                   <div className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:p-4">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
-                          Motores e Modelos de IA por Serviço
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-slate-600">
-                          Escolha o provedor e modelo específico de cada ambiente
-                          com foco em custo-benefício. Em artes 100% IA e
-                          ambientação, o padrão econômico do sistema é{" "}
-                          <code>gpt-image-2.6-flare</code> (~US$ 0,014/img).
-                        </p>
-                        <p className="mt-1 text-[10px] font-medium text-amber-700">
-                          Nota: os valores em US$ e R$ exibidos abaixo são
-                          referências aproximadas e não são 100% atualizados em
-                          tempo real (variam conforme tabela dos provedores e
-                          cotação do dólar).
-                        </p>
-                      </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
-                        disabled={savingInteg}
-                        onClick={() => {
-                          const defaults = getDefaultAIServicePreferences();
-                          const nextPrefs: Record<AIServiceKey, AIServicePreference> = {
-                            ...defaults,
-                            reels_video: integServicePrefs.reels_video,
-                          };
-                          void persistAIServicePreferences(
-                            nextPrefs,
-                            "Padrões de IA restaurados e salvos com sucesso!"
-                          );
-                        }}
-                        className="w-full shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-center text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-slate-100 disabled:opacity-50 sm:w-auto"
+                        onClick={() =>
+                          setAiModelsSectionOpen((prev) => !prev)
+                        }
+                        className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left"
                       >
-                        {savingInteg ? "Salvando padrões..." : "Restaurar todos os padrões"}
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+                          Motores e Modelos de IA por Serviço
+                        </span>
+                        <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                          {
+                            AI_SERVICE_DEFINITIONS.filter(
+                              (def) => def.key !== "reels_video"
+                            ).length
+                          }{" "}
+                          serviços
+                        </span>
+                        {!allowMultiAiInPlan && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                            🔒 1 IA no plano
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAiModelsSectionOpen((prev) => !prev)
+                        }
+                        className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                      >
+                        {aiModelsSectionOpen ? "Encolher ▲" : "Estender ▼"}
                       </button>
                     </div>
 
-                    {!allowMultiAiInPlan && (
-                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
-                        🔒 <strong>Multi-IA bloqueado no plano {workspace.plan.name}:</strong>{" "}
-                        este plano permite utilizar apenas 1 provedor de IA por vez
-                        {singleAllowedAiProvider
-                          ? ` (${singleAllowedAiProvider})`
-                          : ""}
-                        . Para combinar Gemini, ChatGPT e Claude simultaneamente entre
-                        serviços, faça upgrade de plano.
+                    {aiModelsSectionOpen && (
+                      <div className="space-y-3 pt-1">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[11px] text-slate-600">
+                              Escolha o provedor e modelo específico de cada
+                              ambiente com foco em custo-benefício. Em artes 100%
+                              IA e ambientação, o padrão econômico do sistema é{" "}
+                              <code>gpt-image-2.6-flare</code> (~US$ 0,014/img).
+                            </p>
+                            <p className="mt-1 text-[10px] font-medium text-amber-700">
+                              Nota: os valores em US$ e R$ exibidos abaixo são
+                              referências aproximadas e não são 100% atualizados
+                              em tempo real (variam conforme tabela dos
+                              provedores e cotação do dólar).
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={savingInteg}
+                            onClick={() => {
+                              const defaults = getDefaultAIServicePreferences();
+                              const nextPrefs: Record<
+                                AIServiceKey,
+                                AIServicePreference
+                              > = {
+                                ...defaults,
+                                reels_video: integServicePrefs.reels_video,
+                              };
+                              void persistAIServicePreferences(
+                                nextPrefs,
+                                "Padrões de IA restaurados e salvos com sucesso!"
+                              );
+                            }}
+                            className="w-full shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-center text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-slate-100 disabled:opacity-50 sm:w-auto"
+                          >
+                            {savingInteg
+                              ? "Salvando padrões..."
+                              : "Restaurar todos os padrões"}
+                          </button>
+                        </div>
+
+                        {!allowMultiAiInPlan && (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                            🔒{" "}
+                            <strong>
+                              Multi-IA bloqueado no plano {workspace.plan.name}:
+                            </strong>{" "}
+                            este plano permite utilizar apenas 1 provedor de IA
+                            por vez
+                            {singleAllowedAiProvider
+                              ? ` (${singleAllowedAiProvider})`
+                              : ""}
+                            . Para combinar Gemini, ChatGPT e Claude
+                            simultaneamente entre serviços, faça upgrade de
+                            plano.
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 gap-3">
+                          {AI_SERVICE_DEFINITIONS.filter(
+                            (def) => def.key !== "reels_video"
+                          ).map((def) => (
+                            <AIServiceSelectorCard
+                              key={def.key}
+                              definition={def}
+                              value={integServicePrefs[def.key]}
+                              allowMultiAi={allowMultiAiInPlan}
+                              lockedProvider={singleAllowedAiProvider}
+                              keyAvailability={{
+                                gemini: workspace.integrations.has_gemini_key,
+                                openai: workspace.integrations.has_openai_key,
+                                claude: workspace.integrations.has_anthropic_key,
+                              }}
+                              onChange={(nextPref) => {
+                                setIntegServicePrefs((prev) => ({
+                                  ...prev,
+                                  [def.key]: nextPref,
+                                }));
+                                if (def.key === "post_copy") {
+                                  setIntegTextAi(
+                                    toLegacyTextProvider(nextPref.provider)
+                                  );
+                                }
+                                if (def.key === "creative_image") {
+                                  setIntegImageAi(
+                                    toLegacyImageProvider(nextPref.provider)
+                                  );
+                                }
+                              }}
+                              onRestoreDefault={() => {
+                                const fallback = getServiceDefinition(
+                                  def.key
+                                ).defaultPreference;
+                                const nextPrefs: Record<
+                                  AIServiceKey,
+                                  AIServicePreference
+                                > = {
+                                  ...integServicePrefs,
+                                  [def.key]: { ...fallback },
+                                };
+                                void persistAIServicePreferences(
+                                  nextPrefs,
+                                  `Padrão de "${def.title}" restaurado e salvo com sucesso!`
+                                );
+                              }}
+                            />
+                          ))}
+                        </div>
                       </div>
                     )}
-
-                    <div className="grid grid-cols-1 gap-3">
-                      {AI_SERVICE_DEFINITIONS.filter(
-                        (def) => def.key !== "reels_video"
-                      ).map((def) => (
-                        <AIServiceSelectorCard
-                          key={def.key}
-                          definition={def}
-                          value={integServicePrefs[def.key]}
-                          allowMultiAi={allowMultiAiInPlan}
-                          lockedProvider={singleAllowedAiProvider}
-                          keyAvailability={{
-                            gemini: workspace.integrations.has_gemini_key,
-                            openai: workspace.integrations.has_openai_key,
-                            claude: workspace.integrations.has_anthropic_key,
-                          }}
-                          onChange={(nextPref) => {
-                            setIntegServicePrefs((prev) => ({
-                              ...prev,
-                              [def.key]: nextPref,
-                            }));
-                            if (def.key === "post_copy") {
-                              setIntegTextAi(
-                                toLegacyTextProvider(nextPref.provider)
-                              );
-                            }
-                            if (def.key === "creative_image") {
-                              setIntegImageAi(
-                                toLegacyImageProvider(nextPref.provider)
-                              );
-                            }
-                          }}
-                          onRestoreDefault={() => {
-                            const fallback = getServiceDefinition(
-                              def.key
-                            ).defaultPreference;
-                            const nextPrefs: Record<AIServiceKey, AIServicePreference> = {
-                              ...integServicePrefs,
-                              [def.key]: { ...fallback },
-                            };
-                            void persistAIServicePreferences(
-                              nextPrefs,
-                              `Padrão de "${def.title}" restaurado e salvo com sucesso!`
-                            );
-                          }}
-                        />
-                      ))}
-                    </div>
                   </div>
 
                   <label
@@ -12927,12 +12978,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     disabled={savingInteg}
                     className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 py-3 text-xs font-bold text-white shadow-md"
                   >
-                      {savingInteg
-                        ? "Criptografando e Salvando..."
-                        : "Salvar Credenciais com Criptografia AES-256"}
-                    </button>
-                  </form>
-                </div>
+                    {savingInteg
+                      ? "Criptografando e Salvando..."
+                      : "Salvar Credenciais com Criptografia AES-256"}
+                  </button>
+                </form>
+              </div>
             )}
 
             {/* ---------- ABA 6: HISTÓRICO DE PUBLICAÇÕES ---------- */}
