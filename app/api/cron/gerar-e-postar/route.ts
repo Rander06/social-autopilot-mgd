@@ -10,6 +10,7 @@ import {
 } from "@/lib/ai-catalog";
 import {
   AICreditError,
+  autoTagUntaggedTopicPhotos,
   buildVertical916FromFeedUrl,
   cleanCreativePrompt,
   enhanceProductPhotoWithAI,
@@ -22,6 +23,7 @@ import {
   uploadBufferToR2,
 } from "@/lib/ai-engine";
 import { renderArtSlidesBuffers } from "@/lib/art-renderer";
+import { assignUniquePhotosToSlides } from "@/lib/carousel-photo-matcher";
 import { normalizeBrandCardLayout } from "@/lib/presets";
 import { getSessionFromRequest } from "@/lib/crypto";
 import {
@@ -39,8 +41,9 @@ import {
   findDueScheduledTopics,
   getBrandSettings,
   getCompanySecrets,
-  getLastTopicHeadlines,
+    getLastTopicHeadlines,
   incrementCompanyPostUsage,
+  listPhotosByCompany,
   listTopicsByCompany,
   markTopicPhotoUsed,
   normalizePublishTargets,
@@ -51,6 +54,7 @@ import {
   recordGeneratedPost,
   refreshTikTokTokenIfNeeded,
   updatePostRecord,
+  updateTopicPhotoMetadata,
 } from "@/lib/store";
 import {
   AIPhotoMode,
@@ -59,6 +63,7 @@ import {
   isCreativeAiPhotoMode,
   isPlanAiPhotoRequired,
   PostFormat,
+  PublishedMetaChannelIds,
   PublishTargets,
   Topic,
   TopicPhotoUsageMode,
@@ -181,9 +186,29 @@ async function runPostPipeline(params: {
       ? getLastTopicHeadlines(params.companyId, topic.id, 10)
       : Promise.resolve([] as string[]),
   ]);
-  const effectiveQueueCount =
+  const reusingExistingImages = Boolean(
+    !params.previewOnly &&
+      params.existingImageUrls &&
+      params.existingImageUrls.length > 0
+  );
+  const cardLayout = normalizeBrandCardLayout(brand.card_layout);
+  const shouldUseSemanticSlideMatcher =
     aiPhotoMode === "NONE" &&
-    normalizeBrandCardLayout(brand.card_layout) === "split_dual_photo"
+    Boolean(topic) &&
+    !params.manualPhotoUrl?.trim() &&
+    !params.manualPhotoBase64 &&
+    !reusingExistingImages &&
+    (format === "CAROUSEL" || cardLayout === "split_dual_photo");
+
+  const activeTopicPhotos =
+    shouldUseSemanticSlideMatcher && topic
+      ? (await listPhotosByCompany(params.companyId)).filter(
+          (p) => p.topic_id === topic.id && p.include_in_ai !== false
+        )
+      : [];
+
+  const effectiveQueueCount =
+    aiPhotoMode === "NONE" && cardLayout === "split_dual_photo"
       ? slidesCount === 1
         ? 2
         : Math.min(12, slidesCount * 2)
@@ -191,7 +216,7 @@ async function runPostPipeline(params: {
         ? slidesCount
         : 1;
   const [prefetchedPhotoBatch, prefetchedRefPhotos] =
-    shouldPickQueuedPhoto && topic
+    shouldPickQueuedPhoto && topic && !shouldUseSemanticSlideMatcher
       ? shouldUseMultiRef
         ? [
             [] as Awaited<ReturnType<typeof pickNextTopicPhotosBatch>>,
@@ -452,32 +477,6 @@ async function runPostPipeline(params: {
     });
   }
 
-  if (!params.previewOnly) {
-    if (queuedRefPhotos.length > 0) {
-      await Promise.all(
-        queuedRefPhotos.map((p) => markTopicPhotoUsed(p, null))
-      );
-    } else if (queuedPhotoBatch.length > 0) {
-      const seenBatchIds = new Set<string>();
-      const uniqueBatch = queuedPhotoBatch.filter((p) => {
-        if (seenBatchIds.has(p.id)) return false;
-        seenBatchIds.add(p.id);
-        return true;
-      });
-      await Promise.all(
-        uniqueBatch.map((p, idx) =>
-          markTopicPhotoUsed(
-            p,
-            idx === 0 ? enhancedPhotoUrl : null,
-            aiPhotoPrompt
-          )
-        )
-      );
-    } else if (queuedPhoto) {
-      await markTopicPhotoUsed(queuedPhoto, enhancedPhotoUrl, aiPhotoPrompt);
-    }
-  }
-
   const photoToRender = enhancedPhotoUrl || originalPhotoUrl;
   const referencePhotosForAI: ReferencePhotoInput[] =
     queuedRefPhotos.length > 0 && isCreativeAi
@@ -495,6 +494,22 @@ async function runPostPipeline(params: {
             },
           ]
         : [];
+
+  const autoTagPromise =
+    shouldUseSemanticSlideMatcher && activeTopicPhotos.length > 0
+      ? autoTagUntaggedTopicPhotos({
+          photos: activeTopicPhotos.map((p) => ({
+            id: p.id,
+            url: p.enhanced_url || p.original_url,
+            label: p.label,
+          })),
+          keys: {
+            gemini: secrets.gemini_api_key,
+            openai: secrets.openai_api_key,
+          },
+          logs,
+        })
+      : Promise.resolve(new Map<string, string>());
 
   // 3. Gerar Copy com Multi-IA + Memória Anti-Repetição (ou usar texto editado do preview)
   let content: GeneratedContentPayload;
@@ -533,6 +548,104 @@ async function runPostPipeline(params: {
     });
     content = aiRes.content;
     providerUsed = aiRes.providerUsed;
+  }
+
+  let slidePhotoPairs: Array<[string | null, string | null]> | undefined;
+  if (shouldUseSemanticSlideMatcher && activeTopicPhotos.length > 0) {
+    const generatedTags = await autoTagPromise;
+    if (generatedTags.size > 0) {
+      const updates: Array<Promise<unknown>> = [];
+      for (const ph of activeTopicPhotos) {
+        const tag = generatedTags.get(ph.id);
+        if (tag && !ph.label?.trim()) {
+          ph.label = tag;
+          updates.push(
+            updateTopicPhotoMetadata({
+              companyId: params.companyId,
+              photoId: ph.id,
+              label: tag,
+            }).catch(() => null)
+          );
+        }
+      }
+      if (updates.length > 0) {
+        await Promise.all(updates);
+      }
+    }
+
+    const photosPerSlide: 1 | 2 = cardLayout === "split_dual_photo" ? 2 : 1;
+    const slidesForMatching =
+      format === "CAROUSEL"
+        ? content.slides.slice(0, slidesCount)
+        : [
+            {
+              badge: content.tema_visual,
+              title: content.headline_arte,
+              body: [
+                content.subtitulo_arte,
+                content.dor_vs_solucao,
+                ...(content.beneficios || []),
+              ]
+                .filter(Boolean)
+                .join(" "),
+              highlight: offerPrice || "",
+            },
+          ];
+
+    const matchedPerSlide = assignUniquePhotosToSlides({
+      slides: slidesForMatching,
+      photos: activeTopicPhotos,
+      photosPerSlide,
+    });
+
+    slidePhotoPairs = matchedPerSlide.map((pair) => [
+      pair[0] ? pair[0].enhanced_url || pair[0].original_url : null,
+      pair[1] ? pair[1].enhanced_url || pair[1].original_url : null,
+    ]);
+
+    const seenMatchedIds = new Set<string>();
+    const uniqueMatchedPhotos: typeof activeTopicPhotos = [];
+    for (const pair of matchedPerSlide) {
+      for (const ph of pair) {
+        if (!seenMatchedIds.has(ph.id)) {
+          seenMatchedIds.add(ph.id);
+          uniqueMatchedPhotos.push(ph);
+        }
+      }
+    }
+    queuedPhotoBatch = uniqueMatchedPhotos;
+    if (uniqueMatchedPhotos[0]) {
+      originalPhotoUrl = uniqueMatchedPhotos[0].original_url;
+    }
+    log(
+      `Correspondência visual selecionou ${uniqueMatchedPhotos.length} foto(s) única(s) alinhadas ao texto de cada página.`
+    );
+  }
+
+  if (!params.previewOnly) {
+    if (queuedRefPhotos.length > 0) {
+      await Promise.all(
+        queuedRefPhotos.map((p) => markTopicPhotoUsed(p, null))
+      );
+    } else if (queuedPhotoBatch.length > 0) {
+      const seenBatchIds = new Set<string>();
+      const uniqueBatch = queuedPhotoBatch.filter((p) => {
+        if (seenBatchIds.has(p.id)) return false;
+        seenBatchIds.add(p.id);
+        return true;
+      });
+      await Promise.all(
+        uniqueBatch.map((p, idx) =>
+          markTopicPhotoUsed(
+            p,
+            idx === 0 ? enhancedPhotoUrl : null,
+            aiPhotoPrompt
+          )
+        )
+      );
+    } else if (queuedPhoto) {
+      await markTopicPhotoUsed(queuedPhoto, enhancedPhotoUrl, aiPhotoPrompt);
+    }
   }
 
   const cleanedPhotoPrompt = cleanCreativePrompt(aiPhotoPrompt);
@@ -754,8 +867,9 @@ async function runPostPipeline(params: {
       slidesCount,
       aspectRatio,
       offerPrice,
-      productPhotoUrl: photoToRender,
+      productPhotoUrl: enhancedPhotoUrl || originalPhotoUrl,
       productPhotoUrls: batchUrls,
+      slidePhotoPairs,
       aiPhotoMode,
       customPrompt: cleanedVisualPrompt || promptInstructions,
     });
@@ -1073,6 +1187,7 @@ async function runPostPipeline(params: {
   let instagramPostId: string | null = null;
   let facebookPostId: string | null = null;
   let tiktokPostId: string | null = null;
+  let publishedMetaIds: PublishedMetaChannelIds = {};
 
   try {
     const [metaSettled, tkSettled] = await Promise.allSettled([
@@ -1091,9 +1206,16 @@ async function runPostPipeline(params: {
         onPartialPublish: async (ids) => {
           if (ids.instagramPostId) instagramPostId = ids.instagramPostId;
           if (ids.facebookPostId) facebookPostId = ids.facebookPostId;
+          if (ids.channelIds) {
+            publishedMetaIds = { ...publishedMetaIds, ...ids.channelIds };
+          }
           if (!trackedPostId) return;
           const patch: Parameters<typeof updatePostRecord>[1] = {
             logs_json: [...logs],
+            content_json: {
+              ...content,
+              published_meta_ids: publishedMetaIds,
+            },
           };
           if (ids.instagramPostId) patch.ig_post_id = ids.instagramPostId;
           if (ids.facebookPostId) patch.fb_post_id = ids.facebookPostId;
@@ -1123,6 +1245,12 @@ async function runPostPipeline(params: {
     if (metaSettled.status === "fulfilled") {
       instagramPostId = metaSettled.value.instagramPostId;
       facebookPostId = metaSettled.value.facebookPostId;
+      if (metaSettled.value.channelIds) {
+        publishedMetaIds = {
+          ...publishedMetaIds,
+          ...metaSettled.value.channelIds,
+        };
+      }
     }
 
     if (metaSettled.status === "rejected") {
@@ -1132,9 +1260,14 @@ async function runPostPipeline(params: {
       throw tkSettled.reason;
     }
 
+    const finalContentWithMeta: GeneratedContentPayload = {
+      ...content,
+      published_meta_ids: publishedMetaIds,
+    };
     const updated = await updatePostRecord(trackedPostId, {
       status: "PUBLISHED",
       created_at: new Date().toISOString(),
+      content_json: finalContentWithMeta,
       ig_post_id: instagramPostId,
       fb_post_id: facebookPostId,
       tiktok_post_id: tiktokPostId,
@@ -1151,6 +1284,10 @@ async function runPostPipeline(params: {
     if (trackedPostId) {
       await updatePostRecord(trackedPostId, {
         status: "ERROR",
+        content_json: {
+          ...content,
+          published_meta_ids: publishedMetaIds,
+        },
         ...(instagramPostId ? { ig_post_id: instagramPostId } : {}),
         ...(facebookPostId ? { fb_post_id: facebookPostId } : {}),
         ...(tiktokPostId ? { tiktok_post_id: tiktokPostId } : {}),

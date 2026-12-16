@@ -28,6 +28,10 @@ import {
 } from "@/lib/presets";
 import { isDemoCompany } from "@/lib/demo-mode";
 import {
+  extractPublishedMetaChannelIds,
+  isRealExternalPostId,
+} from "@/lib/meta-published-ids";
+import {
   buildSupportWhatsappPreviewText,
   buildSupportWhatsappUrl,
   SUPPORT_EMAIL,
@@ -62,7 +66,12 @@ import {
   saveStoredAssistantOpen,
 } from "./components/AjudaIAClient";
 import { ImageLightboxModal } from "./components/ImageLightboxModal";
+import { PdfGuideButton } from "./components/PdfGuideButton";
 import { SearchableSelect } from "./components/SearchableSelect";
+import {
+  INTEGRATION_GUIDES,
+  META_INTEGRATION_GUIDES,
+} from "@/lib/integration-guides";
 import {
   DoubleConfirmDeleteModal,
   DoubleConfirmRequest,
@@ -2181,8 +2190,11 @@ export default function SaasAppPage() {
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
   const [deletePostModalState, setDeletePostModalState] = useState<{
     post: PostHistoryItem;
-    deleteFacebook: boolean;
-    deleteInstagram: boolean;
+    deleteFacebookFeed: boolean;
+    deleteFacebookReels: boolean;
+    deleteInstagramFeed: boolean;
+    deleteInstagramReels: boolean;
+    deleteInstagramStories: boolean;
     deleteR2: boolean;
     deleteOwnUnusedMedia: boolean;
     confirmed: boolean;
@@ -4582,8 +4594,11 @@ export default function SaasAppPage() {
     );
     setDeletePostModalState({
       post,
-      deleteFacebook: false,
-      deleteInstagram: false,
+      deleteFacebookFeed: false,
+      deleteFacebookReels: false,
+      deleteInstagramFeed: false,
+      deleteInstagramReels: false,
+      deleteInstagramStories: false,
       deleteR2: hasAnyMedia,
       deleteOwnUnusedMedia: false,
       confirmed: false,
@@ -4596,11 +4611,17 @@ export default function SaasAppPage() {
     }
     const {
       post,
-      deleteFacebook,
-      deleteInstagram,
+      deleteFacebookFeed,
+      deleteFacebookReels,
+      deleteInstagramFeed,
+      deleteInstagramReels,
+      deleteInstagramStories,
       deleteR2,
       deleteOwnUnusedMedia,
     } = deletePostModalState;
+    const deleteFacebook = deleteFacebookFeed || deleteFacebookReels;
+    const deleteInstagram =
+      deleteInstagramFeed || deleteInstagramReels || deleteInstagramStories;
     const deleteSocial = deleteFacebook || deleteInstagram;
     setDeletingPostId(post.id);
     setGlobalNotice(null);
@@ -4618,6 +4639,12 @@ export default function SaasAppPage() {
           deleteSocial,
           deleteFacebook,
           deleteInstagram,
+          deleteFacebookFeed,
+          deleteFacebookReels,
+          deleteFacebookStories: false,
+          deleteInstagramFeed,
+          deleteInstagramReels,
+          deleteInstagramStories,
           deleteR2,
           deleteOwnUnusedMedia,
         }),
@@ -9294,20 +9321,26 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         ? "Editar Assunto / Produto"
                         : "Criar Novo Assunto / Produto"}
                     </h2>
-                    <select
-                      value={topicTemplateId}
-                      onChange={(e) => applyNicheTemplate(e.target.value)}
-                      className="w-full max-w-full truncate rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 outline-none sm:w-auto sm:py-1.5"
-                    >
-                      <option value="custom">
-                        Carregar Exemplo de Prompt...
-                      </option>
-                      {NICHE_TOPIC_TEMPLATES.map((tpl) => (
-                        <option key={tpl.id} value={tpl.id}>
-                          {tpl.label}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <PdfGuideButton
+                        guide={INTEGRATION_GUIDES.topics_schedule}
+                        size="xs"
+                      />
+                      <select
+                        value={topicTemplateId}
+                        onChange={(e) => applyNicheTemplate(e.target.value)}
+                        className="w-full max-w-full truncate rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 outline-none sm:w-auto sm:py-1.5"
+                      >
+                        <option value="custom">
+                          Carregar Exemplo de Prompt...
                         </option>
-                      ))}
-                    </select>
+                        {NICHE_TOPIC_TEMPLATES.map((tpl) => (
+                          <option key={tpl.id} value={tpl.id}>
+                            {tpl.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   {!editingTopicId &&
@@ -11344,9 +11377,15 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   onSubmit={handleSaveBrand}
                   className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm lg:col-span-7"
                 >
-                  <h2 className="text-base font-extrabold text-slate-900">
-                    Temas Luminosos &amp; Cores da Marca
-                  </h2>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-base font-extrabold text-slate-900">
+                      Temas Luminosos &amp; Cores da Marca
+                    </h2>
+                    <PdfGuideButton
+                      guide={INTEGRATION_GUIDES.brand_identity}
+                      size="xs"
+                    />
+                  </div>
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     {LUMINOUS_THEME_PRESETS.map((preset) => (
@@ -12206,10 +12245,10 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
 
             {/* ---------- ABA 5: INTEGRAÇÕES (MULTI-IA + META + TIKTOK) ---------- */}
             {clientTab === "integrations" && (
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <div className="mx-auto max-w-4xl">
                 <form
                   onSubmit={handleSaveIntegrations}
-                  className="min-w-0 space-y-5 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6 lg:col-span-7"
+                  className="min-w-0 space-y-5 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-extrabold text-slate-900">
@@ -12563,16 +12602,22 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             </span>
                           )}
                         </label>
-                        {workspace.integrations.has_gemini_key && (
-                          <button
-                            type="button"
-                            disabled={savingInteg}
-                            onClick={() => void handleRemoveAiKey("GEMINI")}
-                            className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                          >
-                            Remover chave
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <PdfGuideButton
+                            guide={INTEGRATION_GUIDES.gemini}
+                            size="xs"
+                          />
+                          {workspace.integrations.has_gemini_key && (
+                            <button
+                              type="button"
+                              disabled={savingInteg}
+                              onClick={() => void handleRemoveAiKey("GEMINI")}
+                              className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              Remover chave
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <input
                         type="password"
@@ -12592,16 +12637,22 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             </span>
                           )}
                         </label>
-                        {workspace.integrations.has_openai_key && (
-                          <button
-                            type="button"
-                            disabled={savingInteg}
-                            onClick={() => void handleRemoveAiKey("OPENAI")}
-                            className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                          >
-                            Remover chave
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <PdfGuideButton
+                            guide={INTEGRATION_GUIDES.openai}
+                            size="xs"
+                          />
+                          {workspace.integrations.has_openai_key && (
+                            <button
+                              type="button"
+                              disabled={savingInteg}
+                              onClick={() => void handleRemoveAiKey("OPENAI")}
+                              className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              Remover chave
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <input
                         type="password"
@@ -12617,20 +12668,27 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           ANTHROPIC_API_KEY (Claude){" "}
                           {workspace.integrations.has_anthropic_key && (
                             <span className="ml-1 font-mono text-emerald-700">
-                              (Salva: {workspace.integrations.anthropic_key_mask})
+                              (Salva:{" "}
+                              {workspace.integrations.anthropic_key_mask})
                             </span>
                           )}
                         </label>
-                        {workspace.integrations.has_anthropic_key && (
-                          <button
-                            type="button"
-                            disabled={savingInteg}
-                            onClick={() => void handleRemoveAiKey("CLAUDE")}
-                            className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                          >
-                            Remover chave
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <PdfGuideButton
+                            guide={INTEGRATION_GUIDES.claude}
+                            size="xs"
+                          />
+                          {workspace.integrations.has_anthropic_key && (
+                            <button
+                              type="button"
+                              disabled={savingInteg}
+                              onClick={() => void handleRemoveAiKey("CLAUDE")}
+                              className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              Remover chave
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <input
                         type="password"
@@ -12646,6 +12704,20 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     <p className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
                       Meta Graph API (Instagram Business &amp; Página Facebook)
                     </p>
+                    <div className="space-y-1.5 rounded-xl border border-indigo-100 bg-white/80 p-2.5">
+                      <p className="text-[11px] font-semibold text-slate-600">
+                        Siga os 3 guias em ordem (abre um por vez em nova aba):
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {META_INTEGRATION_GUIDES.map((guide) => (
+                          <PdfGuideButton
+                            key={guide.id}
+                            guide={guide}
+                            size="xs"
+                          />
+                        ))}
+                      </div>
+                    </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700">
                         META_ACCESS_TOKEN{" "}
@@ -12685,16 +12757,24 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       <p className="text-xs font-extrabold uppercase tracking-wider text-cyan-900">
                         Armazenamento Cloudflare R2 (Obrigatório • Próprio)
                       </p>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${hasClientOwnR2
-                          ? "bg-emerald-100 text-emerald-800"
-                          : "bg-rose-100 text-rose-800"
-                          }`}
-                      >
-                        {hasClientOwnR2
-                          ? "R2 Próprio Conectado"
-                          : "Obrigatório • Pendente"}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <PdfGuideButton
+                          guide={INTEGRATION_GUIDES.cloudflare_r2}
+                          label="Passo a passo R2 (PDF)"
+                          tone="cyan"
+                          size="xs"
+                        />
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${hasClientOwnR2
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-rose-100 text-rose-800"
+                            }`}
+                        >
+                          {hasClientOwnR2
+                            ? "R2 Próprio Conectado"
+                            : "Obrigatório • Pendente"}
+                        </span>
+                      </div>
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <div>
@@ -12797,6 +12877,10 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             : "Desconectado"}
                         </span>
                       </div>
+                      <PdfGuideButton
+                        guide={INTEGRATION_GUIDES.tiktok}
+                        size="xs"
+                      />
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -12843,395 +12927,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     disabled={savingInteg}
                     className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 py-3 text-xs font-bold text-white shadow-md"
                   >
-                    {savingInteg
-                      ? "Criptografando e Salvando..."
-                      : "Salvar Credenciais com Criptografia AES-256"}
-                  </button>
-                </form>
-
-                {/* Tutorial Guiado para o Cliente */}
-                <div className="space-y-4 overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm sm:p-6 lg:col-span-5">
-                  <h2 className="text-base font-extrabold text-slate-900">
-                    Tutorial Rápido — Passo a Passo de Cada Campo
-                  </h2>
-                  <div className="space-y-3 break-words text-xs leading-relaxed text-slate-600">
-                    <div className="rounded-xl bg-slate-50 p-3.5">
-                      <p className="font-extrabold text-indigo-700">
-                        1. Google Gemini (GEMINI_API_KEY)
-                      </p>
-                      <ol className="mt-1.5 list-decimal space-y-1 pl-4">
-                        <li>
-                          Acesse{" "}
-                          <a
-                            href="https://aistudio.google.com/"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-semibold text-indigo-600 underline"
-                          >
-                            aistudio.google.com
-                          </a>{" "}
-                          e faça login com sua conta Google.
-                        </li>
-                        <li>
-                          No menu lateral, clique em <strong>Get API key</strong>{" "}
-                          → <strong>Create API key</strong>.
-                        </li>
-                        <li>
-                          Copie a chave (começa com <code>AIza...</code> ou{" "}
-                          <code>AQ...</code>) e cole em{" "}
-                          <code>GEMINI_API_KEY</code>.
-                        </li>
-                        <li>
-                          <strong>Grátis para textos e legendas.</strong> Para
-                          gerar imagens com Gemini, ative o faturamento (Billing)
-                          no projeto Google Cloud.
-                        </li>
-                      </ol>
-                    </div>
-
-                    <div className="rounded-xl bg-slate-50 p-3.5">
-                      <p className="font-extrabold text-indigo-700">
-                        2. OpenAI — ChatGPT e Imagens (OPENAI_API_KEY)
-                      </p>
-                      <ol className="mt-1.5 list-decimal space-y-1 pl-4">
-                        <li>
-                          Acesse{" "}
-                          <a
-                            href="https://platform.openai.com/settings/organization/billing"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-semibold text-indigo-600 underline"
-                          >
-                            platform.openai.com
-                          </a>{" "}
-                          e entre na sua conta.
-                        </li>
-                        <li>
-                          Em <strong>Settings → Billing</strong>, adicione um
-                          saldo pré-pago (mínimo US$ 5) para liberar a geração
-                          de imagens (<code>gpt-image-2.6-sunburst</code> e{" "}
-                          <code>gpt-image-2.6-flare</code>).
-                        </li>
-                        <li>
-                          Vá em <strong>API Keys → Create new secret key</strong>
-                          , dê um nome e copie a chave (<code>sk-proj-...</code>
-                          ).
-                        </li>
-                        <li>
-                          Cole no campo <code>OPENAI_API_KEY</code> e salve.
-                        </li>
-                      </ol>
-                    </div>
-
-                    <div className="rounded-xl bg-slate-50 p-3.5">
-                      <p className="font-extrabold text-indigo-700">
-                        3. Anthropic Claude (ANTHROPIC_API_KEY — Opcional)
-                      </p>
-                      <ol className="mt-1.5 list-decimal space-y-1 pl-4">
-                        <li>
-                          Acesse{" "}
-                          <a
-                            href="https://console.anthropic.com/"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-semibold text-indigo-600 underline"
-                          >
-                            console.anthropic.com
-                          </a>{" "}
-                          (usado apenas caso escolha Claude como IA de texto).
-                        </li>
-                        <li>
-                          Adicione créditos em <strong>Billing</strong> e gere a
-                          chave em <strong>API Keys</strong> (<code>sk-ant-...</code>
-                          ).
-                        </li>
-                      </ol>
-                    </div>
-
-                    <div className="rounded-xl bg-slate-50 p-3.5">
-                      <p className="font-extrabold text-indigo-700">
-                        4. Meta Graph API (BM, App, Token Permanente, IG_USER_ID e FB_PAGE_ID)
-                      </p>
-                      <ol className="mt-2 list-decimal space-y-2 pl-4 leading-relaxed">
-                        <li>
-                          <strong>Vincular Instagram e Página:</strong> garanta
-                          que seu Instagram seja{" "}
-                          <strong>Conta Profissional (Comercial/Criador)</strong>{" "}
-                          e abra sua{" "}
-                          <em>
-                            Página do Facebook → Configurações → Contas vinculadas →
-                            Instagram
-                          </em>{" "}
-                          para confirmar que está conectado (sem aviso{" "}
-                          <em>&quot;Revisar conexão&quot;</em>).
-                        </li>
-                        <li>
-                          <strong>Criar/Conferir o App na mesma BM:</strong> no{" "}
-                          <a
-                            href="https://developers.facebook.com/apps/"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-semibold text-indigo-600 underline"
-                          >
-                            Meta for Developers
-                          </a>
-                          , crie um aplicativo (Tipo: <strong>Empresa</strong>)
-                          e vincule ao{" "}
-                          <strong>mesmo Portfólio Empresarial (BM)</strong>{" "}
-                          onde estão sua Página, Instagram e Conta de Anúncios{" "}
-                          <em>
-                            (confira em Configurações do app → Básico →
-                            Portfólio empresarial)
-                          </em>
-                          . Adicione os produtos{" "}
-                          <strong>API de Marketing</strong> e{" "}
-                          <strong>Login do Facebook para Empresas</strong>,
-                          preencha Privacidade/Termos e mude o modo do App para{" "}
-                          <strong>Ao vivo</strong>.
-                        </li>
-                        <li>
-                          <strong>Usuário do Sistema e Ativos na BM:</strong>{" "}
-                          abra{" "}
-                          <a
-                            href="https://business.facebook.com/settings/system-users"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-semibold text-indigo-600 underline"
-                          >
-                            Configurações do Negócio → Usuários do Sistema
-                          </a>{" "}
-                          nessa BM, clique em <strong>+ Adicionar</strong> (nome{" "}
-                          <code>PilotFlow</code>, função{" "}
-                          <strong>Administrador</strong>). Depois clique em{" "}
-                          <strong>Atribuir ativos</strong> e dê{" "}
-                          <strong>Controle total</strong> em:{" "}
-                          <strong>App</strong>,{" "}
-                          <strong>Página do Facebook</strong>,{" "}
-                          <strong>Conta do Instagram</strong>,{" "}
-                          <strong>Conta de Anúncios</strong> e{" "}
-                          <strong>Pixel / Conjunto de dados</strong>.{" "}
-                          <em>
-                            (Se o botão Gerar token ficar cinza, confira se o
-                            App foi atribuído e atualize a página com F5. Se os
-                            ativos estiverem em outra BM, compartilhe antes via
-                            Usuários → Parceiros.)
-                          </em>
-                        </li>
-                        <li>
-                          <strong>Gerar Token Permanente:</strong> clique em{" "}
-                          <strong>Gerar token</strong>, selecione o seu{" "}
-                          <strong>App</strong>, marque expiração{" "}
-                          <strong>Nunca</strong> e{" "}
-                          <strong>
-                            marque todas as permissões disponíveis
-                          </strong>{" "}
-                          na janela (se alguma opção bloquear a geração por exigir
-                          análise separada, desmarque apenas ela). Copie o token
-                          gerado (<code>EAA...</code>) e cole em{" "}
-                          <code>META_ACCESS_TOKEN</code>.
-                        </li>
-                        <li>
-                          <strong>FB_PAGE_ID (2º campo à direita):</strong> abra
-                          sua Página no Facebook →{" "}
-                          <em>Sobre → Transparência da Página</em> (ou no Graph
-                          API Explorer rode <code>/me/accounts</code>) e copie o
-                          ID numérico.
-                        </li>
-                        <li>
-                          <strong>IG_USER_ID (1º campo à esquerda):</strong> no{" "}
-                          <a
-                            href="https://developers.facebook.com/tools/explorer/"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-semibold text-indigo-600 underline"
-                          >
-                            Graph API Explorer
-                          </a>
-                          , cole seu token acima e consulte{" "}
-                          <code>
-                            /SEU_FB_PAGE_ID?fields=instagram_business_account
-                          </code>{" "}
-                          para copiar o <code>id</code> retornado.
-                        </li>
-                        <li>
-                          <strong>Salvar e Validar:</strong> clique em{" "}
-                          <strong>Salvar Integrações</strong> e depois em{" "}
-                          <strong>Testar Conexões</strong>. Confirme que{" "}
-                          <strong>Token Meta</strong>,{" "}
-                          <strong>Página do Facebook (Postagem)</strong> e{" "}
-                          <strong>Instagram Business (Postagem)</strong> ficaram{" "}
-                          <strong>OK</strong> em verde.
-                        </li>
-                      </ol>
-                    </div>
-
-                    <div className="rounded-xl bg-cyan-50/70 p-3.5">
-                      <p className="font-extrabold text-cyan-900">
-                        5. Armazenamento Cloudflare R2 — Passo a Passo Completo (10 GB Grátis/mês)
-                      </p>
-                      <p className="mt-1 text-[11px] text-cyan-800">
-                        Dica: o painel da Cloudflare tem opção de idioma em{" "}
-                        <strong>Português (Brasil)</strong> no seletor do
-                        topo/rodapé.
-                      </p>
-                      <ol className="mt-2 list-decimal space-y-1.5 pl-4">
-                        <li>
-                          <strong>Acessar e habilitar o R2:</strong> entre em{" "}
-                          <a
-                            href="https://dash.cloudflare.com/"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-semibold text-cyan-800 underline"
-                          >
-                            dash.cloudflare.com
-                          </a>
-                          , faça login (ou crie sua conta gratuita) e acesse no
-                          menu lateral{" "}
-                          <strong>
-                            Armazenamento e bancos de dados → Armazenamento de
-                            objetos R2
-                          </strong>
-                          . No primeiro acesso, a Cloudflare pode solicitar um
-                          cartão apenas para liberar o recurso — os{" "}
-                          <strong>primeiros 10 GB/mês são 100% gratuitos</strong>{" "}
-                          e sem taxa de saída.
-                        </li>
-                        <li>
-                          <strong>ID da Conta (1º campo):</strong> em{" "}
-                          <strong>Visão geral</strong> do R2, copie o{" "}
-                          <em>ID da conta</em> exibido na barra lateral direita
-                          (no celular/iPhone, role a tela até{" "}
-                          <strong>Detalhes da conta</strong>) e cole em{" "}
-                          <strong>ID da Conta</strong> ao lado.
-                        </li>
-                        <li>
-                          <strong>Nome do Bucket (2º campo):</strong> clique em{" "}
-                          <strong>Criar bucket</strong>, escolha um nome apenas
-                          com{" "}
-                          <strong>letras minúsculas, números e hífen</strong>{" "}
-                          (sem espaços nem acentos, ex.:{" "}
-                          <code>minha-empresa-media</code>), conclua em{" "}
-                          <strong>Criar bucket</strong> e cole o mesmo nome em{" "}
-                          <strong>Nome do Bucket</strong>.
-                        </li>
-                        <li>
-                          <strong>URL Pública (3º campo):</strong> entre dentro
-                          do bucket recém-criado → abra a aba{" "}
-                          <strong>Configurações</strong> → role até{" "}
-                          <strong>URL de desenvolvimento pública</strong> →
-                          clique em <strong>Habilitar</strong> (se abrir uma
-                          janela pedindo confirmação, digite <code>allow</code> e
-                          confirme). Copie o endereço gerado (
-                          <code>https://pub-xxxx.r2.dev</code>, sem barra{" "}
-                          <code>/</code> no final) e cole em{" "}
-                          <strong>URL Pública</strong>.
-                        </li>
-                        <li>
-                          <strong>
-                            ID da Chave de Acesso e Chave de Acesso Secreta (4º
-                            e 5º campos):
-                          </strong>{" "}
-                          volte à tela inicial do{" "}
-                          <strong>Armazenamento de objetos R2</strong> e clique
-                          em{" "}
-                          <strong>
-                            Gerenciar tokens de API do R2 → Criar token de API
-                          </strong>{" "}
-                          (no celular, fica em{" "}
-                          <strong>Detalhes da conta → Gerenciar</strong>). Dê um
-                          nome ao token (ex.: <code>pilotflow</code>), marque a
-                          permissão{" "}
-                          <strong>Leitura e gravação de objetos</strong> e
-                          clique em <strong>Criar token de API</strong>.
-                        </li>
-                        <li>
-                          <strong>Copie na hora (exibição única):</strong> copie
-                          imediatamente o <strong>ID da Chave de Acesso</strong>{" "}
-                          e a <strong>Chave de Acesso Secreta</strong> e cole
-                          nos campos correspondentes ao lado. A Cloudflare mostra
-                          a chave secreta{" "}
-                          <strong>apenas uma única vez</strong> (se fechar sem
-                          salvar, será necessário gerar um novo token).
-                        </li>
-                        <li>
-                          <strong>Salvar e Validar:</strong> clique em{" "}
-                          <strong>Salvar Integrações</strong> no final da página
-                          e depois em <strong>Testar Conexões</strong> para
-                          confirmar o status verde <strong>OK</strong> do R2.
-                        </li>
-                      </ol>
-                      <p className="mt-2 text-[11px] text-cyan-900/90">
-                        * Campo obrigatório: o sistema salva todas as suas
-                        artes, fotos e vídeos MP4 exclusivamente no seu próprio
-                        bucket R2 (10 GB/mês grátis).
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl bg-slate-100/80 p-3.5">
-                      <p className="font-extrabold text-slate-900">
-                        6. TikTok Photo &amp; Content API v2 (Conexão em 1 Clique)
-                      </p>
-                      <ol className="mt-1.5 list-decimal space-y-1 pl-4">
-                        <li>
-                          No card do TikTok ao lado, clique em{" "}
-                          <strong>Conectar Conta TikTok (1 Clique)</strong>.
-                        </li>
-                        <li>
-                          Faça login na sua conta do TikTok e clique em{" "}
-                          <strong>Autorizar</strong> para liberar as permissões{" "}
-                          <code>user.info.basic</code> e{" "}
-                          <code>video.publish</code>.
-                        </li>
-                        <li>
-                          Você voltará automaticamente para esta tela com o
-                          status <strong>Ativo • Conectado</strong> e o TikTok
-                          aparecerá liberado em{" "}
-                          <strong>Redes Sociais &amp; Locais de Publicação</strong>.
-                        </li>
-                        <li>
-                          <strong>Renovação automática:</strong> o sistema
-                          renova o token sozinho antes de vencer as 24h, sem
-                          precisar reconectar todo dia.
-                        </li>
-                        <li>
-                          <strong>Configuração manual avançada (opcional):</strong>{" "}
-                          só preencha <code>TikTok Open ID</code> e{" "}
-                          <code>TikTok Access Token</code> manualmente se você
-                          gerou um token de teste próprio via API/Sandbox.
-                        </li>
-                      </ol>
-                    </div>
-
-                    <div className="rounded-xl border border-purple-200/80 bg-purple-50/70 p-3.5">
-                      <p className="font-extrabold text-purple-950">
-                        7. Vídeo &amp; Reels (Instagram Reels e Facebook Reels)
-                      </p>
-                      <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-purple-950/90">
-                        <li>
-                          <strong>Conexões necessárias:</strong> basta ter sua
-                          conta <strong>Meta (Instagram / Facebook)</strong> e o{" "}
-                          <strong>Cloudflare R2</strong> salvos ao lado.
-                        </li>
-                        <li>
-                          <strong>Como criar e publicar um Reel:</strong> vá na
-                          aba <strong>Estúdio Manual</strong> (ou{" "}
-                          <strong>Assuntos &amp; Agenda</strong> para piloto
-                          automático), marque{" "}
-                          <strong>Reel (Vídeo) (MP4 9:16)</strong> em Instagram
-                          e/ou Facebook e escolha a{" "}
-                          <strong>Trilha Sonora Automática</strong> desejada.
-                        </li>
-                        <li>
-                          <strong>Prévia e publicação:</strong> clique em{" "}
-                          <strong>Gerar Prévia</strong> para assistir ao vídeo
-                          MP4 pronto no player (ou baixar o arquivo) antes de
-                          clicar em <strong>Publicar Agora</strong>.
-                        </li>
-                      </ol>
-                    </div>
-                  </div>
+                      {savingInteg
+                        ? "Criptografando e Salvando..."
+                        : "Salvar Credenciais com Criptografia AES-256"}
+                    </button>
+                  </form>
                 </div>
-              </div>
             )}
 
             {/* ---------- ABA 6: HISTÓRICO DE PUBLICAÇÕES ---------- */}
@@ -14450,28 +14151,78 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
       {deletePostModalState && (() => {
         const {
           post,
-          deleteFacebook,
-          deleteInstagram,
+          deleteFacebookFeed,
+          deleteFacebookReels,
+          deleteInstagramFeed,
+          deleteInstagramReels,
+          deleteInstagramStories,
           deleteR2,
           deleteOwnUnusedMedia,
           confirmed,
         } = deletePostModalState;
         const isBusy = deletingPostId === post.id;
-        const hasRealIg = Boolean(
-          post.ig_post_id?.trim() &&
-            !/^(?:MANUAL_|FAKE_|LOCAL_|MOCK_)/i.test(post.ig_post_id.trim())
-        );
-        const hasRealFb = Boolean(
-          post.fb_post_id?.trim() &&
-            !/^(?:MANUAL_|FAKE_|LOCAL_|MOCK_)/i.test(post.fb_post_id.trim())
-        );
-        const hasRealTikTok = Boolean(
-          post.tiktok_post_id?.trim() &&
-            !/^(?:MANUAL_|FAKE_|LOCAL_|MOCK_)/i.test(post.tiktok_post_id.trim())
-        );
-        const canDeleteInMeta = hasRealIg || hasRealFb;
+        const channelIds = extractPublishedMetaChannelIds(post);
+        const hasFbFeed = Boolean(channelIds.fb_feed);
+        const hasFbReels = Boolean(channelIds.fb_reels);
+        const hasFbStories = channelIds.fb_stories.length > 0;
+        const hasIgFeed = Boolean(channelIds.ig_feed);
+        const hasIgReels = Boolean(channelIds.ig_reels);
+        const hasIgStories = channelIds.ig_stories.length > 0;
+        const hasRealTikTok = isRealExternalPostId(post.tiktok_post_id);
+        const canDeleteInMeta =
+          hasFbFeed ||
+          hasFbReels ||
+          hasIgFeed ||
+          hasIgReels ||
+          hasIgStories;
         const socialMasterChecked =
-          (hasRealFb && deleteFacebook) || (hasRealIg && deleteInstagram);
+          (hasFbFeed && deleteFacebookFeed) ||
+          (hasFbReels && deleteFacebookReels) ||
+          (hasIgFeed && deleteInstagramFeed) ||
+          (hasIgReels && deleteInstagramReels) ||
+          (hasIgStories && deleteInstagramStories);
+        const channelCheckboxes: Array<{
+          key:
+            | "deleteFacebookFeed"
+            | "deleteFacebookReels"
+            | "deleteInstagramFeed"
+            | "deleteInstagramReels"
+            | "deleteInstagramStories";
+          available: boolean;
+          checked: boolean;
+          label: string;
+        }> = [
+          {
+            key: "deleteFacebookFeed",
+            available: hasFbFeed,
+            checked: deleteFacebookFeed,
+            label: "Facebook Feed",
+          },
+          {
+            key: "deleteFacebookReels",
+            available: hasFbReels,
+            checked: deleteFacebookReels,
+            label: "Facebook Reels",
+          },
+          {
+            key: "deleteInstagramFeed",
+            available: hasIgFeed,
+            checked: deleteInstagramFeed,
+            label: "Instagram Feed",
+          },
+          {
+            key: "deleteInstagramReels",
+            available: hasIgReels,
+            checked: deleteInstagramReels,
+            label: "Instagram Reels",
+          },
+          {
+            key: "deleteInstagramStories",
+            available: hasIgStories,
+            checked: deleteInstagramStories,
+            label: `Instagram Stories (${channelIds.ig_stories.length})`,
+          },
+        ];
         const hasAnyMedia = Boolean(
           (post.image_urls_json && post.image_urls_json.length > 0) ||
             (post.story_image_urls_json &&
@@ -14531,8 +14282,17 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     {post.headline || "Publicação do histórico"}
                   </p>
                   <p className="mt-1 break-all font-mono text-[10px] text-slate-500">
-                    IG: {post.ig_post_id || "—"} | FB: {post.fb_post_id || "—"} | TikTok:{" "}
-                    {post.tiktok_post_id || "—"}
+                    IG Feed: {channelIds.ig_feed || "—"} | IG Reels:{" "}
+                    {channelIds.ig_reels || "—"} | IG Stories:{" "}
+                    {channelIds.ig_stories.length > 0
+                      ? `${channelIds.ig_stories.length} ID(s)`
+                      : "—"}{" "}
+                    | FB Feed: {channelIds.fb_feed || "—"} | FB Reels:{" "}
+                    {channelIds.fb_reels || "—"} | FB Stories:{" "}
+                    {channelIds.fb_stories.length > 0
+                      ? `${channelIds.fb_stories.length} ID(s)`
+                      : "—"}{" "}
+                    | TikTok: {post.tiktok_post_id || "—"}
                   </p>
                 </div>
 
@@ -14542,7 +14302,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   o que deseja excluir também nas redes sociais e no Cloudflare R2:
                 </p>
 
-                {/* Seletor 1: Redes Sociais (sempre visível) */}
+                {/* Seletor 1: Redes Sociais por canal (Feed, Reels e Stories) */}
                 <div
                   className={`rounded-xl border p-3 transition ${
                     canDeleteInMeta
@@ -14550,104 +14310,104 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       : "border-slate-200/80 bg-slate-50/50 opacity-80"
                   }`}
                 >
-                  <label
-                    className={`flex items-start gap-2.5 ${
-                      canDeleteInMeta ? "cursor-pointer" : "cursor-not-allowed"
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={socialMasterChecked}
-                      disabled={isBusy || !canDeleteInMeta}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setDeletePostModalState((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                deleteFacebook: hasRealFb ? checked : false,
-                                deleteInstagram: hasRealIg ? checked : false,
-                              }
-                            : prev
-                        );
-                      }}
-                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-indigo-600 disabled:cursor-not-allowed"
-                    />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <strong className="text-slate-900">
-                          1. Excluir também nas redes sociais
-                        </strong>
-                        {!canDeleteInMeta && !hasRealTikTok && (
-                          <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
-                            Não publicada externamente
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-slate-600">
-                        {canDeleteInMeta
-                          ? "Selecione em quais redes deseja tentar a remoção automática via Meta Graph API:"
-                          : hasRealTikTok
-                            ? "Publicação enviada apenas para o TikTok."
-                            : "Este registro ainda não foi publicado no Facebook/Instagram (rascunho ou erro)."}
-                      </p>
-
-                      {canDeleteInMeta && (
-                        <div className="flex flex-wrap gap-2 pt-1">
-                          {hasRealFb && (
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800">
-                              <input
-                                type="checkbox"
-                                checked={deleteFacebook}
-                                disabled={isBusy}
-                                onChange={(e) =>
-                                  setDeletePostModalState((prev) =>
-                                    prev
-                                      ? {
-                                          ...prev,
-                                          deleteFacebook: e.target.checked,
-                                        }
-                                      : prev
-                                  )
+                  <div className="space-y-1.5">
+                    <label
+                      className={`flex items-start gap-2.5 ${
+                        canDeleteInMeta ? "cursor-pointer" : "cursor-not-allowed"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={socialMasterChecked}
+                        disabled={isBusy || !canDeleteInMeta}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setDeletePostModalState((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  deleteFacebookFeed: hasFbFeed ? checked : false,
+                                  deleteFacebookReels: hasFbReels ? checked : false,
+                                  deleteInstagramFeed: hasIgFeed ? checked : false,
+                                  deleteInstagramReels: hasIgReels ? checked : false,
+                                  deleteInstagramStories: hasIgStories ? checked : false,
                                 }
-                                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
-                              />
-                              Facebook (DELETE API)
-                            </label>
-                          )}
-                          {hasRealIg && (
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800">
-                              <input
-                                type="checkbox"
-                                checked={deleteInstagram}
-                                disabled={isBusy}
-                                onChange={(e) =>
-                                  setDeletePostModalState((prev) =>
-                                    prev
-                                      ? {
-                                          ...prev,
-                                          deleteInstagram: e.target.checked,
-                                        }
-                                      : prev
-                                  )
-                                }
-                                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
-                              />
-                              Instagram (Graph API*)
-                            </label>
+                              : prev
+                          );
+                        }}
+                        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-indigo-600 disabled:cursor-not-allowed"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <strong className="text-slate-900">
+                            1. Excluir também nas redes sociais
+                          </strong>
+                          {!canDeleteInMeta && !hasRealTikTok && !hasFbStories && (
+                            <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                              Não publicada externamente
+                            </span>
                           )}
                         </div>
-                      )}
-
-                      {hasRealTikTok && (
-                        <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-semibold text-amber-900">
-                          TikTok: a API oficial pública não permite excluir
-                          publicações por terceiros — remova manualmente no app
-                          do TikTok.
+                        <p className="text-[11px] leading-relaxed text-slate-600">
+                          {canDeleteInMeta
+                            ? "Marque este item para selecionar todos ou escolha abaixo exatamente quais formatos deseja excluir via Meta Graph API:"
+                            : hasRealTikTok || hasFbStories
+                              ? "Nenhum canal com exclusão automática por API disponível neste registro."
+                              : "Este registro ainda não foi publicado no Facebook/Instagram (rascunho ou erro)."}
                         </p>
-                      )}
-                    </div>
-                  </label>
+                      </div>
+                    </label>
+
+                    {canDeleteInMeta && (
+                      <div className="space-y-1.5 pl-6 pt-1">
+                        <div className="flex flex-wrap gap-2">
+                          {channelCheckboxes
+                            .filter((item) => item.available)
+                            .map((item) => (
+                              <label
+                                key={item.key}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-indigo-50/40"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={item.checked}
+                                  disabled={isBusy}
+                                  onChange={(e) =>
+                                    setDeletePostModalState((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            [item.key]: e.target.checked,
+                                          }
+                                        : prev
+                                    )
+                                  }
+                                  className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                                />
+                                {item.label}
+                              </label>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {hasFbStories && (
+                      <p className="ml-6 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-semibold text-amber-900">
+                        Facebook Stories ({channelIds.fb_stories.length}): a API
+                        oficial da Meta não permite excluir Stories de Página por
+                        terceiros — expira automaticamente em 24h ou remova
+                        manualmente no app do Facebook / Meta Business Suite.
+                      </p>
+                    )}
+
+                    {hasRealTikTok && (
+                      <p className="ml-6 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-semibold text-amber-900">
+                        TikTok: a API oficial pública não permite excluir
+                        publicações por terceiros — remova manualmente no app
+                        do TikTok.
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 {/* Seletor 2: Cloudflare R2 padrão (sempre visível) */}

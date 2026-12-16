@@ -242,6 +242,15 @@ export interface PostOrganicMetrics {
   synced_at: string;
 }
 
+export interface PublishedMetaChannelIds {
+  ig_feed?: string | null;
+  ig_reels?: string | null;
+  ig_stories?: string[];
+  fb_feed?: string | null;
+  fb_reels?: string | null;
+  fb_stories?: string[];
+}
+
 export interface GeneratedContentPayload {
   tema_visual: string;
   headline_arte: string;
@@ -260,6 +269,7 @@ export interface GeneratedContentPayload {
   video_url?: string | null;
   reels_audio_mood?: "none" | "energetic" | "calm" | "corporate" | null;
   organic_metrics?: PostOrganicMetrics | null;
+  published_meta_ids?: PublishedMetaChannelIds;
 }
 
 export interface PostHistoryItem {

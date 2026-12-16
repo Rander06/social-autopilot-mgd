@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
@@ -84,18 +85,33 @@ async function loadFonts() {
   return fonts;
 }
 
-async function toDataUrl(imageUrl?: string | null): Promise<string | null> {
+async function toDataUrlWithHash(
+  imageUrl?: string | null
+): Promise<{ dataUrl: string; hash: string } | null> {
   if (!imageUrl) return null;
-  if (imageUrl.startsWith("data:")) return imageUrl;
+  if (imageUrl.startsWith("data:")) {
+    return {
+      dataUrl: imageUrl,
+      hash: createHash("sha256").update(imageUrl).digest("hex"),
+    };
+  }
   try {
     const res = await fetch(imageUrl, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;
     const contentType = res.headers.get("content-type") || "image/jpeg";
     const buf = Buffer.from(await res.arrayBuffer());
-    return `data:${contentType};base64,${buf.toString("base64")}`;
+    return {
+      dataUrl: `data:${contentType};base64,${buf.toString("base64")}`,
+      hash: createHash("sha256").update(buf).digest("hex"),
+    };
   } catch {
     return null;
   }
+}
+
+async function toDataUrl(imageUrl?: string | null): Promise<string | null> {
+  const res = await toDataUrlWithHash(imageUrl);
+  return res ? res.dataUrl : null;
 }
 
 async function loadEditorialSampleDataUrl(
@@ -3133,12 +3149,31 @@ function renderSplitDualBrandHeader(params: {
   brand: BrandSettings;
   logoDataUrl: string | null;
   logoDarkDataUrl: string | null;
-  slideTag?: string;
+  slideIndex?: number;
+  totalSlides?: number;
+  slideBadge?: string;
   compact?: boolean;
 }) {
   const h = React.createElement;
-  const { brand, logoDataUrl, logoDarkDataUrl, slideTag, compact } = params;
+  const {
+    brand,
+    logoDataUrl,
+    logoDarkDataUrl,
+    slideIndex,
+    totalSlides,
+    slideBadge,
+    compact,
+  } = params;
   const usableLogo = logoDarkDataUrl || logoDataUrl;
+  const isCarousel = typeof totalSlides === "number" && totalSlides > 1;
+  const currentIdx = slideIndex ?? 0;
+  const pageText = isCarousel
+    ? `PÁGINA ${currentIdx + 1} DE ${totalSlides}${
+        slideBadge && !/slide\s*\d+/i.test(slideBadge)
+          ? ` • ${slideBadge.toUpperCase()}`
+          : ""
+      }`
+    : null;
 
   return h(
     "div",
@@ -3148,7 +3183,7 @@ function renderSplitDualBrandHeader(params: {
         flexDirection: "column",
         alignItems: "center",
         width: "100%",
-        gap: "8px",
+        gap: "10px",
       },
     },
     usableLogo
@@ -3170,8 +3205,8 @@ function renderSplitDualBrandHeader(params: {
             src: usableLogo,
             alt: brand.footer_name,
             style: {
-              height: compact ? "64px" : "78px",
-              maxWidth: compact ? "230px" : "290px",
+              height: compact ? "60px" : "76px",
+              maxWidth: compact ? "220px" : "290px",
               objectFit: "contain",
             },
           })
@@ -3191,7 +3226,7 @@ function renderSplitDualBrandHeader(params: {
             {
               style: {
                 display: "flex",
-                fontSize: compact ? "32px" : "38px",
+                fontSize: compact ? "30px" : "38px",
                 fontWeight: 800,
                 color: "#FFFFFF",
                 lineHeight: 1.08,
@@ -3217,23 +3252,62 @@ function renderSplitDualBrandHeader(params: {
               )
             : null
         ),
-    slideTag
+    isCarousel && pageText
       ? h(
           "div",
           {
             style: {
               display: "flex",
+              flexDirection: "column",
               alignItems: "center",
-              backgroundColor: "rgba(255, 255, 255, 0.14)",
-              border: "1px solid rgba(255, 255, 255, 0.28)",
-              color: "#FFFFFF",
-              padding: "5px 14px",
-              borderRadius: "999px",
-              fontSize: "14px",
-              fontWeight: 700,
+              width: "100%",
+              gap: "8px",
             },
           },
-          slideTag
+          h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                backgroundColor: "rgba(255, 255, 255, 0.14)",
+                border: "1px solid rgba(255, 255, 255, 0.28)",
+                color: "#FFFFFF",
+                padding: "5px 14px",
+                borderRadius: "999px",
+                fontSize: "13px",
+                fontWeight: 800,
+                letterSpacing: "0.04em",
+              },
+            },
+            pageText
+          ),
+          h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                flexDirection: "row",
+                gap: "6px",
+                width: "82%",
+              },
+            },
+            ...Array.from({ length: totalSlides }, (_, idx) =>
+              h("div", {
+                key: `seg-${idx}`,
+                style: {
+                  display: "flex",
+                  flex: 1,
+                  height: "4px",
+                  borderRadius: "999px",
+                  backgroundColor:
+                    idx <= currentIdx
+                      ? brand.accent_color
+                      : "rgba(255, 255, 255, 0.22)",
+                },
+              })
+            )
+          )
         )
       : null
   );
@@ -3270,36 +3344,45 @@ function buildSplitDualPhotoArt(params: {
   const isTall = height > 1100;
   const isCarousel = typeof totalSlides === "number" && totalSlides > 1;
   const slideIdx = slideIndex ?? 0;
+  const isFirst = slideIdx === 0;
+  const isLast = !isCarousel || slideIdx === totalSlides - 1;
   const slideData = isCarousel ? content.slides[slideIdx] : undefined;
   const headlineText = slideData?.title || content.headline_arte;
   const { main: headlineMain, accent: headlineAccent } =
     splitHeadlineHighlight(headlineText);
-  const slideTag = isCarousel
-    ? `${slideIdx + 1}/${totalSlides}`
-    : undefined;
 
-  const baseItems: string[] = [];
-  if (isCarousel && slideData?.body) {
-    baseItems.push(slideData.body);
-  }
-  for (const b of content.beneficios || []) {
-    if (b && !baseItems.includes(b)) baseItems.push(b);
-  }
-  const cleanPrice = offerPrice?.trim();
-  if (
-    cleanPrice &&
-    !baseItems.some((item) => item.toLowerCase().includes(cleanPrice.toLowerCase()))
-  ) {
-    if (baseItems.length >= 3) {
-      baseItems[2] = cleanPrice;
-    } else {
-      baseItems.push(cleanPrice);
+  const singleDisplayItems: string[] = [];
+  if (!isCarousel) {
+    for (const b of content.beneficios || []) {
+      if (b && !singleDisplayItems.includes(b)) singleDisplayItems.push(b);
+    }
+    const cleanPrice = offerPrice?.trim();
+    if (
+      cleanPrice &&
+      !singleDisplayItems.some((item) =>
+        item.toLowerCase().includes(cleanPrice.toLowerCase())
+      )
+    ) {
+      if (singleDisplayItems.length >= 3) {
+        singleDisplayItems[2] = cleanPrice;
+      } else {
+        singleDisplayItems.push(cleanPrice);
+      }
+    }
+    if (singleDisplayItems.length === 0 && content.subtitulo_arte) {
+      singleDisplayItems.push(content.subtitulo_arte);
     }
   }
-  const displayItems = baseItems.slice(0, 3);
-  if (displayItems.length === 0 && content.subtitulo_arte) {
-    displayItems.push(content.subtitulo_arte);
-  }
+  const displayItems = singleDisplayItems.slice(0, 3);
+  const carouselHighlight = isCarousel
+    ? isLast
+      ? offerPrice?.trim() || slideData?.highlight?.trim() || ""
+      : slideData?.highlight?.trim() &&
+          slideData.highlight.trim().toLowerCase() !==
+            (offerPrice?.trim() || "").toLowerCase()
+        ? slideData.highlight.trim()
+        : ""
+    : "";
 
   const benefitIcons = [
     svgOutlineSparkle(brand.accent_color, isVertical ? 40 : 36),
@@ -3420,7 +3503,13 @@ function buildSplitDualPhotoArt(params: {
   const rightPanelWidth = isVertical ? width : width - leftPanelWidth;
   const rightPanelHeight = isVertical ? height - leftPanelHeight : height;
 
-  const ctaLabel = (brand.cta_default || "RESERVE ONLINE AGORA").toUpperCase();
+  const ctaLabel = isCarousel
+    ? isLast
+      ? (brand.cta_default || "RESERVE ONLINE AGORA").toUpperCase()
+      : isFirst
+        ? "CONTINUE LENDO"
+        : "PRÓXIMA PÁGINA"
+    : (brand.cta_default || "RESERVE ONLINE AGORA").toUpperCase();
 
   return h(
     "div",
@@ -3458,7 +3547,9 @@ function buildSplitDualPhotoArt(params: {
         brand,
         logoDataUrl,
         logoDarkDataUrl,
-        slideTag,
+        slideIndex: slideIdx,
+        totalSlides,
+        slideBadge: slideData?.badge,
         compact: !isVertical,
       }),
       h(
@@ -3506,48 +3597,112 @@ function buildSplitDualPhotoArt(params: {
             )
           : null
       ),
-      h(
-        "div",
-        {
-          style: {
-            display: "flex",
-            flexDirection: "column",
-            gap: isVertical ? "22px" : isTall ? "24px" : "18px",
-            width: "100%",
-            padding: "0 8px",
-          },
-        },
-        ...displayItems.map((itemText, idx) =>
-          h(
+      isCarousel
+        ? h(
             "div",
             {
-              key: `${idx}-${itemText}`,
               style: {
                 display: "flex",
-                flexDirection: "row",
+                flexDirection: "column",
                 alignItems: "center",
-                gap: "16px",
+                gap: "18px",
                 width: "100%",
+                padding: "0 10px",
               },
             },
-            benefitIcons[idx % benefitIcons.length],
             h(
               "div",
               {
                 style: {
                   display: "flex",
-                  fontSize: isVertical ? "25px" : isTall ? "23px" : "21px",
-                  fontWeight: 700,
-                  color: "#FFFFFF",
-                  lineHeight: 1.24,
-                  flex: 1,
+                  fontSize: isVertical ? "27px" : isTall ? "25px" : "23px",
+                  fontWeight: 600,
+                  color: "rgba(255, 255, 255, 0.94)",
+                  lineHeight: 1.4,
+                  textAlign: "center",
+                  justifyContent: "center",
                 },
               },
-              itemText
-            )
+              slideData?.body || content.subtitulo_arte
+            ),
+            carouselHighlight
+              ? h(
+                  "div",
+                  {
+                    style: {
+                      display: "flex",
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "12px",
+                      backgroundColor: "rgba(255, 255, 255, 0.1)",
+                      border: `1px solid ${brand.accent_color}88`,
+                      borderRadius: "16px",
+                      padding: "14px 18px",
+                      width: "100%",
+                    },
+                  },
+                  isLast
+                    ? svgOutlineCalendarPrice(brand.accent_color, 30)
+                    : svgOutlineSparkle(brand.accent_color, 28),
+                  h(
+                    "div",
+                    {
+                      style: {
+                        display: "flex",
+                        fontSize: isVertical ? "23px" : "20px",
+                        fontWeight: 800,
+                        color: brand.accent_color,
+                        lineHeight: 1.24,
+                      },
+                    },
+                    carouselHighlight
+                  )
+                )
+              : null
           )
-        )
-      ),
+        : h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                flexDirection: "column",
+                gap: isVertical ? "22px" : isTall ? "24px" : "18px",
+                width: "100%",
+                padding: "0 8px",
+              },
+            },
+            ...displayItems.map((itemText, idx) =>
+              h(
+                "div",
+                {
+                  key: `${idx}-${itemText}`,
+                  style: {
+                    display: "flex",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: "16px",
+                    width: "100%",
+                  },
+                },
+                benefitIcons[idx % benefitIcons.length],
+                h(
+                  "div",
+                  {
+                    style: {
+                      display: "flex",
+                      fontSize: isVertical ? "25px" : isTall ? "23px" : "21px",
+                      fontWeight: 700,
+                      color: "#FFFFFF",
+                      lineHeight: 1.24,
+                      flex: 1,
+                    },
+                  },
+                  itemText
+                )
+              )
+            )
+          ),
       h(
         "div",
         {
@@ -3564,9 +3719,10 @@ function buildSplitDualPhotoArt(params: {
           {
             style: {
               display: "flex",
-              flexDirection: "column",
+              flexDirection: "row",
               alignItems: "center",
               justifyContent: "center",
+              gap: "10px",
               width: "100%",
               backgroundColor: brand.secondary_color,
               borderRadius: "999px",
@@ -3586,7 +3742,8 @@ function buildSplitDualPhotoArt(params: {
               },
             },
             ctaLabel
-          )
+          ),
+          isCarousel ? svgArrow("#FFFFFF", isVertical ? 22 : 19) : null
         ),
         brand.subtitle_default || brand.footer_name
           ? h(
@@ -3638,14 +3795,29 @@ function buildEditorialFullPhotoArt(params: {
   const isTall = height > 1100;
   const isCarousel = typeof totalSlides === "number" && totalSlides > 1;
   const slideIdx = slideIndex ?? 0;
+  const isFirst = slideIdx === 0;
+  const isLast = !isCarousel || slideIdx === totalSlides - 1;
   const slideData = isCarousel ? content.slides[slideIdx] : undefined;
   const headlineText = slideData?.title || content.headline_arte;
   const subtitleText = slideData?.body || content.subtitulo_arte;
-  const badgeLabel =
-    offerPrice?.trim() ||
-    (isCarousel ? `${slideIdx + 1}/${totalSlides} • ${content.tema_visual}` : content.destaque_selo);
+  const badgeLabel = isCarousel
+    ? isLast && offerPrice?.trim()
+      ? offerPrice.trim()
+      : `PÁGINA ${slideIdx + 1} DE ${totalSlides}`
+    : offerPrice?.trim() || content.destaque_selo;
   const usableLogo = logoDarkDataUrl || logoDataUrl;
-  const benefits = (content.beneficios || []).slice(0, 3);
+  const benefits = isCarousel
+    ? slideData?.highlight?.trim()
+      ? [slideData.highlight.trim()]
+      : []
+    : (content.beneficios || []).slice(0, 3);
+  const editorialCtaLabel = isCarousel
+    ? isLast
+      ? (brand.cta_default || "SAIBA MAIS").toUpperCase()
+      : isFirst
+        ? "CONTINUE LENDO"
+        : "PRÓXIMA PÁGINA"
+    : (brand.cta_default || "SAIBA MAIS").toUpperCase();
 
   return h(
     "div",
@@ -3911,7 +4083,7 @@ function buildEditorialFullPhotoArt(params: {
                 boxShadow: "0 10px 24px rgba(0, 0, 0, 0.28)",
               },
             },
-            (brand.cta_default || "SAIBA MAIS").toUpperCase(),
+            (editorialCtaLabel),
             svgArrow("#FFFFFF", 18)
           )
         )
@@ -3929,6 +4101,7 @@ export async function renderArtSlidesBuffers(params: {
   offerPrice?: string | null;
   productPhotoUrl?: string | null;
   productPhotoUrls?: string[];
+  slidePhotoPairs?: Array<[string | null, string | null]>;
   aiPhotoMode?: AIPhotoMode;
   customPrompt?: string | null;
 }): Promise<Buffer[]> {
@@ -3939,18 +4112,74 @@ export async function renderArtSlidesBuffers(params: {
       : params.productPhotoUrl
         ? [params.productPhotoUrl]
         : [];
-  const [fonts, logoDataUrl, logoDarkDataUrl, resolvedSlidePhotos] =
+  const pairUrls = Array.isArray(params.slidePhotoPairs)
+    ? params.slidePhotoPairs.flat().filter((u): u is string => Boolean(u?.trim()))
+    : [];
+  const allUniqueUrls = Array.from(new Set([...rawBatchUrls, ...pairUrls]));
+
+  const [fonts, logoDataUrl, logoDarkDataUrl, resolvedEntries] =
     await Promise.all([
       loadFonts(),
       toDataUrl(params.brand.logo_url),
       toDataUrl(params.brand.logo_dark_url),
-      Promise.all(rawBatchUrls.map((u) => toDataUrl(u))),
+      Promise.all(
+        allUniqueUrls.map(async (u) => ({
+          url: u,
+          resolved: await toDataUrlWithHash(u),
+        }))
+      ),
     ]);
-  const validSlidePhotos = resolvedSlidePhotos.filter(
-    (u): u is string => Boolean(u)
-  );
+
+  const urlMap = new Map<string, { dataUrl: string; hash: string }>();
+  const uniqueResolvedPhotos: Array<{ dataUrl: string; hash: string }> = [];
+  const seenByteHashes = new Set<string>();
+
+  for (const entry of resolvedEntries) {
+    if (!entry.resolved) continue;
+    urlMap.set(entry.url, entry.resolved);
+    if (!seenByteHashes.has(entry.resolved.hash)) {
+      seenByteHashes.add(entry.resolved.hash);
+      uniqueResolvedPhotos.push(entry.resolved);
+    }
+  }
+
+  const validSlidePhotos = uniqueResolvedPhotos.map((p) => p.dataUrl);
   const photoDataUrl = validSlidePhotos[0] || null;
   const cardLayout = normalizeBrandCardLayout(params.brand.card_layout);
+
+  const resolveSlidePairDataUrls = (
+    slideIdx: number
+  ): { top: string | null; bottom: string | null } => {
+    const explicit = params.slidePhotoPairs?.[slideIdx];
+    if (explicit) {
+      const topEntry = explicit[0] ? urlMap.get(explicit[0]) || null : null;
+      const rawBottom = explicit[1] ? urlMap.get(explicit[1]) || null : null;
+      const bottomEntry =
+        rawBottom && (!topEntry || rawBottom.hash !== topEntry.hash)
+          ? rawBottom
+          : null;
+      return {
+        top: topEntry?.dataUrl || null,
+        bottom: bottomEntry?.dataUrl || null,
+      };
+    }
+    if (uniqueResolvedPhotos.length === 0) {
+      return { top: null, bottom: null };
+    }
+    const topIdx = (slideIdx * 2) % uniqueResolvedPhotos.length;
+    const topEntry = uniqueResolvedPhotos[topIdx];
+    let bottomEntry: { dataUrl: string; hash: string } | null = null;
+    if (uniqueResolvedPhotos.length > 1) {
+      const bottomIdx = (slideIdx * 2 + 1) % uniqueResolvedPhotos.length;
+      if (bottomIdx !== topIdx) {
+        bottomEntry = uniqueResolvedPhotos[bottomIdx];
+      }
+    }
+    return {
+      top: topEntry.dataUrl,
+      bottom: bottomEntry?.dataUrl || null,
+    };
+  };
 
   const useEditorialAgency = false;
 
@@ -3964,6 +4193,7 @@ export async function renderArtSlidesBuffers(params: {
       : null);
 
   if (params.format === "SINGLE" || params.slidesCount <= 1) {
+    const singlePair = resolveSlidePairDataUrls(0);
     const element =
       cardLayout === "split_dual_photo"
         ? buildSplitDualPhotoArt({
@@ -3972,9 +4202,8 @@ export async function renderArtSlidesBuffers(params: {
             brand: params.brand,
             content: params.content,
             offerPrice: params.offerPrice,
-            photoTopDataUrl: validSlidePhotos[0] || null,
-            photoBottomDataUrl:
-              validSlidePhotos.length > 1 ? validSlidePhotos[1] : null,
+            photoTopDataUrl: singlePair.top,
+            photoBottomDataUrl: singlePair.bottom,
             logoDataUrl,
             logoDarkDataUrl,
           })
@@ -3985,7 +4214,7 @@ export async function renderArtSlidesBuffers(params: {
               brand: params.brand,
               content: params.content,
               offerPrice: params.offerPrice,
-              photoDataUrl,
+              photoDataUrl: singlePair.top || photoDataUrl,
               logoDataUrl,
               logoDarkDataUrl,
             })
@@ -4006,7 +4235,7 @@ export async function renderArtSlidesBuffers(params: {
                 brand: params.brand,
                 content: params.content,
                 offerPrice: params.offerPrice,
-                photoDataUrl,
+                photoDataUrl: singlePair.top || photoDataUrl,
                 logoDataUrl,
               });
     const res = new ImageResponse(element, {
@@ -4020,14 +4249,12 @@ export async function renderArtSlidesBuffers(params: {
   const total = Math.min(8, Math.max(2, params.slidesCount));
   const buffers: Buffer[] = [];
   for (let i = 0; i < total; i++) {
+    const slidePair = resolveSlidePairDataUrls(i);
     const slidePhotoDataUrl =
-      validSlidePhotos.length > 0
+      slidePair.top ||
+      (validSlidePhotos.length > 0
         ? validSlidePhotos[i % validSlidePhotos.length]
-        : photoDataUrl;
-    const secondSlidePhotoDataUrl =
-      validSlidePhotos.length > 1
-        ? validSlidePhotos[(i + 1) % validSlidePhotos.length]
-        : null;
+        : photoDataUrl);
     const element =
       cardLayout === "split_dual_photo"
         ? buildSplitDualPhotoArt({
@@ -4038,8 +4265,8 @@ export async function renderArtSlidesBuffers(params: {
             brand: params.brand,
             content: params.content,
             offerPrice: params.offerPrice,
-            photoTopDataUrl: slidePhotoDataUrl,
-            photoBottomDataUrl: secondSlidePhotoDataUrl,
+            photoTopDataUrl: slidePair.top,
+            photoBottomDataUrl: slidePair.bottom,
             logoDataUrl,
             logoDarkDataUrl,
           })

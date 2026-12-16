@@ -3184,10 +3184,18 @@ export async function pickNextTopicPhotosBatch(
   count: number
 ): Promise<TopicPhoto[]> {
   const all = await listPhotosByCompany(companyId);
-  const candidates = all.filter(
+  const rawCandidates = all.filter(
     (p) => p.topic_id === topicId && p.include_in_ai !== false
   );
-  if (candidates.length === 0 || count <= 0) return [];
+  if (rawCandidates.length === 0 || count <= 0) return [];
+
+  const seenUrls = new Set<string>();
+  const candidates = rawCandidates.filter((p) => {
+    const key = (p.enhanced_url || p.original_url || "").trim();
+    if (!key || seenUrls.has(key)) return false;
+    seenUrls.add(key);
+    return true;
+  });
 
   candidates.sort((a, b) => {
     if (a.times_used !== b.times_used) return a.times_used - b.times_used;
@@ -3199,11 +3207,7 @@ export async function pickNextTopicPhotosBatch(
     );
   });
 
-  const picked: TopicPhoto[] = [];
-  for (let i = 0; i < count; i += 1) {
-    picked.push(candidates[i % candidates.length]);
-  }
-  return picked;
+  return candidates.slice(0, count);
 }
 
 function sortAndShuffleByUsage(items: TopicPhoto[]): TopicPhoto[] {

@@ -24,9 +24,11 @@ import {
   GeneratedContentPayload,
   ImageAIProvider,
   PostFormat,
+  PublishedMetaChannelIds,
   PublishTargets,
   TopicPhotoRole,
 } from "./types";
+import { isRealExternalPostId } from "./meta-published-ids";
 
 export function cleanCreativePrompt(raw?: string | null): string {
   return (raw || "")
@@ -405,15 +407,16 @@ REGRAS ESTRITAS:
 7. beneficios: Array com exatamente 4 diferenciais informativos e completos de **5 a 7 palavras cada**, 100% fiéis EXCLUSIVAMENTE ao produto, serviço ou tema descrito no briefing do cliente (NUNCA invente recursos de outros segmentos como imóveis, Airbnb, calendário ou WhatsApp se o briefing não falar disso), escritos com ortografia e acentuação 100% perfeitas em português (não corte para 2 palavras genéricas e não escreva parágrafos longos de várias frases).
 8. slides: Array com EXATAMENTE ${params.format === "CAROUSEL" ? params.slidesCount : 1
     } objetos, cada um contendo:
-   - badge (ex: "PASSO 01", "DESTAQUE", "OFERTA")
-   - title (título curto do slide, máx. 7 palavras)
-   - body (frase informativa e clara de 10 a 14 palavras para ficar legível e nítida na arte)
-   - highlight (opcional, dado ou preço curto de até 5 palavras)${params.format === "CAROUSEL"
+   - badge (ex: "CAPA", "PARTE 02", "OFERTA" — curto)
+   - title (título curto e direto da página, máx. 7 palavras)
+   - body (frase informativa e fluida de 12 a 18 palavras para ficar nítida na leitura da página)
+   - highlight (detalhe ou gancho exclusivo DESTA página em 3 a 6 palavras — NUNCA repita o mesmo preço/frase em todas as páginas)${params.format === "CAROUSEL"
       ? `
-   IMPORTANTE PARA CARROSSEL CONTÍNUO: Escreva os ${params.slidesCount} slides como uma HISTÓRIA EM SEQUÊNCIA para a pessoa ir arrastando e lendo:
-   * Slide 1: Gancho forte de abertura (dor ou curiosidade) que convida a arrastar para o lado. NÃO despeje todos os benefícios nem o preço completo aqui.
-   * Slides intermediários: Continuação lógica passo a passo (cada slide desenvolve 1 ideia conectada ao slide anterior).
-   * Último slide (Slide ${params.slidesCount}): Conclusão + oferta/preço (${params.offerPrice || "condição especial"}) + CTA final ("${params.ctaDefault}").`
+   IMPORTANTE — CARROSSEL ESTILO LIVRO (LEITURA CONTÍNUA EM CAPÍTULOS):
+   Escreva as ${params.slidesCount} páginas como capítulos seguidos de um livro que a pessoa vai arrastando e lendo em sequência fluida (100% sobre o tema do briefing, sem repetir benefícios nem textos entre páginas):
+   * Página 1 (Capa / Abertura): Gancho forte que desperta curiosidade ou mostra o cenário principal do tema e termina convidando a virar a página (ex.: "Arraste para descobrir o que espera por você"). NÃO despeje lista de benefícios nem preço/CTA final na Página 1.
+   * Páginas 2 até ${Math.max(2, params.slidesCount - 1)} (Capítulos em continuação): Cada página DEVE continuar naturalmente a leitura da página anterior (usando conectores fluidos como "Além disso...", "E não para por aí...", "Na prática...", "Outro diferencial...", "Seguindo para o próximo espaço/detalhe...") apresentando UM ambiente, etapa, serviço ou benefício inédito do briefing, diferente das páginas anteriores.
+   * Última página (Página ${params.slidesCount} — Fechamento & Oferta): Conclui a história conectando tudo o que o leitor acabou de ver, apresenta a condição/preço (${params.offerPrice || "condição especial"}) e encerra com a chamada para ação ("${params.ctaDefault}").`
       : ""
     }
 9. legenda: Copy persuasiva em português do Brasil com parágrafos curtos, emojis estratégicos e CTA final alinhado a "${params.ctaDefault}".
@@ -863,6 +866,155 @@ export async function generateContentWithMultiAI(params: {
       ? `Falha nas IAs de texto: ${providerErrors.join(" | ")}`
       : "Falha em todos os provedores de IA disponíveis."
   );
+}
+
+/**
+ * Classifica automaticamente fotos sem etiqueta usando visão multimodal em baixa resolução,
+ * de forma 100% genérica para qualquer segmento, para casar cada página do carrossel com sua foto.
+ */
+export async function autoTagUntaggedTopicPhotos(params: {
+  photos: Array<{ id: string; url: string; label?: string | null }>;
+  keys: { gemini?: string | null; openai?: string | null };
+  logs: string[];
+}): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const untagged = params.photos
+    .filter((p) => !p.label?.trim() && p.url?.trim())
+    .slice(0, 16);
+  if (untagged.length === 0) return result;
+
+  const geminiKey = params.keys.gemini?.trim();
+  const openaiKey = params.keys.openai?.trim();
+  if (!geminiKey && !openaiKey) return result;
+
+  const prepared = (
+    await Promise.all(
+      untagged.map(async (photo, idx) => {
+        try {
+          const res = await fetch(photo.url, { signal: AbortSignal.timeout(5000) });
+          if (!res.ok) return null;
+          const rawBuf = Buffer.from(await res.arrayBuffer());
+          const thumbBuf = await sharp(rawBuf)
+            .rotate()
+            .resize(256, 256, { fit: "inside", withoutEnlargement: true })
+            .jpeg({ quality: 70 })
+            .toBuffer();
+          return {
+            id: photo.id,
+            index: idx,
+            base64: thumbBuf.toString("base64"),
+          };
+        } catch {
+          return null;
+        }
+      })
+    )
+  ).filter((item): item is NonNullable<typeof item> => item !== null);
+
+  if (prepared.length === 0) return result;
+
+  const instruction = `Analise cada imagem numerada de 0 a ${prepared.length - 1}. Para cada imagem, retorne uma etiqueta curta e objetiva (2 a 5 palavras em português do Brasil) descrevendo o elemento principal visível (ex: fachada externa, área com piscina, churrasqueira gourmet, salão com mesas, quarto com cama, produto principal, prato servido, atendimento ao cliente). Responda EXCLUSIVAMENTE em JSON válido: {"items":[{"index":0,"label":"..."}]}`;
+
+  const parseTagResponse = (rawText: string) => {
+    const parsed = JSON.parse(extractJsonString(rawText)) as {
+      items?: Array<{ index?: number; label?: string }>;
+    };
+    for (const item of parsed.items || []) {
+      const idx = Number(item.index);
+      const label = typeof item.label === "string" ? item.label.trim().slice(0, 48) : "";
+      const matched = prepared[idx];
+      if (matched && label) {
+        result.set(matched.id, label);
+      }
+    }
+  };
+
+  if (geminiKey) {
+    try {
+      const ai = new GoogleGenAI({ apiKey: geminiKey });
+      const parts: Array<
+        { inlineData: { mimeType: string; data: string } } | { text: string }
+      > = [{ text: instruction }];
+      prepared.forEach((p, idx) => {
+        parts.push({ text: `Imagem ${idx}:` });
+        parts.push({ inlineData: { mimeType: "image/jpeg", data: p.base64 } });
+      });
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: "gemini-3.8-flash",
+          contents: [{ role: "user", parts }],
+          config: {
+            responseMimeType: "application/json",
+            thinkingConfig: { thinkingBudget: 0 },
+            temperature: 0.2,
+          },
+        }),
+        12_000,
+        "AutoTag Gemini"
+      );
+      if (response.text) {
+        parseTagResponse(response.text);
+        if (result.size > 0) {
+          appendLog(
+            params.logs,
+            `Auto-etiquetagem visual identificou ${result.size} foto(s) do assunto para combinar com as páginas.`
+          );
+          return result;
+        }
+      }
+    } catch {
+      // fallback para OpenAI se disponível
+    }
+  }
+
+  if (openaiKey) {
+    try {
+      const contentParts: Array<
+        | { type: "text"; text: string }
+        | { type: "image_url"; image_url: { url: string; detail: "low" } }
+      > = [{ type: "text", text: instruction }];
+      prepared.forEach((p, idx) => {
+        contentParts.push({ type: "text", text: `Imagem ${idx}:` });
+        contentParts.push({
+          type: "image_url",
+          image_url: {
+            url: `data:image/jpeg;base64,${p.base64}`,
+            detail: "low",
+          },
+        });
+      });
+      const res = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openaiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "gpt-5.4-mini",
+          response_format: { type: "json_object" },
+          messages: [{ role: "user", content: contentParts }],
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = data.choices?.[0]?.message?.content;
+      if (res.ok && text) {
+        parseTagResponse(text);
+        if (result.size > 0) {
+          appendLog(
+            params.logs,
+            `Auto-etiquetagem visual identificou ${result.size} foto(s) do assunto para combinar com as páginas.`
+          );
+        }
+      }
+    } catch {
+      // segue sem bloquear o pipeline
+    }
+  }
+
+  return result;
 }
 
 export async function enhanceProductPhotoWithAI(params: {
@@ -2291,8 +2443,13 @@ export async function publishToMetaChannels(params: {
   onPartialPublish?: (ids: {
     instagramPostId?: string | null;
     facebookPostId?: string | null;
+    channelIds?: PublishedMetaChannelIds;
   }) => Promise<void> | void;
-}): Promise<{ instagramPostId: string | null; facebookPostId: string | null }> {
+}): Promise<{
+  instagramPostId: string | null;
+  facebookPostId: string | null;
+  channelIds: PublishedMetaChannelIds;
+}> {
   const token = params.metaAccessToken?.trim();
   const t = params.publishTargets;
   const doIgFeed = t ? t.ig_feed : true;
@@ -2311,7 +2468,7 @@ export async function publishToMetaChannels(params: {
     !doIgReels &&
     !doFbReels
   ) {
-    return { instagramPostId: null, facebookPostId: null };
+    return { instagramPostId: null, facebookPostId: null, channelIds: {} };
   }
 
   if (!token) {
@@ -2325,6 +2482,21 @@ export async function publishToMetaChannels(params: {
 
   let instagramPostId: string | null = null;
   let facebookPostId: string | null = null;
+  let igFeedPostId: string | null = null;
+  let igReelPostId: string | null = null;
+  const igStoryPostIds: string[] = [];
+  let fbFeedPostId: string | null = null;
+  let fbReelPostId: string | null = null;
+  const fbStoryPostIds: string[] = [];
+
+  const snapshotChannelIds = (): PublishedMetaChannelIds => ({
+    ig_feed: igFeedPostId,
+    ig_reels: igReelPostId,
+    ig_stories: [...igStoryPostIds],
+    fb_feed: fbFeedPostId,
+    fb_reels: fbReelPostId,
+    fb_stories: [...fbStoryPostIds],
+  });
   const feedErrors: { ig: Error | null; fb: Error | null } = {
     ig: null,
     fb: null,
@@ -2425,12 +2597,16 @@ export async function publishToMetaChannels(params: {
             );
           }
           instagramPostId = pubResult.id;
+          igFeedPostId = pubResult.id;
           appendLog(
             params.logs,
             `Meta IG: Publicado com sucesso (ID ${instagramPostId}).`
           );
           await Promise.resolve(
-            params.onPartialPublish?.({ instagramPostId })
+            params.onPartialPublish?.({
+              instagramPostId,
+              channelIds: snapshotChannelIds(),
+            })
           ).catch(() => {});
         } else {
           appendLog(
@@ -2497,12 +2673,16 @@ export async function publishToMetaChannels(params: {
             );
           }
           instagramPostId = pubResult.id;
+          igFeedPostId = pubResult.id;
           appendLog(
             params.logs,
             `Meta IG Carrossel: Publicado com sucesso (ID ${instagramPostId}).`
           );
           await Promise.resolve(
-            params.onPartialPublish?.({ instagramPostId })
+            params.onPartialPublish?.({
+              instagramPostId,
+              channelIds: snapshotChannelIds(),
+            })
           ).catch(() => {});
         }
       } catch (err) {
@@ -2525,11 +2705,15 @@ export async function publishToMetaChannels(params: {
           coverUrl: storyImgUrls[0] || params.imageUrls[0] || null,
           logs: params.logs,
         });
+        igReelPostId = reelId;
         if (!instagramPostId) {
           instagramPostId = reelId;
         }
         await Promise.resolve(
-          params.onPartialPublish?.({ instagramPostId: instagramPostId || reelId })
+          params.onPartialPublish?.({
+            instagramPostId: instagramPostId || reelId,
+            channelIds: snapshotChannelIds(),
+          })
         ).catch(() => {});
       } catch (err) {
         reelsErrors.ig = err instanceof Error ? err : new Error(String(err));
@@ -2602,12 +2786,18 @@ export async function publishToMetaChannels(params: {
           const item = createdContainers[i];
           const stPubResult = await publishIgMediaWithRetry(igId, item.id, 0);
           if (stPubResult.ok && stPubResult.id) {
+            if (!igStoryPostIds.includes(stPubResult.id)) {
+              igStoryPostIds.push(stPubResult.id);
+            }
             appendLog(
               params.logs,
               totalStories > 1
                 ? `Meta IG Stories: Slide ${item.idx + 1}/${totalStories} publicado (ID ${stPubResult.id}).`
                 : `Meta IG Stories: Publicado com sucesso (ID ${stPubResult.id}).`
             );
+            await Promise.resolve(
+              params.onPartialPublish?.({ channelIds: snapshotChannelIds() })
+            ).catch(() => {});
           } else {
             appendLog(
               params.logs,
@@ -2698,12 +2888,16 @@ export async function publishToMetaChannels(params: {
                 );
               }
               facebookPostId = fbPostId;
+              fbFeedPostId = fbPostId;
               appendLog(
                 params.logs,
                 `Meta FB: Foto única publicada na Página "${pageName}" (ID ${facebookPostId}).`
               );
               await Promise.resolve(
-                params.onPartialPublish?.({ facebookPostId })
+                params.onPartialPublish?.({
+                  facebookPostId,
+                  channelIds: snapshotChannelIds(),
+                })
               ).catch(() => {});
             } else {
               appendLog(
@@ -2754,12 +2948,16 @@ export async function publishToMetaChannels(params: {
 
               if (feedRes.ok && feedData.id) {
                 facebookPostId = feedData.id;
+                fbFeedPostId = feedData.id;
                 appendLog(
                   params.logs,
                   `Meta FB Multi-Fotos: Post com ${attachedMedia.length} imagens publicado na Página "${pageName}" (ID ${facebookPostId}).`
                 );
                 await Promise.resolve(
-                  params.onPartialPublish?.({ facebookPostId })
+                  params.onPartialPublish?.({
+                    facebookPostId,
+                    channelIds: snapshotChannelIds(),
+                  })
                 ).catch(() => {});
               } else {
                 appendLog(
@@ -2792,12 +2990,16 @@ export async function publishToMetaChannels(params: {
                   );
                 }
                 facebookPostId = fbPostId;
+                fbFeedPostId = fbPostId;
                 appendLog(
                   params.logs,
                   `Meta FB: Capa publicada via fallback (ID ${facebookPostId}).`
                 );
                 await Promise.resolve(
-                  params.onPartialPublish?.({ facebookPostId })
+                  params.onPartialPublish?.({
+                    facebookPostId,
+                    channelIds: snapshotChannelIds(),
+                  })
                 ).catch(() => {});
               }
             }
@@ -2886,6 +3088,16 @@ export async function publishToMetaChannels(params: {
                 error?: { message?: string };
               };
               if (stRes.ok && (stData.post_id || stData.success)) {
+                if (
+                  stData.post_id &&
+                  isRealExternalPostId(stData.post_id) &&
+                  !fbStoryPostIds.includes(stData.post_id.trim())
+                ) {
+                  fbStoryPostIds.push(stData.post_id.trim());
+                  await Promise.resolve(
+                    params.onPartialPublish?.({ channelIds: snapshotChannelIds() })
+                  ).catch(() => {});
+                }
                 appendLog(
                   params.logs,
                   totalStories > 1
@@ -2925,11 +3137,15 @@ export async function publishToMetaChannels(params: {
               description: params.caption,
               logs: params.logs,
             });
+            fbReelPostId = fbReelId;
             if (!facebookPostId) {
               facebookPostId = fbReelId;
             }
             await Promise.resolve(
-              params.onPartialPublish?.({ facebookPostId: facebookPostId || fbReelId })
+              params.onPartialPublish?.({
+                facebookPostId: facebookPostId || fbReelId,
+                channelIds: snapshotChannelIds(),
+              })
             ).catch(() => {});
           } catch (err) {
             reelsErrors.fb = err instanceof Error ? err : new Error(String(err));
@@ -2968,13 +3184,49 @@ export async function publishToMetaChannels(params: {
     }
   }
 
-  return { instagramPostId, facebookPostId };
+  return {
+    instagramPostId,
+    facebookPostId,
+    channelIds: snapshotChannelIds(),
+  };
 }
 
-function isRealExternalPostId(raw?: string | null): raw is string {
-  const clean = raw?.trim();
-  if (!clean) return false;
-  return !/^(?:MANUAL_|FAKE_|LOCAL_|MOCK_)/i.test(clean);
+async function deleteMetaGraphNode(
+  nodeId: string,
+  accessToken: string
+): Promise<{
+  ok: boolean;
+  isUnsupported: boolean;
+  errorMsg?: string;
+}> {
+  try {
+    const res = await fetch(
+      `${META_GRAPH_BASE_URL}/${encodeURIComponent(
+        nodeId.trim()
+      )}?access_token=${encodeURIComponent(accessToken)}`,
+      { method: "DELETE" }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: { message?: string; code?: number; error_subcode?: number };
+    };
+    const errorMsg = data.error?.message || (!res.ok ? `HTTP ${res.status}` : "");
+    const isUnsupported =
+      /Unsupported delete/i.test(errorMsg) || data.error?.code === 100;
+    const alreadyGone =
+      !isUnsupported &&
+      (data.error?.error_subcode === 33 || /does not exist/i.test(errorMsg));
+    if (res.ok || data.success || alreadyGone) {
+      return { ok: true, isUnsupported: false };
+    }
+    return { ok: false, isUnsupported, errorMsg: errorMsg || `HTTP ${res.status}` };
+  } catch (err) {
+    return {
+      ok: false,
+      isUnsupported: false,
+      errorMsg: err instanceof Error ? err.message : "erro de rede",
+    };
+  }
 }
 
 export async function deleteMetaPublishedPosts(params: {
@@ -2982,17 +3234,43 @@ export async function deleteMetaPublishedPosts(params: {
   fbPageId?: string | null;
   igPostId?: string | null;
   fbPostId?: string | null;
+  fbFeedId?: string | null;
+  fbReelId?: string | null;
+  fbStoryIds?: string[];
+  igFeedId?: string | null;
+  igReelId?: string | null;
+  igStoryIds?: string[];
 }): Promise<{
-  deletedChannels: Array<"INSTAGRAM" | "FACEBOOK">;
+  deletedChannels: string[];
   warnings: string[];
 }> {
-  const deletedChannels: Array<"INSTAGRAM" | "FACEBOOK"> = [];
+  const deletedChannels: string[] = [];
   const warnings: string[] = [];
   const token = params.metaAccessToken?.trim();
-  const hasIg = isRealExternalPostId(params.igPostId);
-  const hasFb = isRealExternalPostId(params.fbPostId);
 
-  if (!hasIg && !hasFb) {
+  const fbFeedTarget =
+    params.fbFeedId !== undefined ? params.fbFeedId : params.fbPostId;
+  const fbReelTarget = params.fbReelId || null;
+  const fbStoryTargets = (params.fbStoryIds || []).filter((id) =>
+    isRealExternalPostId(id)
+  );
+  const igFeedTarget =
+    params.igFeedId !== undefined ? params.igFeedId : params.igPostId;
+  const igReelTarget = params.igReelId || null;
+  const igStoryTargets = (params.igStoryIds || []).filter((id) =>
+    isRealExternalPostId(id)
+  );
+
+  const hasFbAny =
+    isRealExternalPostId(fbFeedTarget) ||
+    isRealExternalPostId(fbReelTarget) ||
+    fbStoryTargets.length > 0;
+  const hasIgAny =
+    isRealExternalPostId(igFeedTarget) ||
+    isRealExternalPostId(igReelTarget) ||
+    igStoryTargets.length > 0;
+
+  if (!hasFbAny && !hasIgAny) {
     return { deletedChannels, warnings };
   }
   if (!token) {
@@ -3002,9 +3280,8 @@ export async function deleteMetaPublishedPosts(params: {
     return { deletedChannels, warnings };
   }
 
-  // 1. Facebook Page Post (exige Page Access Token quando disponível)
-  if (hasFb && params.fbPostId) {
-    let fbDeleteToken = token;
+  let fbDeleteToken = token;
+  if (hasFbAny) {
     const cleanFbPageId = params.fbPageId?.trim();
     if (cleanFbPageId) {
       try {
@@ -3021,64 +3298,96 @@ export async function deleteMetaPublishedPosts(params: {
         // segue com o token principal caso a troca para Page Token falhe
       }
     }
+  }
 
-    try {
-      const res = await fetch(
-        `${META_GRAPH_BASE_URL}/${encodeURIComponent(
-          params.fbPostId.trim()
-        )}?access_token=${encodeURIComponent(fbDeleteToken)}`,
-        { method: "DELETE" }
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        error?: { message?: string; code?: number; error_subcode?: number };
-      };
-      const alreadyGone =
-        data.error?.error_subcode === 33 ||
-        /does not exist|Unsupported delete/i.test(data.error?.message || "");
-      if (res.ok || data.success || alreadyGone) {
-        deletedChannels.push("FACEBOOK");
-      } else {
-        warnings.push(
-          `Facebook: ${data.error?.message || `HTTP ${res.status}`}`
-        );
-      }
-    } catch (err) {
+  if (isRealExternalPostId(fbFeedTarget)) {
+    const r = await deleteMetaGraphNode(fbFeedTarget, fbDeleteToken);
+    if (r.ok) {
+      deletedChannels.push("Facebook Feed");
+    } else {
+      warnings.push(`Facebook Feed: ${r.errorMsg || "não foi possível excluir via API"}`);
+    }
+  }
+
+  if (isRealExternalPostId(fbReelTarget) && fbReelTarget !== fbFeedTarget) {
+    const r = await deleteMetaGraphNode(fbReelTarget, fbDeleteToken);
+    if (r.ok) {
+      deletedChannels.push("Facebook Reels");
+    } else {
       warnings.push(
-        `Facebook: ${err instanceof Error ? err.message : "erro de rede"}`
+        `Facebook Reels: ${
+          r.isUnsupported
+            ? "a Meta não permitiu excluir este Reel via API — remova manualmente no Facebook/Meta Business Suite."
+            : r.errorMsg
+        }`
       );
     }
   }
 
-  // 2. Instagram Media (requer instagram_manage_contents ativo no app/token)
-  if (hasIg && params.igPostId) {
-    try {
-      const res = await fetch(
-        `${META_GRAPH_BASE_URL}/${encodeURIComponent(
-          params.igPostId.trim()
-        )}?access_token=${encodeURIComponent(token)}`,
-        { method: "DELETE" }
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        error?: { message?: string; code?: number; error_subcode?: number };
-      };
-      const alreadyGone =
-        data.error?.error_subcode === 33 ||
-        /does not exist/i.test(data.error?.message || "");
-      if (res.ok || data.success || alreadyGone) {
-        deletedChannels.push("INSTAGRAM");
-      } else {
-        warnings.push(
-          `Instagram: ${
-            data.error?.message ||
-            `HTTP ${res.status} (verifique permissão instagram_manage_contents ou exclua direto no app)`
-          }`
-        );
-      }
-    } catch (err) {
+  if (fbStoryTargets.length > 0) {
+    const results = await Promise.all(
+      fbStoryTargets.map((id) => deleteMetaGraphNode(id, fbDeleteToken))
+    );
+    const okCount = results.filter((r) => r.ok).length;
+    const unsupportedAny = results.some((r) => !r.ok && r.isUnsupported);
+    const firstErr = results.find((r) => !r.ok)?.errorMsg;
+    if (okCount === fbStoryTargets.length) {
+      deletedChannels.push("Facebook Stories");
+    } else if (okCount > 0) {
+      deletedChannels.push(`Facebook Stories (${okCount}/${fbStoryTargets.length})`);
       warnings.push(
-        `Instagram: ${err instanceof Error ? err.message : "erro de rede"}`
+        `Facebook Stories: ${fbStoryTargets.length - okCount} story(s) não pôde(ram) ser excluído(s) pela API da Meta (expira em 24h ou remova no app).`
+      );
+    } else {
+      warnings.push(
+        unsupportedAny
+          ? "Facebook Stories: a Meta bloqueia a exclusão de Stories via API (expira em 24h ou remova manualmente no app do Facebook)."
+          : `Facebook Stories: ${firstErr || "falha ao excluir via API"}`
+      );
+    }
+  }
+
+  if (isRealExternalPostId(igFeedTarget)) {
+    const r = await deleteMetaGraphNode(igFeedTarget, token);
+    if (r.ok) {
+      deletedChannels.push("Instagram Feed");
+    } else {
+      warnings.push(
+        `Instagram Feed: ${r.errorMsg || "verifique permissão instagram_manage_contents ou exclua direto no app"}`
+      );
+    }
+  }
+
+  if (isRealExternalPostId(igReelTarget) && igReelTarget !== igFeedTarget) {
+    const r = await deleteMetaGraphNode(igReelTarget, token);
+    if (r.ok) {
+      deletedChannels.push("Instagram Reels");
+    } else {
+      warnings.push(
+        `Instagram Reels: ${r.errorMsg || "verifique permissão instagram_manage_contents ou exclua direto no app"}`
+      );
+    }
+  }
+
+  if (igStoryTargets.length > 0) {
+    const results = await Promise.all(
+      igStoryTargets.map((id) => deleteMetaGraphNode(id, token))
+    );
+    const okCount = results.filter((r) => r.ok).length;
+    const unsupportedAny = results.some((r) => !r.ok && r.isUnsupported);
+    const firstErr = results.find((r) => !r.ok)?.errorMsg;
+    if (okCount === igStoryTargets.length) {
+      deletedChannels.push("Instagram Stories");
+    } else if (okCount > 0) {
+      deletedChannels.push(`Instagram Stories (${okCount}/${igStoryTargets.length})`);
+      warnings.push(
+        `Instagram Stories: ${igStoryTargets.length - okCount} story(s) não pôde(ram) ser excluído(s) pela API da Meta (expira em 24h ou remova no app).`
+      );
+    } else {
+      warnings.push(
+        unsupportedAny
+          ? "Instagram Stories: a Meta restringe a exclusão de Stories via API (expira em 24h ou remova manualmente no app do Instagram)."
+          : `Instagram Stories: ${firstErr || "verifique permissão instagram_manage_contents ou exclua direto no app"}`
       );
     }
   }

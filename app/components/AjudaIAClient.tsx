@@ -9,9 +9,14 @@ import {
 } from "@/lib/assistant-knowledge";
 import { AIProvider, CompanyIntegrationsPublic } from "@/lib/types";
 import {
+  getAiProviderGuide,
+  INTEGRATION_GUIDES,
+} from "@/lib/integration-guides";
+import {
   DoubleConfirmDeleteModal,
   DoubleConfirmRequest,
 } from "./DoubleConfirmDeleteModal";
+import { PdfGuideButton } from "./PdfGuideButton";
 
 const TAB_LABELS: Record<AssistantNavigationTarget, string> = {
   dashboard: "Dashboard",
@@ -1638,14 +1643,20 @@ export function AjudaIAClient({
                         <span className="font-extrabold text-slate-800">
                           Como pegar sua chave {provInfo.name}:
                         </span>
-                        <a
-                          href={provInfo.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[11px] font-extrabold text-indigo-600 underline hover:text-indigo-800"
-                        >
-                          {provInfo.urlLabel}
-                        </a>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <PdfGuideButton
+                            guide={getAiProviderGuide(selectedProvider)}
+                            size="xs"
+                          />
+                          <a
+                            href={provInfo.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] font-extrabold text-indigo-600 underline hover:text-indigo-800"
+                          >
+                            {provInfo.urlLabel}
+                          </a>
+                        </div>
                       </div>
                       <ol className="mt-2 list-decimal space-y-1 pl-4 text-[11px] text-slate-600">
                         {provInfo.steps.map((s) => (
@@ -1740,14 +1751,22 @@ export function AjudaIAClient({
                         <span className="font-extrabold text-cyan-950">
                           Passo a passo completo — Cloudflare R2 (10 GB Grátis/mês):
                         </span>
-                        <a
-                          href="https://dash.cloudflare.com/"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[11px] font-extrabold text-cyan-700 underline hover:text-cyan-900"
-                        >
-                          dash.cloudflare.com ↗
-                        </a>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <PdfGuideButton
+                            guide={INTEGRATION_GUIDES.cloudflare_r2}
+                            label="Abrir passo a passo R2 (PDF)"
+                            tone="cyan"
+                            size="xs"
+                          />
+                          <a
+                            href="https://dash.cloudflare.com/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] font-extrabold text-cyan-700 underline hover:text-cyan-900"
+                          >
+                            dash.cloudflare.com ↗
+                          </a>
+                        </div>
                       </div>
                       <p className="mt-1 text-[10px] font-medium text-cyan-800">
                         Dica: o site da Cloudflare tem opção de idioma em{" "}

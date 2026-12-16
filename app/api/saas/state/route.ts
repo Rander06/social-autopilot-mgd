@@ -33,6 +33,7 @@ import {
   DEMO_MODE_READONLY_MESSAGE,
   isDemoVisitorSession,
 } from "@/lib/demo-mode";
+import { extractPublishedMetaChannelIds } from "@/lib/meta-published-ids";
 
 export const maxDuration = 60;
 import {
@@ -86,6 +87,7 @@ import {
   GeneratedContentPayload,
   isPlanAiPhotoRequired,
   PostFormat,
+  PublishedMetaChannelIds,
   PublishTargets,
   TopicPhotoRole,
   TopicPhotoUsageMode,
@@ -1720,6 +1722,7 @@ export async function POST(request: NextRequest) {
       let instagramPostId: string | null = null;
       let facebookPostId: string | null = null;
       let tiktokPostId: string | null = null;
+      let publishedMetaIds: PublishedMetaChannelIds = {};
 
       try {
         const [metaSettled, tkSettled] = await Promise.allSettled([
@@ -1738,8 +1741,15 @@ export async function POST(request: NextRequest) {
             onPartialPublish: async (ids) => {
               if (ids.instagramPostId) instagramPostId = ids.instagramPostId;
               if (ids.facebookPostId) facebookPostId = ids.facebookPostId;
+              if (ids.channelIds) {
+                publishedMetaIds = { ...publishedMetaIds, ...ids.channelIds };
+              }
               const patch: Parameters<typeof updatePostRecord>[1] = {
                 logs_json: [...logs],
+                content_json: {
+                  ...finalContent,
+                  published_meta_ids: publishedMetaIds,
+                },
               };
               if (ids.instagramPostId) patch.ig_post_id = ids.instagramPostId;
               if (ids.facebookPostId) patch.fb_post_id = ids.facebookPostId;
@@ -1770,6 +1780,12 @@ export async function POST(request: NextRequest) {
         if (metaSettled.status === "fulfilled") {
           instagramPostId = metaSettled.value.instagramPostId;
           facebookPostId = metaSettled.value.facebookPostId;
+          if (metaSettled.value.channelIds) {
+            publishedMetaIds = {
+              ...publishedMetaIds,
+              ...metaSettled.value.channelIds,
+            };
+          }
         }
 
         if (metaSettled.status === "rejected") {
@@ -1786,6 +1802,10 @@ export async function POST(request: NextRequest) {
         );
         await updatePostRecord(draft.id, {
           status: "ERROR",
+          content_json: {
+            ...finalContent,
+            published_meta_ids: publishedMetaIds,
+          },
           ...(instagramPostId ? { ig_post_id: instagramPostId } : {}),
           ...(facebookPostId ? { fb_post_id: facebookPostId } : {}),
           ...(tiktokPostId ? { tiktok_post_id: tiktokPostId } : {}),
@@ -1799,7 +1819,10 @@ export async function POST(request: NextRequest) {
         status: "PUBLISHED",
         created_at: publishedAtIso,
         headline: finalContent.headline_arte || draft.headline,
-        content_json: finalContent,
+        content_json: {
+          ...finalContent,
+          published_meta_ids: publishedMetaIds,
+        },
         image_urls_json: finalImageUrls,
         ig_post_id: instagramPostId,
         fb_post_id: facebookPostId,
@@ -1967,6 +1990,27 @@ export async function POST(request: NextRequest) {
         typeof body.deleteInstagram === "boolean"
           ? body.deleteInstagram
           : deleteSocial;
+      const deleteFacebookFeed =
+        typeof body.deleteFacebookFeed === "boolean"
+          ? body.deleteFacebookFeed
+          : deleteFacebook;
+      const deleteFacebookReels =
+        typeof body.deleteFacebookReels === "boolean"
+          ? body.deleteFacebookReels
+          : deleteFacebook;
+      const deleteFacebookStories = Boolean(body.deleteFacebookStories);
+      const deleteInstagramFeed =
+        typeof body.deleteInstagramFeed === "boolean"
+          ? body.deleteInstagramFeed
+          : deleteInstagram;
+      const deleteInstagramReels =
+        typeof body.deleteInstagramReels === "boolean"
+          ? body.deleteInstagramReels
+          : deleteInstagram;
+      const deleteInstagramStories =
+        typeof body.deleteInstagramStories === "boolean"
+          ? body.deleteInstagramStories
+          : deleteInstagram;
       const deleteR2 = Boolean(body.deleteR2);
       const deleteOwnUnusedMedia = Boolean(body.deleteOwnUnusedMedia);
 
@@ -1975,6 +2019,20 @@ export async function POST(request: NextRequest) {
         await deletePostRecord(targetCompanyId, postId, session.userId);
         return NextResponse.json({ ok: true });
       }
+
+      const channelIds = extractPublishedMetaChannelIds(post);
+      const protectedExternalIds = new Set(
+        [
+          post.ig_post_id,
+          post.fb_post_id,
+          channelIds.ig_feed,
+          channelIds.ig_reels,
+          channelIds.fb_feed,
+          channelIds.fb_reels,
+        ]
+          .map((id) => (typeof id === "string" ? id.trim() : ""))
+          .filter(Boolean)
+      );
 
       const [adCampaigns, adAds] = await Promise.all([
         listAdCampaignsByCompany(targetCompanyId),
@@ -2010,8 +2068,10 @@ export async function POST(request: NextRequest) {
         if (!activeAdCampaignIds.has(camp.id)) continue;
         const matchesPost =
           camp.post_id === post.id ||
-          (post.ig_post_id && camp.source_story_id === post.ig_post_id) ||
-          (post.fb_post_id && camp.source_story_id === post.fb_post_id);
+          Boolean(
+            camp.source_story_id &&
+              protectedExternalIds.has(camp.source_story_id.trim())
+          );
         if (matchesPost) {
           blockingCampaignNames.add(camp.name || "Campanha Ativa");
         }
@@ -2021,8 +2081,10 @@ export async function POST(request: NextRequest) {
           ad.status === "ACTIVE" || activeAdCampaignIds.has(ad.campaign_id);
         if (!adDelivering) continue;
         const matchesAd =
-          (post.ig_post_id && ad.source_story_id === post.ig_post_id) ||
-          (post.fb_post_id && ad.source_story_id === post.fb_post_id) ||
+          Boolean(
+            ad.source_story_id &&
+              protectedExternalIds.has(ad.source_story_id.trim())
+          ) ||
           Boolean(ad.image_url && postCandidateUrlSet.has(ad.image_url.trim())) ||
           Boolean(
             ad.story_image_url &&
@@ -2047,20 +2109,34 @@ export async function POST(request: NextRequest) {
       }
 
       const warnings: string[] = [];
-      let socialDeletedChannels: Array<"INSTAGRAM" | "FACEBOOK"> = [];
+      let socialDeletedChannels: string[] = [];
       let r2DeletedCount = 0;
       let r2ProtectedActiveTopicCount = 0;
       let r2ProtectedDeliveringCount = 0;
       let removedTopicPhotosCount = 0;
 
-      // 1. Exclusão nas redes sociais (Meta: Facebook / Instagram; aviso TikTok)
-      if (deleteSocial || deleteFacebook || deleteInstagram) {
+      // 1. Exclusão nas redes sociais (Meta por canal: Feed, Reels, Stories; aviso TikTok)
+      const wantsAnyMetaDelete =
+        deleteSocial ||
+        deleteFacebook ||
+        deleteInstagram ||
+        deleteFacebookFeed ||
+        deleteFacebookReels ||
+        deleteFacebookStories ||
+        deleteInstagramFeed ||
+        deleteInstagramReels ||
+        deleteInstagramStories;
+      if (wantsAnyMetaDelete) {
         const secrets = await getCompanySecrets(targetCompanyId);
         const socialRes = await deleteMetaPublishedPosts({
           metaAccessToken: secrets.meta_access_token,
           fbPageId: secrets.fb_page_id,
-          igPostId: deleteInstagram ? post.ig_post_id : null,
-          fbPostId: deleteFacebook ? post.fb_post_id : null,
+          fbFeedId: deleteFacebookFeed ? channelIds.fb_feed : null,
+          fbReelId: deleteFacebookReels ? channelIds.fb_reels : null,
+          fbStoryIds: deleteFacebookStories ? channelIds.fb_stories : [],
+          igFeedId: deleteInstagramFeed ? channelIds.ig_feed : null,
+          igReelId: deleteInstagramReels ? channelIds.ig_reels : null,
+          igStoryIds: deleteInstagramStories ? channelIds.ig_stories : [],
         });
         socialDeletedChannels = socialRes.deletedChannels;
         warnings.push(...socialRes.warnings);

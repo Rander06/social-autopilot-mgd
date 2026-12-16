@@ -24,8 +24,10 @@ import {
   Topic,
 } from "@/lib/types";
 import type { AIServiceKey, AIServicePreference } from "@/lib/ai-catalog";
+import { INTEGRATION_GUIDES } from "@/lib/integration-guides";
 import { CampaignsReportCharts } from "./CampaignsReportCharts";
 import { ImageLightboxModal } from "./ImageLightboxModal";
+import { PdfGuideButton } from "./PdfGuideButton";
 import { SearchableSelect } from "./SearchableSelect";
 import {
   DoubleConfirmDeleteModal,
@@ -6249,6 +6251,10 @@ export function CampaignsPanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <PdfGuideButton
+              guide={INTEGRATION_GUIDES.campaigns_ad_account}
+              size="sm"
+            />
             <button
               type="button"
               disabled={busyAction !== null}
