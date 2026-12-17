@@ -1,0 +1,602 @@
+%PDF-1.3
+%ºß¬à
+3 0 obj
+<</Type /Page
+/Parent 1 0 R
+/Resources 2 0 R
+/MediaBox [0 0 595.2799999999999727 841.8899999999999864]
+/Contents 4 0 R
+>>
+endobj
+4 0 obj
+<<
+/Length 6815
+>>
+stream
+0.5670000000000001 w
+0 G
+BT
+/F2 18 Tf
+20.6999999999999993 TL
+0.059 0.09 0.165 rg
+51.0236220472441033 785.1970866141732586 Td
+(Pilot Flow - Automação de Comentários: Direct &) Tj
+ET
+BT
+/F2 18 Tf
+20.6999999999999993 TL
+0.059 0.09 0.165 rg
+51.0236220472441033 762.5199212598424765 Td
+(Messenger) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.2 0.255 0.333 rg
+51.0236220472441033 737.0081102362204319 Td
+(Enviar automaticamente link clicável no Direct \(Instagram\) e no Messenger \(Facebook\) quando alguém) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.2 0.255 0.333 rg
+51.0236220472441033 722.2679527559055259 Td
+(comentar suas palavras-chave, com resposta pública padrão no comentário.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.2 0.255 0.333 rg
+51.0236220472441033 699.0238582677164914 Td
+(Este recurso é opcional e só funciona se você ativá-lo na empresa. Siga um passo por vez usando suas) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.2 0.255 0.333 rg
+51.0236220472441033 684.2837007874015853 Td
+(próprias contas oficiais.) Tj
+ET
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0.059 0.09 0.165 rg
+51.0236220472441033 656.7876377952754865 Td
+(Links de acesso) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+56.6929133858267775 634.1671653543305638 Td
+(-) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+70.8661417322834666 634.1671653543305638 Td
+(Pilot Flow - https://social.pilotflow.com.br) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+56.6929133858267775 617.1592913385825341 Td
+(-) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+70.8661417322834666 617.1592913385825341 Td
+(Meta para Desenvolvedores - Apps - https://developers.facebook.com/apps) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+56.6929133858267775 600.1514173228345044 Td
+(-) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+70.8661417322834666 600.1514173228345044 Td
+(Meta Business Suite - https://business.facebook.com) Tj
+ET
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0.059 0.09 0.165 rg
+51.0236220472441033 574.6396062992125735 Td
+(Antes de começar) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+56.6929133858267775 552.0191338582676508 Td
+(-) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+70.8661417322834666 552.0191338582676508 Td
+(Meta \(Token, IG_USER_ID e FB_PAGE_ID\) já conectada e testada OK em Integrações.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+56.6929133858267775 535.0112598425196211 Td
+(-) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+70.8661417322834666 535.0112598425196211 Td
+(Plano com Direct & Messenger \(Comentários\) liberado.) Tj
+ET
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0.059 0.09 0.165 rg
+51.0236220472441033 509.4994488188975197 Td
+(Passo 1 - Permissões de Mensagens e Messenger no App Meta) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.145 0.388 0.922 rg
+51.0236220472441033 488.2962992125982851 Td
+(Acesso: https://developers.facebook.com/apps) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 466.4695275590549954 Td
+(Onde clicar / o que fazer: No seu App PilotFlow no Meta for Developers, abra Casos de uso e garanta que) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 451.7293700787400894 Td
+(o Instagram tem permissão instagram_manage_messages. Para o Facebook Messenger também) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 436.9892125984251265 Td
+(responder no privado, adicione o caso de uso Messenger e gere o token permanente novamente incluindo) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 422.2490551181102205 Td
+(pages_messaging.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.2 0.255 0.333 rg
+51.0236220472441033 401.839606299212619 Td
+(Esperado / cuidado: Sem pages_messaging, o Direct do Instagram funciona, mas o envio no Messenger) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.2 0.255 0.333 rg
+51.0236220472441033 387.0994488188976561 Td
+(do Facebook pode retornar erro de permissão.) Tj
+ET
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0.059 0.09 0.165 rg
+51.0236220472441033 356.7687401574803516 Td
+(Passo 2 - Configurar a URL de Webhook no App Meta) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.145 0.388 0.922 rg
+51.0236220472441033 335.5655905511811739 Td
+(Acesso: https://developers.facebook.com/apps) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 313.7388188976378842 Td
+(Onde clicar / o que fazer: No painel do App Meta, abra Webhooks \(ou Messenger / Instagram > Configurar) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 298.9986614173229782 Td
+(Webhooks\), cole a URL de callback https://social.pilotflow.com.br/api/meta/webhook e o Verify Token) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 284.2585039370080722 Td
+(configurado no servidor. Clique em Verificar e salvar.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.2 0.255 0.333 rg
+51.0236220472441033 263.8490551181104138 Td
+(Depois, assine o campo comments em Instagram e o campo feed em Página do Facebook \(Page\).) Tj
+ET
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0.059 0.09 0.165 rg
+51.0236220472441033 233.5183464566931661 Td
+(Passo 3 - Inscrever Página e Ativar no Pilot Flow) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.145 0.388 0.922 rg
+51.0236220472441033 212.3151968503939315 Td
+(Acesso: Pilot Flow - Configurações > Auto-DM \(Comentários\)) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 190.4884251968506987 Td
+(Onde clicar / o que fazer: Em Configurações > Auto-DM \(Comentários\), expanda Configuração do) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 175.7482677165357927 Td
+(Webhook na Meta e clique em Inscrever Página no Webhook. Em seguida, ligue o interruptor Ativar) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+51.0236220472441033 161.008110236220773 Td
+(Automação de Comentários e crie suas regras \(por Assunto específico ou Global\).) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.2 0.255 0.333 rg
+51.0236220472441033 140.5986614173232283 Td
+(Esperado / cuidado: A regra oficial da Meta permite 1 resposta privada por comentário em até 7 dias.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.2 0.255 0.333 rg
+51.0236220472441033 125.8585039370083223 Td
+(Acompanhe todos os disparos na aba Comentários.) Tj
+ET
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0.059 0.09 0.165 rg
+51.0236220472441033 94.1104724409452729 Td
+(Conferência final desta integração) Tj
+ET
+BT
+/F1 9.5 Tf
+10.9249999999999989 TL
+0.278 0.333 0.412 rg
+170.3399999999999181 31.1811023622046832 Td
+(Pilot Flow - Automação de Comentários: Direct & Messenger) Tj
+ET
+endstream
+endobj
+5 0 obj
+<</Type /Page
+/Parent 1 0 R
+/Resources 2 0 R
+/MediaBox [0 0 595.2799999999999727 841.8899999999999864]
+/Contents 6 0 R
+>>
+endobj
+6 0 obj
+<<
+/Length 1349
+>>
+stream
+0.5670000000000001 w
+0 G
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+56.6929133858267775 785.1970866141732586 Td
+(-) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+70.8661417322834666 785.1970866141732586 Td
+(Webhook verificado e campos comments \(IG\) e feed \(Page\) assinados na Meta) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+56.6929133858267775 768.1892125984252289 Td
+(-) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+70.8661417322834666 768.1892125984252289 Td
+(Página inscrita no Pilot Flow e interruptor principal ativado) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+56.6929133858267775 751.1813385826771992 Td
+(-) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+70.8661417322834666 751.1813385826771992 Td
+(Regra por Assunto ou Global cadastrada com mensagem + link clicável) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+56.6929133858267775 734.1734645669291695 Td
+(-) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0.118 0.161 0.231 rg
+70.8661417322834666 734.1734645669291695 Td
+(Teste comentado no post conferido na aba Comentários) Tj
+ET
+BT
+/F1 9.5 Tf
+10.9249999999999989 TL
+0.278 0.333 0.412 rg
+170.3399999999999181 31.1811023622046832 Td
+(Pilot Flow - Automação de Comentários: Direct & Messenger) Tj
+ET
+endstream
+endobj
+1 0 obj
+<</Type /Pages
+/Kids [3 0 R 5 0 R ]
+/Count 2
+>>
+endobj
+7 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+8 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica-Bold
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+9 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica-Oblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+10 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica-BoldOblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+11 0 obj
+<<
+/Type /Font
+/BaseFont /Courier
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+12 0 obj
+<<
+/Type /Font
+/BaseFont /Courier-Bold
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+13 0 obj
+<<
+/Type /Font
+/BaseFont /Courier-Oblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+14 0 obj
+<<
+/Type /Font
+/BaseFont /Courier-BoldOblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+15 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Roman
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+16 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Bold
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+17 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Italic
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+18 0 obj
+<<
+/Type /Font
+/BaseFont /Times-BoldItalic
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+19 0 obj
+<<
+/Type /Font
+/BaseFont /ZapfDingbats
+/Subtype /Type1
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+20 0 obj
+<<
+/Type /Font
+/BaseFont /Symbol
+/Subtype /Type1
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+2 0 obj
+<<
+/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]
+/Font <<
+/F1 7 0 R
+/F2 8 0 R
+/F3 9 0 R
+/F4 10 0 R
+/F5 11 0 R
+/F6 12 0 R
+/F7 13 0 R
+/F8 14 0 R
+/F9 15 0 R
+/F10 16 0 R
+/F11 17 0 R
+/F12 18 0 R
+/F13 19 0 R
+/F14 20 0 R
+>>
+/XObject <<
+>>
+>>
+endobj
+21 0 obj
+<<
+/Producer (jsPDF 4.2.1)
+/CreationDate (D:20261217012112-03'00')
+>>
+endobj
+22 0 obj
+<<
+/Type /Catalog
+/Pages 1 0 R
+/OpenAction [3 0 R /FitH null]
+/PageLayout /OneColumn
+>>
+endobj
+xref
+0 23
+0000000000 65535 f 
+0000008557 00000 n 
+0000010382 00000 n 
+0000000015 00000 n 
+0000000152 00000 n 
+0000007019 00000 n 
+0000007156 00000 n 
+0000008620 00000 n 
+0000008745 00000 n 
+0000008875 00000 n 
+0000009008 00000 n 
+0000009146 00000 n 
+0000009270 00000 n 
+0000009399 00000 n 
+0000009531 00000 n 
+0000009667 00000 n 
+0000009795 00000 n 
+0000009922 00000 n 
+0000010051 00000 n 
+0000010184 00000 n 
+0000010286 00000 n 
+0000010632 00000 n 
+0000010718 00000 n 
+trailer
+<<
+/Size 23
+/Root 22 0 R
+/Info 21 0 R
+/ID [ <C8210418A4F1D05146DC9F944ED9E297> <C8210418A4F1D05146DC9F944ED9E297> ]
+>>
+startxref
+10822
+%%EOF

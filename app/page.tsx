@@ -56,6 +56,7 @@ import {
   PostOrganicMetricsBar,
 } from "./components/CampaignsModule";
 import { AIServiceSelectorCard } from "./components/AIServiceSelectorCard";
+import { CommentAutomationPanel } from "./components/CommentAutomationPanel";
 import {
   AjudaIAClient,
   clearStoredAssistantMessages,
@@ -211,6 +212,8 @@ type ClientTab =
   | "integrations"
   | "history"
   | "campaigns"
+  | "comments"
+  | "comment_automation"
   | "support";
 
 type AdminTab = "overview" | "companies" | "plans" | "audit" | "tips";
@@ -5739,6 +5742,7 @@ export default function SaasAppPage() {
   const allowAiPhotoInPlan = workspace.plan.allow_ai_photo !== false;
   const allowMultiAiInPlan = workspace.plan.allow_multi_ai !== false;
   const allowCampaignsInPlan = workspace.plan.allow_campaigns !== false;
+  const allowCommentDmInPlan = Boolean(workspace.plan.allow_comment_dm);
   const singleAllowedAiProvider: AIProvider | null = (() => {
     if (allowMultiAiInPlan) return null;
     const pref = workspace.integrations.preferred_text_ai;
@@ -5755,7 +5759,11 @@ export default function SaasAppPage() {
     return pref || null;
   })();
   const effectiveClientTab: ClientTab =
-    !allowCampaignsInPlan && clientTab === "campaigns" ? "dashboard" : clientTab;
+    (!allowCampaignsInPlan && clientTab === "campaigns") ||
+    (!allowCommentDmInPlan &&
+      (clientTab === "comments" || clientTab === "comment_automation"))
+      ? "dashboard"
+      : clientTab;
   const hasAllMandatoryIntegrations =
     hasClientOwnAiKey && hasClientOwnR2 && hasAnySocialNetworkConnected;
   const canUseDemoOrReady = hasAllMandatoryIntegrations || isDemoAccount;
@@ -5823,6 +5831,7 @@ export default function SaasAppPage() {
           ["studio", "Estúdio"],
           ["history", "Histórico"],
           ["campaigns", "Campanhas"],
+          ["comments", "Comentários"],
         ]
       : [
           ["dashboard", "Dashboard"],
@@ -5830,10 +5839,13 @@ export default function SaasAppPage() {
           ["studio", "Estúdio Manual"],
           ["history", "Histórico de Posts"],
           ["campaigns", "Campanhas"],
+          ["comments", "Comentários"],
         ];
-    const items = allowCampaignsInPlan
-      ? baseItems
-      : baseItems.filter(([k]) => k !== "campaigns");
+    const items = baseItems.filter(([k]) => {
+      if (k === "campaigns") return allowCampaignsInPlan;
+      if (k === "comments") return allowCommentDmInPlan;
+      return true;
+    });
 
     return (
       <nav
@@ -5983,6 +5995,7 @@ export default function SaasAppPage() {
                   viewScope === "client" &&
                   (clientTab === "brand" ||
                     clientTab === "integrations" ||
+                    clientTab === "comment_automation" ||
                     clientTab === "support")
                     ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm"
                     : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
@@ -6002,14 +6015,21 @@ export default function SaasAppPage() {
               {configMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute left-0 top-full z-40 mt-2 w-56 max-w-[calc(100vw-2rem)] space-y-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl sm:left-auto sm:right-0"
+                  className="absolute left-0 top-full z-40 mt-2 w-60 max-w-[calc(100vw-2rem)] space-y-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl sm:left-auto sm:right-0"
                 >
                   {(
-                    [
-                      ["brand", "Identidade Visual"],
-                      ["integrations", "Integrações"],
-                      ["support", "Suporte"],
-                    ] as Array<[ClientTab, string]>
+                    (
+                      [
+                        ["brand", "Identidade Visual"],
+                        ["integrations", "Integrações"],
+                        ["comment_automation", "Auto-DM (Comentários)"],
+                        ["support", "Suporte"],
+                      ] as Array<[ClientTab, string]>
+                    ).filter(([menuKey]) =>
+                      menuKey === "comment_automation"
+                        ? allowCommentDmInPlan
+                        : true
+                    )
                   ).map(([menuKey, menuLabel]) => {
                     const active =
                       viewScope === "client" && clientTab === menuKey;
@@ -6976,6 +6996,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         allow_ai_photo: false,
                         allow_multi_ai: false,
                         allow_campaigns: false,
+                        allow_comment_dm: false,
                       });
                     }}
                     className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:opacity-95"
@@ -7096,13 +7117,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         </div>
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                       {(
                         [
                           ["allow_carousel", "Carrosséis"],
                           ["allow_ai_photo", "Foto com IA"],
                           ["allow_multi_ai", "Multi-IA"],
                           ["allow_campaigns", "Aba Campanhas"],
+                          ["allow_comment_dm", "Direct & Messenger"],
                         ] as const
                       ).map(([fieldKey, fieldLabel]) => {
                         const enabled = Boolean(planDraft[fieldKey]);
@@ -7290,6 +7312,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                     "Multi-IA (Claude/GPT/Gemini)",
                                   ],
                                   ["allow_campaigns", "Aba Campanhas"],
+                                  ["allow_comment_dm", "Direct & Messenger"],
                                 ] as const
                               ).map(([fieldKey, fieldLabel]) => {
                                 const enabled = Boolean(planDraft[fieldKey]);
@@ -7375,6 +7398,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       "Multi-IA (Claude/GPT/Gemini)",
                                     ],
                                     ["allow_campaigns", "Aba Campanhas"],
+                                    ["allow_comment_dm", "Direct & Messenger"],
                                   ] as const
                                 ).map(([fieldKey, fieldLabel]) => {
                                   const enabled = Boolean(p[fieldKey]);
@@ -7813,6 +7837,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           }
                         >
                           {allowCampaignsInPlan ? "Liberado" : "Bloqueado"}
+                        </strong>
+                      </span>
+                      <span>
+                        Auto-DM:{" "}
+                        <strong
+                          className={
+                            allowCommentDmInPlan
+                              ? "text-emerald-700"
+                              : "text-rose-700"
+                          }
+                        >
+                          {allowCommentDmInPlan ? "Liberado" : "Bloqueado"}
                         </strong>
                       </span>
                     </div>
@@ -13586,6 +13622,33 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
               />
             )}
 
+            {/* ---------- ABA 7B: COMENTÁRIOS (FACEBOOK & INSTAGRAM) ---------- */}
+            {effectiveClientTab === "comments" && allowCommentDmInPlan && (
+              <CommentAutomationPanel
+                mode="comments_monitor"
+                companyId={workspace.company.id}
+                companyName={workspace.company.name}
+                topics={workspace.topics}
+                isDemoAccount={isDemoAccount}
+                onOpenSettings={() => setClientTab("comment_automation")}
+                onNotice={(notice) => setGlobalNotice(notice)}
+              />
+            )}
+
+            {/* ---------- CONFIGURAÇÕES: AUTO-DM (COMENTÁRIOS) ---------- */}
+            {effectiveClientTab === "comment_automation" &&
+              allowCommentDmInPlan && (
+                <CommentAutomationPanel
+                  mode="settings"
+                  companyId={workspace.company.id}
+                  companyName={workspace.company.name}
+                  topics={workspace.topics}
+                  isDemoAccount={isDemoAccount}
+                  onOpenMonitor={() => setClientTab("comments")}
+                  onNotice={(notice) => setGlobalNotice(notice)}
+                />
+              )}
+
             {/* ---------- ABA 8: SUPORTE ---------- */}
             {clientTab === "support" && (
               <div className="space-y-6">
@@ -13933,7 +13996,11 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
         >
           <div
             className={`mx-auto grid max-w-lg gap-1 ${
-              allowCampaignsInPlan ? "grid-cols-5" : "grid-cols-4"
+              allowCampaignsInPlan && allowCommentDmInPlan
+                ? "grid-cols-6"
+                : allowCampaignsInPlan || allowCommentDmInPlan
+                  ? "grid-cols-5"
+                  : "grid-cols-4"
             }`}
           >
             {(
@@ -13944,10 +14011,13 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   ["studio", "Estúdio"],
                   ["history", "Histórico"],
                   ["campaigns", "Campanhas"],
+                  ["comments", "Comentários"],
                 ] as Array<[ClientTab, string]>
-              ).filter(([tabKey]) =>
-                tabKey === "campaigns" ? allowCampaignsInPlan : true
-              )
+              ).filter(([tabKey]) => {
+                if (tabKey === "campaigns") return allowCampaignsInPlan;
+                if (tabKey === "comments") return allowCommentDmInPlan;
+                return true;
+              })
             ).map(([tabKey, shortLabel]) => {
               const active = effectiveClientTab === tabKey;
               return (
@@ -14040,6 +14110,19 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       >
                         <path d="M3 11l18-5v12L3 13v-2z" />
                         <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+                      </svg>
+                    )}
+                    {tabKey === "comments" && (
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="h-5 w-5"
+                      >
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
                       </svg>
                     )}
                     {tabKey === "dashboard" && pendingDrafts.length > 0 && (

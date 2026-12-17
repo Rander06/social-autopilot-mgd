@@ -18,11 +18,15 @@ create table if not exists public.plans (
   allow_ai_photo boolean not null default true,
   allow_multi_ai boolean not null default true,
   allow_campaigns boolean not null default true,
+  allow_comment_dm boolean not null default false,
   created_at timestamptz not null default now()
 );
 
 alter table public.plans
   add column if not exists allow_campaigns boolean not null default true;
+
+alter table public.plans
+  add column if not exists allow_comment_dm boolean not null default false;
 
 alter table public.plans
   add column if not exists max_topics integer not null default 15;
@@ -89,6 +93,8 @@ create table if not exists public.integrations (
   tiktok_token_enc text,
   tiktok_open_id text,
   tiktok_enabled boolean not null default false,
+  meta_webhook_enabled boolean not null default false,
+  meta_app_secret_enc text,
   updated_at timestamptz not null default now()
 );
 
@@ -250,6 +256,45 @@ create table if not exists public.ad_campaigns (
   updated_at timestamptz not null default now()
 );
 
+-- 14. AUTOMAÇÃO DE COMENTÁRIOS -> DIRECT (INSTAGRAM) & MESSENGER (FACEBOOK)
+create table if not exists public.comment_automations (
+  id text primary key,
+  company_id text not null references public.companies(id) on delete cascade,
+  topic_id text references public.topics(id) on delete cascade,
+  is_active boolean not null default true,
+  apply_instagram boolean not null default true,
+  apply_facebook boolean not null default true,
+  match_mode text not null default 'KEYWORDS' check (match_mode in ('KEYWORDS', 'ANY')),
+  keywords_json jsonb not null default '[]'::jsonb,
+  dm_message text not null,
+  cta_url text,
+  cta_button_label text not null default 'Acessar link',
+  reply_public_enabled boolean not null default true,
+  public_reply_ig text not null default 'Te enviei o link no Direct!',
+  public_reply_fb text not null default 'Te enviei o link no Messenger!',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 15. LOGS E ANTI-DUPLICIDADE DE COMENTÁRIOS PROCESSADOS
+create table if not exists public.comment_automation_logs (
+  id text primary key,
+  company_id text not null references public.companies(id) on delete cascade,
+  automation_id text references public.comment_automations(id) on delete set null,
+  topic_id text references public.topics(id) on delete set null,
+  platform text not null check (platform in ('INSTAGRAM', 'FACEBOOK')),
+  post_external_id text,
+  comment_id text not null,
+  commenter_id text,
+  commenter_name text,
+  comment_text text,
+  matched_keyword text,
+  dm_status text not null default 'SKIPPED' check (dm_status in ('SENT', 'ERROR', 'SKIPPED')),
+  public_reply_status text not null default 'SKIPPED' check (public_reply_status in ('SENT', 'ERROR', 'SKIPPED')),
+  error_message text,
+  created_at timestamptz not null default now()
+);
+
 -- 13. ANÚNCIOS / CRIATIVOS POR CAMPANHA (ESTRUTURA 1-1-N)
 create table if not exists public.ad_campaign_ads (
   id text primary key,
@@ -283,6 +328,45 @@ create table if not exists public.ad_campaign_ads (
   updated_at timestamptz not null default now()
 );
 
+-- 14. AUTOMAÇÃO DE COMENTÁRIOS -> DIRECT (INSTAGRAM) & MESSENGER (FACEBOOK)
+create table if not exists public.comment_automations (
+  id text primary key,
+  company_id text not null references public.companies(id) on delete cascade,
+  topic_id text references public.topics(id) on delete cascade,
+  is_active boolean not null default true,
+  apply_instagram boolean not null default true,
+  apply_facebook boolean not null default true,
+  match_mode text not null default 'KEYWORDS' check (match_mode in ('KEYWORDS', 'ANY')),
+  keywords_json jsonb not null default '[]'::jsonb,
+  dm_message text not null,
+  cta_url text,
+  cta_button_label text not null default 'Acessar link',
+  reply_public_enabled boolean not null default true,
+  public_reply_ig text not null default 'Te enviei o link no Direct!',
+  public_reply_fb text not null default 'Te enviei o link no Messenger!',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 15. LOGS E ANTI-DUPLICIDADE DE COMENTÁRIOS PROCESSADOS
+create table if not exists public.comment_automation_logs (
+  id text primary key,
+  company_id text not null references public.companies(id) on delete cascade,
+  automation_id text references public.comment_automations(id) on delete set null,
+  topic_id text references public.topics(id) on delete set null,
+  platform text not null check (platform in ('INSTAGRAM', 'FACEBOOK')),
+  post_external_id text,
+  comment_id text not null,
+  commenter_id text,
+  commenter_name text,
+  comment_text text,
+  matched_keyword text,
+  dm_status text not null default 'SKIPPED' check (dm_status in ('SENT', 'ERROR', 'SKIPPED')),
+  public_reply_status text not null default 'SKIPPED' check (public_reply_status in ('SENT', 'ERROR', 'SKIPPED')),
+  error_message text,
+  created_at timestamptz not null default now()
+);
+
 -- ÍNDICES DE PERFORMANCE
 create index if not exists idx_topics_company_active on public.topics(company_id, is_active);
 create index if not exists idx_topics_schedule_time on public.topics(schedule_time) where is_active = true;
@@ -299,13 +383,17 @@ create index if not exists idx_ad_campaigns_monitoring on public.ad_campaigns(pr
 create index if not exists idx_ad_campaign_ads_campaign on public.ad_campaign_ads(campaign_id, created_at asc);
 create index if not exists idx_ad_campaign_ads_company on public.ad_campaign_ads(company_id, status);
 create index if not exists idx_ad_campaign_ads_meta_ad on public.ad_campaign_ads(meta_ad_id);
+create index if not exists idx_comment_automations_company_active on public.comment_automations(company_id, is_active);
+create index if not exists idx_comment_automations_company_topic on public.comment_automations(company_id, topic_id);
+create unique index if not exists comment_automation_logs_dedup_idx on public.comment_automation_logs(company_id, platform, comment_id);
+create index if not exists comment_automation_logs_company_created_idx on public.comment_automation_logs(company_id, created_at desc);
 
 -- SEED INICIAL DOS PLANOS
-insert into public.plans (id, name, price_brl, max_posts_month, allow_carousel, allow_ai_photo, allow_multi_ai, allow_campaigns)
+insert into public.plans (id, name, price_brl, max_posts_month, allow_carousel, allow_ai_photo, allow_multi_ai, allow_campaigns, allow_comment_dm)
 values
-  ('plan-starter', 'Starter', 147.00, 12, false, false, false, false),
-  ('plan-pro', 'Pro IA', 297.00, 30, true, true, true, true),
-  ('plan-agency', 'Agência Ilimitado', 597.00, 999, true, true, true, true)
+  ('plan-starter', 'Starter', 147.00, 12, false, false, false, false, false),
+  ('plan-pro', 'Pro IA', 297.00, 30, true, true, true, true, true),
+  ('plan-agency', 'Agência Ilimitado', 597.00, 999, true, true, true, true, true)
 on conflict (id) do nothing;
 
 -- LIMPEZA AUTOMÁTICA DE LOGS > 90 DIAS (MANTÉM O BANCO ABAIXO DE 500 MB)

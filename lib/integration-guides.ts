@@ -9,7 +9,8 @@ export type IntegrationGuideId =
   | "meta_3_connect_test"
   | "campaigns_ad_account"
   | "brand_identity"
-  | "topics_schedule";
+  | "topics_schedule"
+  | "comment_automation";
 
 export interface IntegrationGuide {
   id: IntegrationGuideId;
@@ -103,6 +104,14 @@ export const INTEGRATION_GUIDES: Record<IntegrationGuideId, IntegrationGuide> = 
     shortLabel: "Passo a passo (PDF)",
     title:
       "Abrir guia em PDF: Assuntos & Agenda e primeiro rascunho",
+  },
+  comment_automation: {
+    id: "comment_automation",
+    href: "/guias/12-automacao-comentarios-direct-messenger.pdf",
+    label: "Passo a passo: Webhook e Auto-DM (PDF)",
+    shortLabel: "Passo a passo Auto-DM",
+    title:
+      "Abrir guia em PDF: Automação de Comentários -> Direct e Messenger",
   },
 };
 

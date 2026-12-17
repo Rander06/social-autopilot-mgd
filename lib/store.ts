@@ -40,6 +40,10 @@ import {
   AuditLogItem,
   BrandCardLayout,
   BrandSettings,
+  CommentAutomationLog,
+  CommentAutomationPlatform,
+  CommentAutomationRule,
+  CommentAutomationStatus,
   Company,
   CompanyIntegrations,
   CompanyIntegrationsPublic,
@@ -56,6 +60,7 @@ import {
   TopicPhotoUsageMode,
   UserAccount,
 } from "./types";
+import { extractPublishedMetaChannelIds } from "./meta-published-ids";
 import {
   findSimilarTopicCategory,
   normalizeCategoryBasic,
@@ -76,6 +81,8 @@ interface InMemoryDatabase {
   ad_accounts: AdAccountConfig[];
   ad_campaigns: AdCampaignRecord[];
   ad_campaign_ads: AdCampaignAdRecord[];
+  comment_automations: CommentAutomationRule[];
+  comment_automation_logs: CommentAutomationLog[];
   seededSupabase: boolean;
 }
 
@@ -90,6 +97,7 @@ const DEFAULT_PLANS: Plan[] = [
     allow_ai_photo: false,
     allow_multi_ai: false,
     allow_campaigns: false,
+    allow_comment_dm: false,
   },
   {
     id: "plan-pro",
@@ -101,6 +109,7 @@ const DEFAULT_PLANS: Plan[] = [
     allow_ai_photo: true,
     allow_multi_ai: true,
     allow_campaigns: true,
+    allow_comment_dm: true,
   },
   {
     id: "plan-agency",
@@ -112,6 +121,7 @@ const DEFAULT_PLANS: Plan[] = [
     allow_ai_photo: true,
     allow_multi_ai: true,
     allow_campaigns: true,
+    allow_comment_dm: true,
   },
 ];
 
@@ -131,6 +141,10 @@ function normalizePlanRow(p: Plan): Plan {
       typeof p.allow_campaigns === "boolean"
         ? p.allow_campaigns
         : p.id !== "plan-starter",
+    allow_comment_dm:
+      typeof p.allow_comment_dm === "boolean"
+        ? p.allow_comment_dm
+        : Number(p.price_brl || 0) >= 149.9,
   };
 }
 
@@ -448,6 +462,8 @@ function createInitialSeedData(): InMemoryDatabase {
     ad_accounts: [],
     ad_campaigns: [],
     ad_campaign_ads: [],
+    comment_automations: [],
+    comment_automation_logs: [],
     seededSupabase: false,
   };
 }
@@ -1217,6 +1233,8 @@ export function toPublicIntegrations(
     has_tiktok_token: Boolean(decryptSecret(integ.tiktok_token_enc)),
     tiktok_open_id: integ.tiktok_open_id || "",
     tiktok_enabled: Boolean(decryptSecret(integ.tiktok_token_enc)),
+    meta_webhook_enabled: Boolean(integ.meta_webhook_enabled),
+    has_meta_app_secret: Boolean(decryptSecret(integ.meta_app_secret_enc)),
     allow_image_ai_fallback: Boolean(integ.allow_image_ai_fallback),
     reels_renderer_ready: Boolean(process.env.REELS_RENDER_WORKER_URL?.trim()),
     ai_service_preferences: resolveCompanyAIServicePreferences(integ),
@@ -1422,6 +1440,20 @@ export async function isCompanyCampaignsAllowed(
   };
 }
 
+export async function isCompanyCommentDmAllowed(
+  companyId: string
+): Promise<{ allowed: boolean; planName: string }> {
+  const [company, plans] = await Promise.all([
+    getCompanyById(companyId),
+    listPlans(),
+  ]);
+  const plan = plans.find((p) => p.id === company?.plan_id) || plans[0];
+  return {
+    allowed: plan ? Boolean(plan.allow_comment_dm) : false,
+    planName: plan?.name || "Atual",
+  };
+}
+
 export async function listCompanies(): Promise<Company[]> {
   await ensureSeededInSupabase();
   if (isSupabaseConfigured()) {
@@ -1569,6 +1601,8 @@ export async function getCompanyIntegrations(
     tiktok_token_enc: null,
     tiktok_open_id: null,
     tiktok_enabled: false,
+    meta_webhook_enabled: false,
+    meta_app_secret_enc: null,
   };
 }
 
@@ -1582,6 +1616,8 @@ export async function getCompanySecrets(companyId: string) {
     anthropic_api_key: decryptSecret(integ.anthropic_key_enc) || null,
     meta_access_token: decryptSecret(integ.meta_token_enc),
     meta_token_expires_at: integ.meta_token_expires_at || null,
+    meta_webhook_enabled: Boolean(integ.meta_webhook_enabled),
+    meta_app_secret: decryptSecret(integ.meta_app_secret_enc) || null,
     ig_user_id: integ.ig_user_id?.trim() || null,
     fb_page_id: integ.fb_page_id?.trim() || null,
     r2_config: {
@@ -2691,6 +2727,8 @@ export async function saveCompanyIntegrations(
     delete dbRow.tiktok_refresh_token_enc;
     delete dbRow.tiktok_expires_at;
     delete dbRow.ai_service_preferences;
+    delete dbRow.meta_webhook_enabled;
+    delete dbRow.meta_app_secret_enc;
     try {
       await sbRequest("integrations?on_conflict=company_id", {
         method: "POST",
@@ -3699,6 +3737,11 @@ export async function updatePlanByAdmin(plan: Plan): Promise<Plan> {
           "Falta criar a coluna allow_campaigns no Supabase. Rode no SQL Editor: alter table public.plans add column if not exists allow_campaigns boolean not null default true;"
         );
       }
+      if (/allow_comment_dm/i.test(msg)) {
+        throw new Error(
+          "Falta criar a coluna allow_comment_dm no Supabase. Rode no SQL Editor o arquivo supabase/migration_comment_automations.sql."
+        );
+      }
       if (/max_topics/i.test(msg)) {
         throw new Error(
           "Falta criar a coluna max_topics no Supabase. Rode no SQL Editor: alter table public.plans add column if not exists max_topics integer not null default 15;"
@@ -3725,6 +3768,7 @@ export async function updatePlanByAdmin(plan: Plan): Promise<Plan> {
       allow_ai_photo: normalized.allow_ai_photo,
       allow_multi_ai: normalized.allow_multi_ai,
       allow_campaigns: normalized.allow_campaigns,
+      allow_comment_dm: normalized.allow_comment_dm,
     },
   });
 
@@ -5029,4 +5073,433 @@ export async function deleteAdCampaignAdRecord(
     (a) => !(a.id === adId && a.company_id === companyId)
   );
   return deleted || mem.ad_campaign_ads.length < before;
+}
+
+// ============================================================================
+// Automação de Comentários -> Direct (Instagram) & Messenger (Facebook)
+// ============================================================================
+
+function normalizeCommentAutomationRuleRow(
+  row: CommentAutomationRule
+): CommentAutomationRule {
+  return {
+    ...row,
+    topic_id: row.topic_id || null,
+    is_active: row.is_active !== false,
+    apply_instagram: row.apply_instagram !== false,
+    apply_facebook: row.apply_facebook !== false,
+    match_mode: row.match_mode === "ANY" ? "ANY" : "KEYWORDS",
+    keywords_json: Array.isArray(row.keywords_json)
+      ? row.keywords_json.map((k) => String(k || "").trim()).filter(Boolean)
+      : [],
+    dm_message: String(row.dm_message || ""),
+    cta_url: row.cta_url ? String(row.cta_url).trim() : null,
+    cta_button_label:
+      String(row.cta_button_label || "").trim() || "Acessar link",
+    reply_public_enabled: row.reply_public_enabled !== false,
+    public_reply_ig:
+      String(row.public_reply_ig || "").trim() || "Te enviei o link no Direct!",
+    public_reply_fb:
+      String(row.public_reply_fb || "").trim() ||
+      "Te enviei o link no Messenger!",
+  };
+}
+
+function isMissingCommentAutomationSchemaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /comment_automations|comment_automation_logs|meta_webhook_enabled|meta_app_secret_enc|PGRST205|PGRST204|does not exist/i.test(
+    msg
+  );
+}
+
+export async function findCompanyIdByMetaChannel(
+  platform: CommentAutomationPlatform,
+  externalAccountId: string
+): Promise<string | null> {
+  const cleanId = externalAccountId.trim();
+  if (!cleanId) return null;
+
+  await ensureSeededInSupabase();
+  if (isSupabaseConfigured()) {
+    try {
+      const col = platform === "INSTAGRAM" ? "ig_user_id" : "fb_page_id";
+      const rows = await sbRequest<Array<{ company_id: string }>>(
+        `integrations?${col}=eq.${encodeURIComponent(cleanId)}&select=company_id&limit=1`
+      );
+      if (rows?.[0]?.company_id) return rows[0].company_id;
+    } catch {
+      // Fallback memória
+    }
+  }
+
+  const found = getMemDb().integrations.find((i) =>
+    platform === "INSTAGRAM"
+      ? i.ig_user_id?.trim() === cleanId
+      : i.fb_page_id?.trim() === cleanId
+  );
+  return found?.company_id || null;
+}
+
+export async function findTopicIdByExternalPostId(
+  companyId: string,
+  platform: CommentAutomationPlatform,
+  postExternalId: string | null | undefined
+): Promise<string | null> {
+  const rawId = postExternalId?.trim();
+  if (!rawId) return null;
+  const candidateIds = new Set<string>([rawId]);
+  if (rawId.includes("_")) {
+    const suffix = rawId.split("_").pop()?.trim();
+    if (suffix) candidateIds.add(suffix);
+  }
+
+  const posts = await listPostsHistory(companyId, 250);
+  for (const post of posts) {
+    if (!post.topic_id) continue;
+    const ids = extractPublishedMetaChannelIds(post);
+    const pool =
+      platform === "INSTAGRAM"
+        ? [ids.ig_feed, ids.ig_reels, post.ig_post_id]
+        : [ids.fb_feed, ids.fb_reels, post.fb_post_id];
+
+    for (const storedId of pool) {
+      if (!storedId) continue;
+      const cleanStored = storedId.trim();
+      if (candidateIds.has(cleanStored)) return post.topic_id;
+      if (cleanStored.includes("_")) {
+        const storedSuffix = cleanStored.split("_").pop()?.trim();
+        if (storedSuffix && candidateIds.has(storedSuffix)) {
+          return post.topic_id;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export async function updateCompanyCommentWebhookSettings(
+  companyId: string,
+  patch: {
+    meta_webhook_enabled?: boolean;
+    meta_app_secret?: string | null;
+  },
+  userId?: string
+): Promise<CompanyIntegrationsPublic> {
+  const current = await getCompanyIntegrations(companyId);
+  const nextEnabled =
+    typeof patch.meta_webhook_enabled === "boolean"
+      ? patch.meta_webhook_enabled
+      : Boolean(current.meta_webhook_enabled);
+  const nextSecretEnc =
+    patch.meta_app_secret === undefined
+      ? current.meta_app_secret_enc || null
+      : patch.meta_app_secret && patch.meta_app_secret.trim()
+        ? encryptSecret(patch.meta_app_secret.trim())
+        : null;
+
+  const nowIso = new Date().toISOString();
+  if (isSupabaseConfigured()) {
+    try {
+      await sbRequest(
+        `integrations?company_id=eq.${encodeURIComponent(companyId)}`,
+        {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            meta_webhook_enabled: nextEnabled,
+            meta_app_secret_enc: nextSecretEnc,
+            updated_at: nowIso,
+          }),
+        }
+      );
+    } catch (err) {
+      if (isMissingCommentAutomationSchemaError(err)) {
+        throw new Error(
+          "Execute o arquivo supabase/migration_comment_automations.sql no SQL Editor do Supabase antes de ativar a automação."
+        );
+      }
+      throw err;
+    }
+  } else {
+    const mem = getMemDb();
+    const idx = mem.integrations.findIndex((i) => i.company_id === companyId);
+    if (idx >= 0) {
+      mem.integrations[idx] = {
+        ...mem.integrations[idx],
+        meta_webhook_enabled: nextEnabled,
+        meta_app_secret_enc: nextSecretEnc,
+      };
+    } else {
+      mem.integrations.push({
+        ...current,
+        meta_webhook_enabled: nextEnabled,
+        meta_app_secret_enc: nextSecretEnc,
+      });
+    }
+  }
+
+  await appendAuditLog({
+    company_id: companyId,
+    user_id: userId,
+    action: "COMMENT_AUTOMATION_SETTINGS_UPDATED",
+    details_json: { meta_webhook_enabled: nextEnabled },
+  });
+
+  const updated = await getCompanyIntegrations(companyId);
+  return toPublicIntegrations(updated);
+}
+
+export async function listCommentAutomationsByCompany(
+  companyId: string
+): Promise<{ rules: CommentAutomationRule[]; schemaPending: boolean }> {
+  await ensureSeededInSupabase();
+  if (isSupabaseConfigured()) {
+    try {
+      const rows = await sbRequest<CommentAutomationRule[]>(
+        `comment_automations?company_id=eq.${encodeURIComponent(companyId)}&order=updated_at.desc`
+      );
+      return {
+        rules: (rows || []).map(normalizeCommentAutomationRuleRow),
+        schemaPending: false,
+      };
+    } catch (err) {
+      if (isMissingCommentAutomationSchemaError(err)) {
+        return { rules: [], schemaPending: true };
+      }
+      throw err;
+    }
+  }
+
+  const memRules = getMemDb()
+    .comment_automations.filter((r) => r.company_id === companyId)
+    .sort(
+      (a, b) =>
+        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+    )
+    .map(normalizeCommentAutomationRuleRow);
+  return { rules: memRules, schemaPending: false };
+}
+
+export async function upsertCommentAutomation(
+  input: Omit<CommentAutomationRule, "id" | "created_at" | "updated_at"> & {
+    id?: string;
+  },
+  userId?: string
+): Promise<CommentAutomationRule> {
+  const nowIso = new Date().toISOString();
+  const existingList = await listCommentAutomationsByCompany(input.company_id);
+  const existing = input.id
+    ? existingList.rules.find((r) => r.id === input.id)
+    : undefined;
+
+  const entry = normalizeCommentAutomationRuleRow({
+    id: existing?.id || input.id || generateId("cma"),
+    company_id: input.company_id,
+    topic_id: input.topic_id || null,
+    is_active: input.is_active !== false,
+    apply_instagram: input.apply_instagram !== false,
+    apply_facebook: input.apply_facebook !== false,
+    match_mode: input.match_mode === "ANY" ? "ANY" : "KEYWORDS",
+    keywords_json: Array.isArray(input.keywords_json)
+      ? input.keywords_json
+      : [],
+    dm_message: input.dm_message.trim(),
+    cta_url: input.cta_url?.trim() || null,
+    cta_button_label: input.cta_button_label?.trim() || "Acessar link",
+    reply_public_enabled: input.reply_public_enabled !== false,
+    public_reply_ig:
+      input.public_reply_ig?.trim() || "Te enviei o link no Direct!",
+    public_reply_fb:
+      input.public_reply_fb?.trim() || "Te enviei o link no Messenger!",
+    created_at: existing?.created_at || nowIso,
+    updated_at: nowIso,
+  });
+
+  if (isSupabaseConfigured()) {
+    try {
+      const rows = await sbRequest<CommentAutomationRule[]>(
+        "comment_automations?on_conflict=id",
+        {
+          method: "POST",
+          headers: {
+            Prefer: "resolution=merge-duplicates,return=representation",
+          },
+          body: JSON.stringify(entry),
+        }
+      );
+      if (rows?.[0]) {
+        await appendAuditLog({
+          company_id: entry.company_id,
+          user_id: userId,
+          action: existing
+            ? "COMMENT_AUTOMATION_UPDATED"
+            : "COMMENT_AUTOMATION_CREATED",
+          details_json: {
+            automation_id: entry.id,
+            topic_id: entry.topic_id,
+            match_mode: entry.match_mode,
+          },
+        });
+        return normalizeCommentAutomationRuleRow(rows[0]);
+      }
+    } catch (err) {
+      if (isMissingCommentAutomationSchemaError(err)) {
+        throw new Error(
+          "Execute o arquivo supabase/migration_comment_automations.sql no SQL Editor do Supabase antes de salvar regras."
+        );
+      }
+      throw err;
+    }
+  } else {
+    const mem = getMemDb();
+    const idx = mem.comment_automations.findIndex((r) => r.id === entry.id);
+    if (idx >= 0) mem.comment_automations[idx] = entry;
+    else mem.comment_automations.unshift(entry);
+  }
+
+  return entry;
+}
+
+export async function deleteCommentAutomation(
+  id: string,
+  companyId: string,
+  userId?: string
+): Promise<boolean> {
+  let deleted = false;
+  if (isSupabaseConfigured()) {
+    try {
+      await sbRequest(
+        `comment_automations?id=eq.${encodeURIComponent(id)}&company_id=eq.${encodeURIComponent(companyId)}`,
+        { method: "DELETE" }
+      );
+      deleted = true;
+    } catch (err) {
+      if (isMissingCommentAutomationSchemaError(err)) {
+        throw new Error(
+          "Execute o arquivo supabase/migration_comment_automations.sql no SQL Editor do Supabase."
+        );
+      }
+      throw err;
+    }
+  } else {
+    const mem = getMemDb();
+    const before = mem.comment_automations.length;
+    mem.comment_automations = mem.comment_automations.filter(
+      (r) => !(r.id === id && r.company_id === companyId)
+    );
+    deleted = mem.comment_automations.length < before;
+  }
+
+  if (deleted) {
+    await appendAuditLog({
+      company_id: companyId,
+      user_id: userId,
+      action: "COMMENT_AUTOMATION_DELETED",
+      details_json: { automation_id: id },
+    });
+  }
+  return deleted;
+}
+
+export async function listCommentAutomationLogsByCompany(
+  companyId: string,
+  limit = 100
+): Promise<{ logs: CommentAutomationLog[]; schemaPending: boolean }> {
+  await ensureSeededInSupabase();
+  if (isSupabaseConfigured()) {
+    try {
+      const rows = await sbRequest<CommentAutomationLog[]>(
+        `comment_automation_logs?company_id=eq.${encodeURIComponent(companyId)}&order=created_at.desc&limit=${limit}`
+      );
+      return { logs: rows || [], schemaPending: false };
+    } catch (err) {
+      if (isMissingCommentAutomationSchemaError(err)) {
+        return { logs: [], schemaPending: true };
+      }
+      throw err;
+    }
+  }
+
+  const memLogs = getMemDb()
+    .comment_automation_logs.filter((l) => l.company_id === companyId)
+    .sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    )
+    .slice(0, limit);
+  return { logs: memLogs, schemaPending: false };
+}
+
+export async function reserveCommentAutomationLog(
+  entry: Omit<CommentAutomationLog, "id" | "created_at">
+): Promise<{ reserved: boolean; id: string }> {
+  const id = generateId("cmlog");
+  const full: CommentAutomationLog = {
+    ...entry,
+    id,
+    created_at: new Date().toISOString(),
+  };
+
+  if (isSupabaseConfigured()) {
+    try {
+      await sbRequest("comment_automation_logs", {
+        method: "POST",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(full),
+      });
+      return { reserved: true, id };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/23505|duplicate|unique|409/i.test(msg)) {
+        return { reserved: false, id };
+      }
+      throw err;
+    }
+  }
+
+  const mem = getMemDb();
+  const exists = mem.comment_automation_logs.some(
+    (l) =>
+      l.company_id === entry.company_id &&
+      l.platform === entry.platform &&
+      l.comment_id === entry.comment_id
+  );
+  if (exists) {
+    return { reserved: false, id };
+  }
+  mem.comment_automation_logs.unshift(full);
+  return { reserved: true, id };
+}
+
+export async function updateCommentAutomationLogResult(
+  id: string,
+  companyId: string,
+  patch: {
+    dm_status: CommentAutomationStatus;
+    public_reply_status: CommentAutomationStatus;
+    error_message: string | null;
+  }
+): Promise<void> {
+  if (isSupabaseConfigured()) {
+    await sbRequest(
+      `comment_automation_logs?id=eq.${encodeURIComponent(id)}&company_id=eq.${encodeURIComponent(companyId)}`,
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(patch),
+      }
+    );
+    return;
+  }
+
+  const mem = getMemDb();
+  const idx = mem.comment_automation_logs.findIndex(
+    (l) => l.id === id && l.company_id === companyId
+  );
+  if (idx >= 0) {
+    mem.comment_automation_logs[idx] = {
+      ...mem.comment_automation_logs[idx],
+      ...patch,
+    };
+  }
 }

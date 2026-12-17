@@ -52,6 +52,7 @@ export interface Plan {
   allow_ai_photo: boolean;
   allow_multi_ai: boolean;
   allow_campaigns: boolean;
+  allow_comment_dm?: boolean;
 }
 
 export interface Company {
@@ -120,6 +121,8 @@ export interface CompanyIntegrations {
   tiktok_expires_at?: string | null;
   tiktok_open_id?: string | null;
   tiktok_enabled: boolean;
+  meta_webhook_enabled?: boolean;
+  meta_app_secret_enc?: string | null;
   allow_image_ai_fallback?: boolean;
   ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
 }
@@ -150,6 +153,8 @@ export interface CompanyIntegrationsPublic {
   has_tiktok_token: boolean;
   tiktok_open_id: string;
   tiktok_enabled: boolean;
+  meta_webhook_enabled?: boolean;
+  has_meta_app_secret?: boolean;
   allow_image_ai_fallback: boolean;
   reels_renderer_ready?: boolean;
   ai_service_preferences?: Partial<Record<AIServiceKey, AIServicePreference>>;
@@ -624,4 +629,45 @@ export interface AdAccountBillingInfo {
   last_payment_at: string | null;
   last_payment_label: string | null;
   billing_error?: string | null;
+}
+
+export type CommentAutomationPlatform = "INSTAGRAM" | "FACEBOOK";
+export type CommentAutomationMatchMode = "KEYWORDS" | "ANY";
+export type CommentAutomationStatus = "SENT" | "ERROR" | "SKIPPED";
+
+export interface CommentAutomationRule {
+  id: string;
+  company_id: string;
+  topic_id: string | null;
+  is_active: boolean;
+  apply_instagram: boolean;
+  apply_facebook: boolean;
+  match_mode: CommentAutomationMatchMode;
+  keywords_json: string[];
+  dm_message: string;
+  cta_url: string | null;
+  cta_button_label: string;
+  reply_public_enabled: boolean;
+  public_reply_ig: string;
+  public_reply_fb: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CommentAutomationLog {
+  id: string;
+  company_id: string;
+  automation_id: string | null;
+  topic_id: string | null;
+  platform: CommentAutomationPlatform;
+  post_external_id: string | null;
+  comment_id: string;
+  commenter_id: string | null;
+  commenter_name: string | null;
+  comment_text: string | null;
+  matched_keyword: string | null;
+  dm_status: CommentAutomationStatus;
+  public_reply_status: CommentAutomationStatus;
+  error_message: string | null;
+  created_at: string;
 }
