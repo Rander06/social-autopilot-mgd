@@ -29,6 +29,7 @@ import { canEditMetaAdSetStartTime } from "@/lib/ads-schedule-rules";
 import { INTEGRATION_GUIDES } from "@/lib/integration-guides";
 import { CampaignsReportCharts } from "./CampaignsReportCharts";
 import { ImageLightboxModal } from "./ImageLightboxModal";
+import { LocationPinMapModal } from "./LocationPinMapModal";
 import { PdfGuideButton } from "./PdfGuideButton";
 import { SearchableSelect } from "./SearchableSelect";
 import {
@@ -966,8 +967,8 @@ export function BoostCampaignModal({
   const [cpaMaxInput, setCpaMaxInput] = useState("");
   const [roasMinInput, setRoasMinInput] = useState("2");
   const [minClicksInput, setMinClicksInput] = useState("25");
-  const [userPrompt, setUserPrompt] = useState("");
   const [plan, setPlan] = useState<ParsedCampaignPlan | null>(null);
+  const [campaignNameInput, setCampaignNameInput] = useState("");
   const [budgetReaisInput, setBudgetReaisInput] = useState("30.00");
   const [ageMinInput, setAgeMinInput] = useState("22");
   const [ageMaxInput, setAgeMaxInput] = useState("55");
@@ -1004,6 +1005,7 @@ export function BoostCampaignModal({
     useState<AdGeoLocationSelection | null>(null);
   const [geoResults, setGeoResults] = useState<AdGeoLocationSelection[]>([]);
   const [searchingGeo, setSearchingGeo] = useState(false);
+  const [mapModalOpen, setMapModalOpen] = useState(false);
   const locationTouchedRef = useRef(false);
   const [startDateTimeInput, setStartDateTimeInput] = useState("");
   const [noEndDate, setNoEndDate] = useState(true);
@@ -1095,8 +1097,7 @@ export function BoostCampaignModal({
     setLoadingStep("preview");
     setErrorMsg(null);
     try {
-      const hasCustomPrompt = Boolean(userPrompt.trim());
-      const effectivePrompt = userPrompt.trim() || buildDynamicBoostPrompt();
+      const effectivePrompt = buildDynamicBoostPrompt();
       const creativesPayload: CreativePostInput[] = selectedCreatives.map(
         (item) => ({
           postId: item.post.id,
@@ -1161,34 +1162,30 @@ export function BoostCampaignModal({
           userPrompt: effectivePrompt,
           adAccountId: selectedAccountId || null,
           aiProvider: "AUTO",
-          ...(hasCustomPrompt
-            ? {}
-            : {
-                currentConfig: {
-                  objective: objectiveInput,
-                  destination_type: cleanDestType,
-                  optimization_goal: computedOptGoal,
-                  daily_budget_cents:
-                    Number.isFinite(parsedBudget) && parsedBudget > 0
-                      ? Math.round(parsedBudget * 100)
-                      : 3000,
-                  age_min: parsedMinAge,
-                  age_max: parsedMaxAge,
-                  genders,
-                  location_query:
-                    selectedLocation?.label || locationInput.trim() || "Brasil",
-                  no_end_date: noEndDate,
-                  destination_url: destinationUrlInput.trim() || null,
-                  pixel_id: selectedPixelId.trim() || null,
-                  tipo_conversao: tipoConversao,
-                  ticket_medio:
-                    Number.isFinite(parsedTicket) && parsedTicket > 0
-                      ? parsedTicket
-                      : null,
-                  cpa_maximo_custom: effectiveCpa,
-                  amostra_minima_cliques_custom: parsedMinClicks,
-                },
-              }),
+          currentConfig: {
+            objective: objectiveInput,
+            destination_type: cleanDestType,
+            optimization_goal: computedOptGoal,
+            daily_budget_cents:
+              Number.isFinite(parsedBudget) && parsedBudget > 0
+                ? Math.round(parsedBudget * 100)
+                : 3000,
+            age_min: parsedMinAge,
+            age_max: parsedMaxAge,
+            genders,
+            location_query:
+              selectedLocation?.label || locationInput.trim() || "Brasil",
+            no_end_date: noEndDate,
+            destination_url: destinationUrlInput.trim() || null,
+            pixel_id: selectedPixelId.trim() || null,
+            tipo_conversao: tipoConversao,
+            ticket_medio:
+              Number.isFinite(parsedTicket) && parsedTicket > 0
+                ? parsedTicket
+                : null,
+            cpa_maximo_custom: effectiveCpa,
+            amostra_minima_cliques_custom: parsedMinClicks,
+          },
         }),
       });
       const data = await res.json();
@@ -1196,56 +1193,6 @@ export function BoostCampaignModal({
         throw new Error(data.error || "Falha ao analisar comando com IA.");
       }
       const nextPlan = data.plan as ParsedCampaignPlan;
-      if (hasCustomPrompt) {
-        if (!ageTouchedRef.current) {
-          setAgeMinInput(String(nextPlan.age_min ?? 22));
-          setAgeMaxInput(String(nextPlan.age_max ?? 55));
-        } else {
-          nextPlan.age_min = parsedMinAge;
-          nextPlan.age_max = parsedMaxAge;
-        }
-
-        if (!genderTouchedRef.current) {
-          if (nextPlan.genders?.length === 1 && nextPlan.genders[0] === 2) {
-            setGenderFilter("WOMEN");
-          } else if (nextPlan.genders?.length === 1 && nextPlan.genders[0] === 1) {
-            setGenderFilter("MEN");
-          } else {
-            setGenderFilter("ALL");
-          }
-        } else {
-          nextPlan.genders = genders;
-        }
-
-        if (!locationTouchedRef.current && nextPlan.location_query) {
-          setLocationInput(nextPlan.location_query);
-        } else {
-          nextPlan.location_query = locationInput.trim() || "Brasil";
-        }
-
-        setObjectiveInput(nextPlan.objective);
-        const effectiveNextDest =
-          nextPlan.destination_type ||
-          (nextPlan.objective === "OUTCOME_ENGAGEMENT"
-            ? "ON_AD"
-            : destinationTypeInput);
-        if (nextPlan.destination_type) {
-          setDestinationTypeInput(nextPlan.destination_type);
-        } else if (nextPlan.objective === "OUTCOME_ENGAGEMENT") {
-          setDestinationTypeInput("ON_AD");
-        }
-        setBudgetReaisInput((nextPlan.daily_budget_cents / 100).toFixed(2));
-        if (
-          nextPlan.destination_url &&
-          !destinationUrlInput.trim() &&
-          !(
-            effectiveNextDest === "WEBSITE" &&
-            /wa\.me|whatsapp\.com/i.test(nextPlan.destination_url)
-          )
-        ) {
-          setDestinationUrlInput(nextPlan.destination_url);
-        }
-      }
 
       setPlan(nextPlan);
       if (typeof window !== "undefined") {
@@ -1419,10 +1366,12 @@ export function BoostCampaignModal({
             : 2,
         amostra_minima_cliques_custom: parsedMinClicks,
       };
+      const customCampaignName = campaignNameInput.trim();
       const overridePlan: Partial<ParsedCampaignPlan> = plan
         ? {
             ...plan,
             ...extraOverrides,
+            ...(customCampaignName ? { name: customCampaignName } : {}),
             daily_budget_cents:
               Number.isFinite(parsedBudget) && parsedBudget > 0
                 ? Math.round(parsedBudget * 100)
@@ -1430,13 +1379,15 @@ export function BoostCampaignModal({
             destination_url: cleanDest ?? plan.destination_url ?? null,
           }
         : {
-            name: `[PilotFlow] ${(
-              selectedCreatives[0]?.headline ||
-              post.headline ||
-              "Campanha"
-            )
-              .trim()
-              .slice(0, 48)}`,
+            name:
+              customCampaignName ||
+              `[PilotFlow] ${(
+                selectedCreatives[0]?.headline ||
+                post.headline ||
+                "Campanha"
+              )
+                .trim()
+                .slice(0, 48)}`,
             ...extraOverrides,
             daily_budget_cents:
               Number.isFinite(parsedBudget) && parsedBudget > 0
@@ -1462,7 +1413,7 @@ export function BoostCampaignModal({
           postId: selectedCreatives[0]?.post.id || post.id,
           creatives: creativesPayload,
           channel,
-          userPrompt: userPrompt.trim() || buildDynamicBoostPrompt(),
+          userPrompt: buildDynamicBoostPrompt(),
           adAccountId: selectedAccountId || null,
           aiProvider: "AUTO",
           skipAiParser: !plan,
@@ -1881,6 +1832,23 @@ export function BoostCampaignModal({
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-bold text-slate-700">
+                  Nome da Campanha (opcional — para identificar fácil na lista e na Meta)
+                </label>
+                <input
+                  value={campaignNameInput}
+                  onChange={(e) => setCampaignNameInput(e.target.value)}
+                  placeholder={`Ex: [PilotFlow] ${(
+                    selectedCreatives[0]?.headline ||
+                    post.headline ||
+                    "Campanha"
+                  )
+                    .trim()
+                    .slice(0, 48)}`}
+                  className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-900 outline-none focus:border-indigo-500"
+                />
+              </div>
               <div>
                 <label className="block text-[10px] font-bold text-slate-700">
                   Tipo de Compra
@@ -2138,38 +2106,6 @@ export function BoostCampaignModal({
             currency={currency}
           />
 
-          {/* Comando em linguagem natural (opcional) */}
-          <details className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-            <summary className="cursor-pointer text-xs font-bold text-slate-700 hover:text-indigo-700">
-              Assistente com IA (opcional: preencher por comando de texto)
-            </summary>
-            <div className="mt-2.5">
-              <textarea
-                rows={2}
-                value={userPrompt}
-                onChange={(e) => setUserPrompt(e.target.value)}
-                placeholder="Ex: Rodar R$ 40/dia por 7 dias focando em WhatsApp na cidade de Uberaba"
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-500"
-              />
-              <div className="mt-1.5 flex flex-wrap gap-1.5">
-                {[
-                  "Rodar R$ 20/dia por 7 dias focando em engajamento e alcance do post",
-                  "Rodar R$ 30/dia por 7 dias focando em WhatsApp",
-                  "Rodar R$ 40/dia por 7 dias focando em tráfego para o site",
-                ].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setUserPrompt(preset)}
-                    className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </details>
-
           {/* Público: Idade e Gênero */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <div>
@@ -2231,7 +2167,14 @@ export function BoostCampaignModal({
               <p className="text-xs font-extrabold text-slate-800">
                 Localização Precisa (Cidade, Bairro, CEP ou Pino)
               </p>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMapModalOpen(true)}
+                  className="rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
+                >
+                  📍 Abrir mapa
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -2651,8 +2594,8 @@ export function BoostCampaignModal({
               className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-extrabold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
             >
               {loadingStep === "preview"
-                ? "Analizando..."
-                : "Analizar com IA"}
+                ? "Analisando..."
+                : "Analisar com IA"}
             </button>
             <button
               type="button"
@@ -2679,6 +2622,23 @@ export function BoostCampaignModal({
           onClose={() => setLightboxState(null)}
         />
       )}
+      <LocationPinMapModal
+        open={mapModalOpen}
+        onClose={() => setMapModalOpen(false)}
+        companyId={companyId}
+        initialQuery={locationInput}
+        initialLocation={selectedLocation}
+        initialRadiusKm={Number(locationRadiusKm) || 10}
+        onConfirm={(pinLoc) => {
+          locationTouchedRef.current = true;
+          setSelectedLocation(pinLoc);
+          setLocationInput(
+            pinLoc.label.replace(/^📍\s*Pino Exato:\s*/i, "")
+          );
+          setLocationRadiusKm(String(pinLoc.radius_km ?? 10));
+          setGeoResults([]);
+        }}
+      />
     </div>
   );
 }
@@ -3950,6 +3910,7 @@ function EditCampaignModal({
     useState<AdGeoLocationSelection | null>(null);
   const [geoResults, setGeoResults] = useState<AdGeoLocationSelection[]>([]);
   const [searchingGeo, setSearchingGeo] = useState(false);
+  const [mapModalOpen, setMapModalOpen] = useState(false);
   const [audienceTouched, setAudienceTouched] = useState(false);
   const [lightboxState, setLightboxState] = useState<{
     images: string[];
@@ -4328,7 +4289,14 @@ function EditCampaignModal({
                   <span className="text-indigo-700">{currentLocationSummary}</span>
                 </p>
               )}
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMapModalOpen(true)}
+                  className="rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
+                >
+                  📍 Abrir mapa
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -4611,6 +4579,23 @@ function EditCampaignModal({
           onClose={() => setLightboxState(null)}
         />
       )}
+      <LocationPinMapModal
+        open={mapModalOpen}
+        onClose={() => setMapModalOpen(false)}
+        companyId={companyId}
+        initialQuery={locationInput}
+        initialLocation={selectedLocation}
+        initialRadiusKm={Number(locationRadiusKm) || 10}
+        onConfirm={(pinLoc) => {
+          setAudienceTouched(true);
+          setSelectedLocation(pinLoc);
+          setLocationInput(
+            pinLoc.label.replace(/^📍\s*Pino Exato:\s*/i, "")
+          );
+          setLocationRadiusKm(String(pinLoc.radius_km ?? 10));
+          setGeoResults([]);
+        }}
+      />
     </div>
   );
 }
@@ -7881,6 +7866,34 @@ export function CampaignsPanel({
                               IA: {formatAIProviderLabel(cmp.ai_provider_preference)}
                             </span>
                           )}
+                        {cmp.created_at && (() => {
+                          const createdMs = new Date(cmp.created_at).getTime();
+                          const isRecent =
+                            Number.isFinite(createdMs) &&
+                            Date.now() - createdMs < 2 * 60 * 60 * 1000;
+                          const createdLabel = Number.isFinite(createdMs)
+                            ? new Date(createdMs).toLocaleString("pt-BR", {
+                                day: "2-digit",
+                                month: "2-digit",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : "";
+                          return (
+                            <>
+                              {isRecent && (
+                                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                                  Nova
+                                </span>
+                              )}
+                              {createdLabel && (
+                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                  Criada em {createdLabel}
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                       <p className="mt-1.5 break-words text-sm font-extrabold text-slate-900">
                         {cmp.name}
