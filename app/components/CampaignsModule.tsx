@@ -547,6 +547,22 @@ const META_FIELD_DESCRIPTIONS = {
     "Média que você aceita investir por dia na conta selecionada. A Meta pode gastar até 25% acima em dias de maior oportunidade, respeitando a média semanal (~7x esse valor) e o mínimo exigido pela moeda da conta.",
   destination_type:
     "Canal para onde o cliente vai ao clicar no anúncio. WhatsApp (padrão) abre conversa no WhatsApp Business conectado à Página; Direct e Messenger abrem o chat na rede; Site/Link direciona para sua URL; Na própria publicação foca em curtidas, comentários e engajamento.",
+  bid_strategy:
+    "Define como a Meta dá lances no leilão pelos seus resultados. Volume Máximo (padrão recomendado) deixa a Meta buscar o maior número de conversas/conversões dentro do orçamento diário sem travar a entrega, enquanto o Piloto Automático monitora e pausa anúncios fora da meta. Limite de Custo (Cost Cap) envia um teto de custo direto no leilão da Meta; use apenas se já conhece o CPA real do seu nicho, pois um valor muito baixo pode travar a entrega.",
+  ticket_medio:
+    "Valor médio que você fatura em 1 venda deste produto ou serviço. Para planos mensais ou assinaturas, prefira informar o valor acumulado dos primeiros meses (LTV, ex.: 6 meses de mensalidade). Este campo serve apenas para calcular automaticamente o Campo 5 (CPA Máximo); se ficar vazio, o sistema usa o padrão salvo na conta.",
+  canal_fechamento:
+    "Indica onde a venda é concluída para ajustar o cálculo do CPA Máximo. Em WhatsApp / Lead, o cliente conversa antes de comprar e o cálculo divide o teto pelo número de leads necessários para 1 venda. Em Site / Pixel Compra, a compra acontece direto no site rastreado pelo Meta Pixel.",
+  leads_por_venda:
+    "Quantas conversas ou leads no WhatsApp você precisa atender, em média, para fechar 1 venda (ex.: 6 significa 1 venda a cada 6 conversas). Usado apenas junto com o Ticket Médio para calcular automaticamente o CPA Máximo (Campo 5).",
+  teto_gasto_percent:
+    "Porcentagem máxima do valor da venda que você aceita investir em anúncios (ex.: 15% de R$ 900 = R$ 135 por venda). Usado apenas com o Ticket Médio na fórmula automática do CPA Máximo (Campo 5); em Site / Pixel também sugere o ROAS Mínimo.",
+  cpa_maximo:
+    "Valor máximo que você aceita pagar por conversa, lead ou compra. Você pode digitar direto aqui ignorando os campos 1 a 4. O Piloto Automático usa esse número como Stop-Loss mesmo antes das 48h (pausa ao atingir 2× sem conversão ou 3× com CPA acima de 1,5×). No modo Volume Máximo, a Meta não trava o leilão por este valor.",
+  roas_minimo:
+    "Retorno mínimo desejado sobre o valor investido em anúncios (ex.: 4x significa R$ 4 em vendas rastreadas no Pixel para cada R$ 1 gasto). Usado pelo Piloto Automático após 48h quando há valor de venda rastreado pelo Pixel.",
+  amostra_minima_cliques:
+    "Quantidade mínima de cliques que o anúncio precisa acumular após 48h antes de o Piloto Automático decidir escalar verba ou pausar por desempenho normal, evitando decisões precipitadas com poucos dados. O Stop-Loss de emergência continua valendo mesmo antes desse volume.",
 };
 
 function ExpandableMetaHint({ description }: { description: string }) {
@@ -680,7 +696,8 @@ function CampaignGoalFieldsPanel({
             Metas e Proteção de Lucro desta Campanha
           </p>
           <p className="text-[10px] text-slate-600">
-            Sobrescreve o padrão da conta para suportar múltiplos tickets na mesma BM.
+            Defina as metas individuais desta campanha (cada produto/ticket tem
+            seu próprio CPA, ROAS e amostra).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -717,9 +734,10 @@ function CampaignGoalFieldsPanel({
               setTicketInput(v);
               recalcFromInputs(v, tipoConversao, leadsPorVendaInput, margemPercentInput);
             }}
-            placeholder="Ex: 1499.00 ou 69.90 (vazio = padrão da conta)"
+            placeholder="Ex: 1499.00 ou 69.90 (opcional)"
             className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
           />
+          <ExpandableMetaHint description={META_FIELD_DESCRIPTIONS.ticket_medio} />
         </div>
 
         <div>
@@ -740,6 +758,7 @@ function CampaignGoalFieldsPanel({
             <option value="whatsapp_lead">WhatsApp / Lead</option>
             <option value="pixel_purchase">Site / Pixel Compra</option>
           </select>
+          <ExpandableMetaHint description={META_FIELD_DESCRIPTIONS.canal_fechamento} />
         </div>
 
         {tipoConversao === "whatsapp_lead" && (
@@ -759,6 +778,7 @@ function CampaignGoalFieldsPanel({
               }}
               className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
             />
+            <ExpandableMetaHint description={META_FIELD_DESCRIPTIONS.leads_por_venda} />
           </div>
         )}
 
@@ -779,11 +799,12 @@ function CampaignGoalFieldsPanel({
             }}
             className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
           />
+          <ExpandableMetaHint description={META_FIELD_DESCRIPTIONS.teto_gasto_percent} />
         </div>
 
         <div>
           <label className="block text-[10px] font-bold text-slate-700">
-            5. CPA Máximo Aceitável ({currency}) — editável
+            {tipoConversao === "whatsapp_lead" ? "5." : "4."} CPA Máximo Aceitável ({currency}) — editável
           </label>
           <input
             type="number"
@@ -799,27 +820,28 @@ function CampaignGoalFieldsPanel({
             48h). No padrão Volume Máximo, a Meta não trava o leilão por esse
             valor.
           </span>
+          <ExpandableMetaHint description={META_FIELD_DESCRIPTIONS.cpa_maximo} />
         </div>
-
-        {tipoConversao === "pixel_purchase" && (
-          <div>
-            <label className="block text-[10px] font-bold text-slate-700">
-              ROAS Mínimo Sugerido (x)
-            </label>
-            <input
-              type="number"
-              step="0.1"
-              min={0}
-              value={roasMinInput}
-              onChange={(e) => setRoasMinInput(e.target.value)}
-              className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
-            />
-          </div>
-        )}
 
         <div>
           <label className="block text-[10px] font-bold text-slate-700">
-            6. Amostra Mínima (Cliques)
+            {tipoConversao === "whatsapp_lead" ? "6." : "5."} ROAS Mínimo Desejado (x)
+          </label>
+          <input
+            type="number"
+            step="0.1"
+            min={0}
+            value={roasMinInput}
+            onChange={(e) => setRoasMinInput(e.target.value)}
+            placeholder="2"
+            className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
+          />
+          <ExpandableMetaHint description={META_FIELD_DESCRIPTIONS.roas_minimo} />
+        </div>
+
+        <div>
+          <label className="block text-[10px] font-bold text-slate-700">
+            {tipoConversao === "whatsapp_lead" ? "7." : "6."} Amostra Mínima (Cliques)
           </label>
           <input
             type="number"
@@ -829,6 +851,7 @@ function CampaignGoalFieldsPanel({
             onChange={(e) => setMinClicksInput(e.target.value)}
             className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-indigo-500"
           />
+          <ExpandableMetaHint description={META_FIELD_DESCRIPTIONS.amostra_minima_cliques} />
         </div>
       </div>
 
@@ -941,7 +964,7 @@ export function BoostCampaignModal({
   const [leadsPorVendaInput, setLeadsPorVendaInput] = useState("8");
   const [margemPercentInput, setMargemPercentInput] = useState("15");
   const [cpaMaxInput, setCpaMaxInput] = useState("");
-  const [roasMinInput, setRoasMinInput] = useState("");
+  const [roasMinInput, setRoasMinInput] = useState("2");
   const [minClicksInput, setMinClicksInput] = useState("25");
   const [userPrompt, setUserPrompt] = useState("");
   const [plan, setPlan] = useState<ParsedCampaignPlan | null>(null);
@@ -972,9 +995,7 @@ export function BoostCampaignModal({
   const selectedAccount =
     adAccounts.find((a) => a.ad_account_id === selectedAccountId) || null;
   const currency = selectedAccount?.currency || "BRL";
-  const [destinationUrlInput, setDestinationUrlInput] = useState(
-    selectedAccount?.link_destino_padrao || ""
-  );
+  const [destinationUrlInput, setDestinationUrlInput] = useState("");
   const [locationInput, setLocationInput] = useState(
     selectedAccount?.localizacao_base || "Brasil"
   );
@@ -991,17 +1012,11 @@ export function BoostCampaignModal({
   const previewBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (selectedAccount?.link_destino_padrao) {
-      setDestinationUrlInput((prev) =>
-        prev.trim() ? prev : selectedAccount.link_destino_padrao || ""
-      );
-    }
     if (selectedAccount?.localizacao_base && !locationTouchedRef.current) {
       setLocationInput(selectedAccount.localizacao_base);
     }
   }, [
     selectedAccount?.ad_account_id,
-    selectedAccount?.link_destino_padrao,
     selectedAccount?.localizacao_base,
   ]);
 
@@ -1209,13 +1224,25 @@ export function BoostCampaignModal({
         }
 
         setObjectiveInput(nextPlan.objective);
+        const effectiveNextDest =
+          nextPlan.destination_type ||
+          (nextPlan.objective === "OUTCOME_ENGAGEMENT"
+            ? "ON_AD"
+            : destinationTypeInput);
         if (nextPlan.destination_type) {
           setDestinationTypeInput(nextPlan.destination_type);
         } else if (nextPlan.objective === "OUTCOME_ENGAGEMENT") {
           setDestinationTypeInput("ON_AD");
         }
         setBudgetReaisInput((nextPlan.daily_budget_cents / 100).toFixed(2));
-        if (nextPlan.destination_url && !destinationUrlInput.trim()) {
+        if (
+          nextPlan.destination_url &&
+          !destinationUrlInput.trim() &&
+          !(
+            effectiveNextDest === "WEBSITE" &&
+            /wa\.me|whatsapp\.com/i.test(nextPlan.destination_url)
+          )
+        ) {
           setDestinationUrlInput(nextPlan.destination_url);
         }
       }
@@ -1271,6 +1298,18 @@ export function BoostCampaignModal({
     try {
       const parsedBudget = Number(budgetReaisInput.replace(",", "."));
       const cleanDest = destinationUrlInput.trim() || null;
+      if (destinationTypeInput === "WEBSITE") {
+        if (!cleanDest) {
+          throw new Error(
+            "Informe a URL do site de destino (ex.: https://seusite.com.br) para campanhas de Site / Link Externo."
+          );
+        }
+        if (/wa\.me|whatsapp\.com/i.test(cleanDest)) {
+          throw new Error(
+            "Você selecionou Site / Link Externo, mas informou um link de WhatsApp. Troque pela URL do site ou altere o Destino para WhatsApp."
+          );
+        }
+      }
       const parsedMinAge = Math.max(
         18,
         Math.min(65, Math.round(Number(ageMinInput) || 22))
@@ -1375,16 +1414,10 @@ export function BoostCampaignModal({
             ? parsedCpaCustom
             : null,
         roas_minimo_custom:
-          tipoConversao === "pixel_purchase" &&
-          Number.isFinite(parsedRoasCustom) &&
-          parsedRoasCustom > 0
+          Number.isFinite(parsedRoasCustom) && parsedRoasCustom > 0
             ? parsedRoasCustom
-            : null,
-        amostra_minima_cliques_custom:
-          (Number.isFinite(parsedTicket) && parsedTicket > 0) ||
-          (Number.isFinite(parsedCpaCustom) && parsedCpaCustom > 0)
-            ? parsedMinClicks
-            : null,
+            : 2,
+        amostra_minima_cliques_custom: parsedMinClicks,
       };
       const overridePlan: Partial<ParsedCampaignPlan> = plan
         ? {
@@ -1963,7 +1996,13 @@ export function BoostCampaignModal({
                 <label className="block text-[10px] font-bold text-slate-700">
                   Estratégia de Lance na Meta (Leilão)
                 </label>
-                <div className="mt-0.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div
+                  className={
+                    bidStrategy === "COST_CAP"
+                      ? "mt-0.5 grid grid-cols-1 gap-2 sm:grid-cols-2"
+                      : "mt-0.5"
+                  }
+                >
                   <select
                     value={bidStrategy}
                     onChange={(e) =>
@@ -2002,6 +2041,9 @@ export function BoostCampaignModal({
                     seu nicho.
                   </p>
                 )}
+                <ExpandableMetaHint
+                  description={META_FIELD_DESCRIPTIONS.bid_strategy}
+                />
               </div>
 
               <div className="sm:col-span-2">
@@ -2026,6 +2068,9 @@ export function BoostCampaignModal({
                     } else if (nextDest === "WEBSITE") {
                       setTipoConversao("pixel_purchase");
                       setMargemPercentInput("25");
+                      if (/wa\.me|whatsapp\.com/i.test(destinationUrlInput)) {
+                        setDestinationUrlInput("");
+                      }
                     }
                   }}
                   className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
@@ -2041,6 +2086,35 @@ export function BoostCampaignModal({
                 <ExpandableMetaHint
                   description={META_FIELD_DESCRIPTIONS.destination_type}
                 />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-bold text-slate-700">
+                  {destinationTypeInput === "WEBSITE"
+                    ? "URL do Site / Página de Destino desta Campanha (obrigatório)"
+                    : destinationTypeInput === "WHATSAPP"
+                      ? "Link do WhatsApp desta Campanha (opcional)"
+                      : "Link Destino desta Campanha (opcional)"}
+                </label>
+                <input
+                  value={destinationUrlInput}
+                  onChange={(e) => setDestinationUrlInput(e.target.value)}
+                  placeholder={
+                    destinationTypeInput === "WEBSITE"
+                      ? "https://seusite.com.br"
+                      : destinationTypeInput === "WHATSAPP"
+                        ? "https://wa.me/5534999999999"
+                        : "https://seusite.com.br ou https://wa.me/55..."
+                  }
+                  className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-500"
+                />
+                <p className="mt-1 text-[10px] text-slate-500">
+                  {destinationTypeInput === "WEBSITE"
+                    ? "Endereço completo do site para onde o cliente vai ao clicar no anúncio (não use link wa.me aqui)."
+                    : destinationTypeInput === "WHATSAPP"
+                      ? "Opcional se a Página já tiver WhatsApp Business conectado. Preencha apenas se quiser direcionar para um link wa.me específico."
+                      : "Opcional para Direct, Messenger ou engajamento na publicação."}
+                </p>
               </div>
             </div>
           </div>
@@ -2095,22 +2169,6 @@ export function BoostCampaignModal({
               </div>
             </div>
           </details>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700">
-              Link Destino (WhatsApp https://wa.me/55... ou Site)
-            </label>
-            <input
-              value={destinationUrlInput}
-              onChange={(e) => setDestinationUrlInput(e.target.value)}
-              placeholder="https://wa.me/5534999999999 ou https://seusite.com.br"
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-indigo-500"
-            />
-            <p className="mt-1 text-[10px] text-slate-500">
-              Necessário para campanhas de Tráfego ou WhatsApp quando a Página não
-              tem WhatsApp Business vinculado. Opcional para engajamento.
-            </p>
-          </div>
 
           {/* Público: Idade e Gênero */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -2659,7 +2717,7 @@ function EditCampaignGoalsModal({
     campaign.cpa_maximo_custom ? String(campaign.cpa_maximo_custom) : ""
   );
   const [roasMinInput, setRoasMinInput] = useState(
-    campaign.roas_minimo_custom ? String(campaign.roas_minimo_custom) : ""
+    String(campaign.roas_minimo_custom ?? 2)
   );
   const [minClicksInput, setMinClicksInput] = useState(
     String(
@@ -2694,8 +2752,7 @@ function EditCampaignGoalsModal({
               : null,
           margem_trafego_percent: toNum(margemPercentInput),
           cpa_maximo_custom: toNum(cpaMaxInput),
-          roas_minimo_custom:
-            tipoConversao === "pixel_purchase" ? toNum(roasMinInput) : null,
+          roas_minimo_custom: toNum(roasMinInput) ?? 2,
           amostra_minima_cliques_custom: Math.max(
             5,
             Math.round(Number(minClicksInput) || 25)
@@ -2749,13 +2806,10 @@ function EditCampaignGoalsModal({
             setMinClicksInput={setMinClicksInput}
             currency={campaign.currency}
           />
-          {accountFallback && (
-            <p className="text-[10px] text-slate-500">
-              Fallback da Conta (se deixar CPA vazio): CPA máx{" "}
-              {formatMoney(accountFallback.cpa_maximo, accountFallback.currency)} • ROAS{" "}
-              {accountFallback.roas_minimo}x • {accountFallback.amostra_minima_cliques} cliques.
-            </p>
-          )}
+          <p className="text-[10px] text-slate-500">
+            Dica: se deixar o CPA Máximo vazio, o sistema usa um padrão interno
+            de segurança até você definir o valor desta campanha.
+          </p>
           {errorMsg && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs font-bold text-rose-800">
               {errorMsg}
@@ -6575,9 +6629,10 @@ export function CampaignsPanel({
                                     <span className="font-mono">
                                       {acc.ad_account_id}
                                     </span>{" "}
-                                    • {acc.currency} • CPA Máx:{" "}
-                                    {formatMoney(acc.cpa_maximo, acc.currency)} •
-                                    ROAS: {acc.roas_minimo}x
+                                    • {acc.currency}
+                                    {acc.auto_pause_enabled
+                                      ? " • Piloto Automático ativo"
+                                      : ""}
                                   </p>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1">
@@ -7195,72 +7250,20 @@ export function CampaignsPanel({
                   você pode ajustar cidade, bairro ou pino com raio.
                 </p>
               </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600">
-                  CPA Máximo Aceitável ({accCurrency})
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={cpaMax}
-                  onChange={(e) => setCpaMax(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold"
-                />
-                <p className="mt-1 text-[10px] leading-snug text-slate-500">
-                  Valor máximo que você aceita pagar por conversa no WhatsApp,
-                  lead ou venda. Ex.: R$ 15–35 para leads.
-                </p>
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600">
-                  ROAS Mínimo Desejado
-                </label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={roasMin}
-                  onChange={(e) => setRoasMin(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold"
-                />
-                <p className="mt-1 text-[10px] leading-snug text-slate-500">
-                  Retorno mínimo por R$ 1 gasto (ex.: 2 = R$ 2 em vendas para
-                  cada R$ 1 investido). Usado quando há venda rastreada no Pixel.
-                </p>
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600">
-                  Amostra Mínima (Cliques)
-                </label>
-                <input
-                  type="number"
-                  min={10}
-                  value={minClicks}
-                  onChange={(e) => setMinClicks(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold"
-                />
-                <p className="mt-1 text-[10px] leading-snug text-slate-500">
-                  Cliques mínimos antes de escalar ou pausar por CPA alto (após
-                  48h). Ex.: 30 cliques p/ R$ 20/dia; 50 p/ R$ 40+/dia.
-                </p>
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600">
-                  Link Destino Padrão (WhatsApp / Site)
-                </label>
-                <input
-                  value={defaultLink}
-                  onChange={(e) => setDefaultLink(e.target.value)}
-                  placeholder="https://wa.me/55..."
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                />
-              </div>
             </div>
 
             <details className="rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-[11px] text-slate-600">
               <summary className="cursor-pointer font-bold text-slate-700 hover:text-indigo-700">
-                Como o sistema usa esses 3 números (regra decide)?
+                Como funciona o Piloto Automático (metas definidas por campanha)?
               </summary>
               <ul className="mt-2 list-disc space-y-1 pl-4">
+                <li>
+                  <strong>Metas e destino individuais por campanha:</strong> CPA
+                  Máximo, ROAS Mínimo (padrão 2x), Amostra Mínima de Cliques e o
+                  Link de Destino (WhatsApp ou Site) são escolhidos
+                  individualmente em cada campanha, pois cada produto tem seu
+                  próprio ticket e canal.
+                </li>
                 <li>
                   <strong>Stop-Loss de emergência (antes e depois das 48h):</strong>{" "}
                   pausa automaticamente anúncios que gastarem{" "}
@@ -7304,7 +7307,7 @@ export function CampaignsPanel({
                   />
                   Piloto Automático (Bottom-Up): pausar automaticamente Anúncios
                   ruins, depois Conjuntos sem anúncios ativos e Campanhas sem
-                  conjuntos ativos (após 48h)
+                  conjuntos ativos (Stop-Loss antes e depois de 48h)
                 </label>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -7899,21 +7902,26 @@ export function CampaignsPanel({
                         );
                         const activeCpa =
                           cmp.cpa_maximo_custom ?? accFallback?.cpa_maximo ?? 35;
+                        const activeRoas =
+                          cmp.roas_minimo_custom ?? accFallback?.roas_minimo ?? 2;
                         const hasCustomGoal = Boolean(
-                          cmp.cpa_maximo_custom || cmp.ticket_medio
+                          cmp.cpa_maximo_custom ||
+                            cmp.ticket_medio ||
+                            cmp.roas_minimo_custom
                         );
                         return (
                           <p className="mt-0.5 text-[10px] font-semibold text-indigo-700">
-                            {hasCustomGoal ? "Meta da Campanha:" : "Meta da Conta:"} CPA máx{" "}
-                            <strong>{formatMoney(activeCpa, cmp.currency)}</strong>
+                            {hasCustomGoal ? "Meta da Campanha:" : "Meta Padrão:"} CPA máx{" "}
+                            <strong>{formatMoney(activeCpa, cmp.currency)}</strong> • ROAS mín{" "}
+                            <strong>{activeRoas}x</strong>
                             {cmp.tipo_conversao === "whatsapp_lead" && cmp.leads_por_venda
                               ? ` (${cmp.leads_por_venda} leads/venda`
-                              : cmp.tipo_conversao === "pixel_purchase" && cmp.roas_minimo_custom
-                                ? ` (ROAS mín ${cmp.roas_minimo_custom}x`
-                                : ""}
+                              : ""}
                             {cmp.ticket_medio
-                              ? ` • Ticket ${formatMoney(cmp.ticket_medio, cmp.currency)})`
-                              : cmp.tipo_conversao
+                              ? cmp.tipo_conversao === "whatsapp_lead" && cmp.leads_por_venda
+                                ? ` • Ticket ${formatMoney(cmp.ticket_medio, cmp.currency)})`
+                                : ` (Ticket ${formatMoney(cmp.ticket_medio, cmp.currency)})`
+                              : cmp.tipo_conversao === "whatsapp_lead" && cmp.leads_por_venda
                                 ? ")"
                                 : ""}
                           </p>
