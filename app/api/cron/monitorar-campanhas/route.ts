@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { MetricsFetcherWorker } from "@/lib/ads-orchestrator";
 import { getSessionFromRequest } from "@/lib/crypto";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET?.trim();

@@ -1382,41 +1382,54 @@ export async function GET(request: NextRequest) {
         }).catch(() => {});
       }
 
-      const results = await Promise.all(
-        dueList.map(async (item) => {
-          try {
-            const r = await runPostPipeline({
-              companyId: item.company.id,
-              topic: item.topic,
-            });
-            return {
-              company: item.company.name,
-              topic: item.topic.title,
-              ok: true,
-              result: r,
-            };
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err);
-            await appendAuditLog({
-              company_id: item.company.id,
-              action: "CRON_POST_ERROR",
-              details_json: {
-                topic_id: item.topic.id,
-                topic_title: item.topic.title,
-                slot: targetSlot,
-                dow: currentBr.dow,
+      const BATCH_SIZE = 3;
+      const results: Array<{
+        company: string;
+        topic: string;
+        ok: boolean;
+        result?: unknown;
+        error?: string;
+      }> = [];
+
+      for (let i = 0; i < dueList.length; i += BATCH_SIZE) {
+        const batch = dueList.slice(i, i + BATCH_SIZE);
+        const batchResults = await Promise.all(
+          batch.map(async (item) => {
+            try {
+              const r = await runPostPipeline({
+                companyId: item.company.id,
+                topic: item.topic,
+              });
+              return {
+                company: item.company.name,
+                topic: item.topic.title,
+                ok: true,
+                result: r,
+              };
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              await appendAuditLog({
+                company_id: item.company.id,
+                action: "CRON_POST_ERROR",
+                details_json: {
+                  topic_id: item.topic.id,
+                  topic_title: item.topic.title,
+                  slot: targetSlot,
+                  dow: currentBr.dow,
+                  error: errMsg,
+                },
+              }).catch(() => {});
+              return {
+                company: item.company.name,
+                topic: item.topic.title,
+                ok: false,
                 error: errMsg,
-              },
-            }).catch(() => {});
-            return {
-              company: item.company.name,
-              topic: item.topic.title,
-              ok: false,
-              error: errMsg,
-            };
-          }
-        })
-      );
+              };
+            }
+          })
+        );
+        results.push(...batchResults);
+      }
 
       return NextResponse.json({
         success: true,

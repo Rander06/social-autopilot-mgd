@@ -1,14 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import sharp from "sharp";
+import { isConfiguredCompanyR2Hostname } from "@/lib/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function isAllowedMediaUrl(rawUrl: string): boolean {
+async function isAllowedMediaUrl(rawUrl: string): Promise<boolean> {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:") return false;
     const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host.includes(":") ||
+      /^(\d{1,3}\.){3}\d{1,3}$/.test(host)
+    ) {
+      return false;
+    }
     const envPublic = process.env.R2_PUBLIC_URL?.trim();
     if (envPublic) {
       try {
@@ -17,7 +25,10 @@ function isAllowedMediaUrl(rawUrl: string): boolean {
         // Ignora URL de env inválida
       }
     }
-    return host.endsWith(".r2.dev") || host.endsWith(".r2.cloudflarestorage.com");
+    if (host.endsWith(".r2.dev") || host.endsWith(".r2.cloudflarestorage.com")) {
+      return true;
+    }
+    return await isConfiguredCompanyR2Hostname(host);
   } catch {
     return false;
   }
@@ -48,7 +59,7 @@ export async function GET(request: NextRequest) {
   const requestedFilename =
     request.nextUrl.searchParams.get("filename")?.trim() || "";
 
-  if (!targetUrl || !isAllowedMediaUrl(targetUrl)) {
+  if (!targetUrl || !(await isAllowedMediaUrl(targetUrl))) {
     return NextResponse.json({ error: "URL de mídia inválida." }, { status: 400 });
   }
 

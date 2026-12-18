@@ -356,7 +356,9 @@ export async function processIncomingMetaWebhookPayload(params: {
   skipped: number;
 }> {
   const globalSecret = process.env.META_APP_SECRET?.trim() || "";
-  if (globalSecret) {
+  const events = extractMetaCommentEvents(params.payload);
+
+  if (events.length === 0 && globalSecret) {
     const validGlobal = verifyMetaWebhookSignature(
       params.rawBody,
       params.signatureHeader,
@@ -367,7 +369,6 @@ export async function processIncomingMetaWebhookPayload(params: {
     }
   }
 
-  const events = extractMetaCommentEvents(params.payload);
   let processed = 0;
   let skipped = 0;
 
@@ -378,6 +379,16 @@ export async function processIncomingMetaWebhookPayload(params: {
         evt.accountExternalId
       );
       if (!companyId) {
+        if (globalSecret) {
+          const validGlobal = verifyMetaWebhookSignature(
+            params.rawBody,
+            params.signatureHeader,
+            globalSecret
+          );
+          if (!validGlobal) {
+            throw new InvalidWebhookSignatureError();
+          }
+        }
         skipped += 1;
         continue;
       }
@@ -386,6 +397,27 @@ export async function processIncomingMetaWebhookPayload(params: {
         getCompanySecrets(companyId),
         isCompanyCommentDmAllowed(companyId),
       ]);
+
+      const companySecret = secrets.meta_app_secret?.trim() || "";
+      if (companySecret || globalSecret) {
+        const validCompany = companySecret
+          ? verifyMetaWebhookSignature(
+              params.rawBody,
+              params.signatureHeader,
+              companySecret
+            )
+          : false;
+        const validGlobal = globalSecret
+          ? verifyMetaWebhookSignature(
+              params.rawBody,
+              params.signatureHeader,
+              globalSecret
+            )
+          : false;
+        if (!validCompany && !validGlobal) {
+          throw new InvalidWebhookSignatureError();
+        }
+      }
 
       if (
         isOwnAccountComment({
@@ -397,17 +429,6 @@ export async function processIncomingMetaWebhookPayload(params: {
       ) {
         skipped += 1;
         continue;
-      }
-
-      if (secrets.meta_app_secret && !globalSecret) {
-        const validCompanySig = verifyMetaWebhookSignature(
-          params.rawBody,
-          params.signatureHeader,
-          secrets.meta_app_secret
-        );
-        if (!validCompanySig) {
-          throw new InvalidWebhookSignatureError();
-        }
       }
 
       if (

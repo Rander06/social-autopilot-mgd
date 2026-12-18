@@ -1473,6 +1473,42 @@ export async function getCompanyById(companyId: string): Promise<Company | null>
   return companies.find((c) => c.id === companyId) || null;
 }
 
+export async function isConfiguredCompanyR2Hostname(
+  hostname: string
+): Promise<boolean> {
+  const targetHost = hostname.trim().toLowerCase();
+  if (!targetHost) return false;
+
+  let urls: string[] = [];
+  if (isSupabaseConfigured()) {
+    try {
+      const rows = await sbRequest<Array<{ r2_public_url?: string | null }>>(
+        "company_integrations?select=r2_public_url&r2_public_url=not.is.null"
+      );
+      urls = rows.map((r) => r.r2_public_url || "").filter(Boolean);
+    } catch {
+      urls = getMemDb().integrations.map((i) => i.r2_public_url || "").filter(Boolean);
+    }
+  } else {
+    urls = getMemDb().integrations.map((i) => i.r2_public_url || "").filter(Boolean);
+  }
+
+  for (const raw of urls) {
+    try {
+      const parsed = new URL(raw.trim());
+      if (
+        parsed.protocol === "https:" &&
+        parsed.hostname.toLowerCase() === targetHost
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignora URL inválida salva na integração
+    }
+  }
+  return false;
+}
+
 const DARK_LOGO_MARKER = "||dark:";
 const CARD_LAYOUT_MARKER = "||layout:";
 
