@@ -467,3 +467,11 @@ alter default privileges in schema public grant all on tables to service_role;
 --   '0 4 * * *',
 --   $$select public.cleanup_old_audit_logs();$$
 -- );
+--
+-- Monitoramento de Campanhas (Stop-Loss a cada 30 minutos; consulte também
+-- supabase/migration_cron_monitorar_campanhas_30m.sql):
+-- select cron.schedule(
+--   'pilotflow-monitorar-campanhas-30m',
+--   '*/30 * * * *',
+--   $$select public.dispatch_monitor_campaigns();$$
+-- );

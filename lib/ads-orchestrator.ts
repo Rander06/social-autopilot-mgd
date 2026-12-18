@@ -20,6 +20,7 @@ import {
   isDemoCompany,
 } from "./demo-mode";
 import { formatMetaRejectionReasonPtBr } from "./ads-report-helpers";
+import { evaluateAdDecision } from "./ads-decision-rules";
 import {
   canEditMetaAdSetStartTime,
   isStartTimeDifferent,
@@ -1322,6 +1323,16 @@ Instrução/contexto atual: "${params.userPrompt || "Analisar os criativos selec
         params.overridePlan?.budget_strategy === "CAMPAIGN_BUDGET"
           ? "CAMPAIGN_BUDGET"
           : "ADSET_BUDGET",
+      bid_strategy:
+        params.overridePlan?.bid_strategy === "COST_CAP"
+          ? "COST_CAP"
+          : "LOWEST_COST_WITHOUT_CAP",
+      cost_cap_cents:
+        params.overridePlan?.bid_strategy === "COST_CAP" &&
+        params.overridePlan?.cost_cap_cents &&
+        params.overridePlan.cost_cap_cents > 0
+          ? Math.round(params.overridePlan.cost_cap_cents)
+          : null,
       location_query:
         params.overridePlan?.location_query?.trim() || parsed.location_query,
       location_radius_km:
@@ -1388,6 +1399,8 @@ Instrução/contexto atual: "${params.userPrompt || "Analisar os criativos selec
         url_tags: params.overridePlan?.url_tags ?? null,
         welcome_greeting: params.overridePlan?.welcome_greeting ?? null,
         welcome_autofill: params.overridePlan?.welcome_autofill ?? null,
+        bid_strategy: plan.bid_strategy || "LOWEST_COST_WITHOUT_CAP",
+        cost_cap_cents: plan.cost_cap_cents ?? null,
       },
     };
 
@@ -1398,6 +1411,8 @@ Instrução/contexto atual: "${params.userPrompt || "Analisar os criativos selec
         name: plan.name,
         buyingType: plan.buying_type,
         budgetStrategy: plan.budget_strategy,
+        bidStrategy: plan.bid_strategy,
+        costCapCents: plan.cost_cap_cents,
         objective: plan.objective,
         optimizationGoal: plan.optimization_goal,
         destinationType: plan.destination_type,
@@ -1566,123 +1581,18 @@ export class PerformanceAnalyzerService {
       "cpa_maximo" | "roas_minimo" | "amostra_minima_cliques"
     >;
     campaignCreatedAt: string;
+    dailyBudgetReais?: number | null;
   }): {
     verdict: AdDecisionVerdict;
     reason: string;
     creativeFatigue: boolean;
   } {
-    const hoursRunning =
-      (Date.now() - new Date(params.campaignCreatedAt).getTime()) /
-      (1000 * 60 * 60);
-    const spend = Number(params.snapshot.spend || 0);
-    const clicks = Number(params.snapshot.clicks || 0);
-    const conversions = Number(params.snapshot.conversions || 0);
-    const cpa = params.snapshot.cpa ?? null;
-    const roas = params.snapshot.roas ?? null;
-    const frequency = Number(params.snapshot.frequency || 0);
-    const ctr = Number(params.snapshot.ctr || 0);
-    const w4 = params.snapshot.windows?.["4d"];
-    const w7 = params.snapshot.windows?.["7d"];
-    const ctrDropped = Boolean(w4 && w7 && w7.ctr > 0 && w4.ctr < w7.ctr * 0.75);
-    const creativeFatigue =
-      Boolean(params.snapshot.creative_fatigue) ||
-      (frequency >= 2.8 && (ctr < 0.8 || ctrDropped));
-
-    const cpaMax = Number(params.account.cpa_maximo || 35);
-    const roasMin = Number(params.account.roas_minimo || 2);
-    const minClicks = Number(params.account.amostra_minima_cliques || 50);
-
-    if (hoursRunning < 48) {
-      return {
-        verdict: "MANTER",
-        reason: `Em fase inicial de aprendizado (${Math.max(
-          1,
-          Math.floor(hoursRunning)
-        )}h de 48h mínimas). Aguardando estabilização antes de alterar.`,
-        creativeFatigue,
-      };
-    }
-
-    const hasGoodCpa = cpa !== null && cpa <= cpaMax;
-    const hasGoodRoas = roas !== null && roas >= roasMin;
-
-    if (spend >= cpaMax * 2 && conversions === 0) {
-      return {
-        verdict: "PAUSAR",
-        reason: `Gasto acumulado (${spend.toFixed(
-          2
-        )}) atingiu 2× o CPA máximo (${cpaMax.toFixed(
-          2
-        )}) sem nenhuma conversão registrada.`,
-        creativeFatigue,
-      };
-    }
-
-    if (
-      spend >= cpaMax * 3 &&
-      cpa !== null &&
-      cpa > cpaMax * 1.5 &&
-      !hasGoodRoas
-    ) {
-      return {
-        verdict: "PAUSAR",
-        reason: `Gasto acumulado (${spend.toFixed(
-          2
-        )}) atingiu ≥ 3× o CPA máximo (${cpaMax.toFixed(
-          2
-        )}) com CPA atual (${cpa.toFixed(
-          2
-        )}) acima de 1,5× o teto definido (${(cpaMax * 1.5).toFixed(2)}).`,
-        creativeFatigue,
-      };
-    }
-
-    if (
-      clicks >= minClicks &&
-      cpa !== null &&
-      cpa > cpaMax * 1.5 &&
-      !hasGoodRoas
-    ) {
-      return {
-        verdict: "PAUSAR",
-        reason: `Após ${clicks} cliques, o CPA atual (${cpa.toFixed(
-          2
-        )}) superou em mais de 50% o teto definido (${cpaMax.toFixed(2)}).`,
-        creativeFatigue,
-      };
-    }
-
-    if (clicks >= minClicks && (hasGoodCpa || hasGoodRoas) && !creativeFatigue) {
-      return {
-        verdict: "ESCALAR",
-        reason: `Desempenho validado com ${clicks} cliques e ${conversions} conversões (${
-          hasGoodCpa ? `CPA ${cpa?.toFixed(2)} ≤ ${cpaMax.toFixed(2)}` : ""
-        }${hasGoodCpa && hasGoodRoas ? " • " : ""}${
-          hasGoodRoas ? `ROAS ${roas?.toFixed(2)} ≥ ${roasMin.toFixed(2)}` : ""
-        }). Recomenda-se aumentar orçamento em +20%.`,
-        creativeFatigue,
-      };
-    }
-
-    if (creativeFatigue) {
-      return {
-        verdict: "MANTER",
-        reason: `Fadiga criativa detectada (Frequência ${frequency.toFixed(
-          2
-        )} e CTR ${ctr.toFixed(
-          2
-        )}%). Prepare um novo criativo/gancho para substituir em breve.`,
-        creativeFatigue: true,
-      };
-    }
-
-    return {
-      verdict: "MANTER",
-      reason: `Amostra em coleta (${clicks}/${minClicks} cliques • gasto ${spend.toFixed(
-        2
-      )}). Continue monitorando antes de escalar ou pausar.`,
-      creativeFatigue: false,
-    };
+    return evaluateAdDecision({
+      snapshot: params.snapshot,
+      account: params.account,
+      campaignCreatedAt: params.campaignCreatedAt,
+      dailyBudgetReais: params.dailyBudgetReais,
+    });
   }
 }
 
@@ -2407,6 +2317,8 @@ export class MetricsFetcherWorker {
                 snapshot: adSnap,
                 account: effectiveAccountGoals,
                 campaignCreatedAt: ch.created_at || cmp.created_at,
+                dailyBudgetReais:
+                  cmp.daily_budget_cents > 0 ? cmp.daily_budget_cents / 100 : null,
               });
 
               let effectiveAdStatus = ch.status;
@@ -2551,6 +2463,10 @@ export class MetricsFetcherWorker {
                   snapshot: activeSetSnap,
                   account: effectiveAccountGoals,
                   campaignCreatedAt: refCreatedAt,
+                  dailyBudgetReais:
+                    cmp.daily_budget_cents > 0
+                      ? cmp.daily_budget_cents / 100
+                      : null,
                 });
 
                 if (
@@ -2639,6 +2555,8 @@ export class MetricsFetcherWorker {
                 snapshot: activeCampSnap,
                 account: effectiveAccountGoals,
                 campaignCreatedAt: cmp.created_at,
+                dailyBudgetReais:
+                  cmp.daily_budget_cents > 0 ? cmp.daily_budget_cents / 100 : null,
               });
               if (
                 decision.verdict === "PAUSAR" &&
@@ -2657,6 +2575,8 @@ export class MetricsFetcherWorker {
               snapshot,
               account: effectiveAccountGoals,
               campaignCreatedAt: cmp.created_at,
+              dailyBudgetReais:
+                cmp.daily_budget_cents > 0 ? cmp.daily_budget_cents / 100 : null,
             });
           }
 
@@ -5631,6 +5551,10 @@ export class CampaignOrchestratorService {
           snapshot: adSnap,
           account: effective,
           campaignCreatedAt: ch.created_at || updated.created_at,
+          dailyBudgetReais:
+            updated.daily_budget_cents > 0
+              ? updated.daily_budget_cents / 100
+              : null,
         });
         await updateAdCampaignAdRecord(ch.id, {
           last_verdict: adDec.verdict,
@@ -5695,6 +5619,10 @@ export class CampaignOrchestratorService {
             snapshot: activeSetSnap,
             account: effective,
             campaignCreatedAt: refCreatedAt,
+            dailyBudgetReais:
+              updated.daily_budget_cents > 0
+                ? updated.daily_budget_cents / 100
+                : null,
           });
           if (setDec.verdict === "PAUSAR" && healthyActive.length > 0) {
             setDec = {
@@ -5744,6 +5672,10 @@ export class CampaignOrchestratorService {
           snapshot: activeCampSnap,
           account: effective,
           campaignCreatedAt: updated.created_at,
+          dailyBudgetReais:
+            updated.daily_budget_cents > 0
+              ? updated.daily_budget_cents / 100
+              : null,
         });
         if (reEval.verdict === "PAUSAR" && healthySets.length > 0) {
           reEval = {
@@ -5758,6 +5690,10 @@ export class CampaignOrchestratorService {
         snapshot: currentInsights,
         account: effective,
         campaignCreatedAt: updated.created_at,
+        dailyBudgetReais:
+          updated.daily_budget_cents > 0
+            ? updated.daily_budget_cents / 100
+            : null,
       });
     }
 

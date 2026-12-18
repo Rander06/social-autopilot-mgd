@@ -4,6 +4,7 @@ import {
   AdInsightsSnapshot,
   AdInsightsWindow,
   AdInsightsWindowMetrics,
+  MetaAdBidStrategy,
   MetaAdBudgetStrategy,
   MetaAdBuyingType,
   MetaAdObjective,
@@ -256,6 +257,8 @@ export interface CreateMetaCampaignInput {
   name: string;
   buyingType?: MetaAdBuyingType;
   budgetStrategy?: MetaAdBudgetStrategy;
+  bidStrategy?: MetaAdBidStrategy;
+  costCapCents?: number | null;
   objective: MetaAdObjective;
   optimizationGoal: string;
   destinationType?: string | null;
@@ -1763,6 +1766,17 @@ export class MetaAdsService {
       input.budgetStrategy === "CAMPAIGN_BUDGET"
         ? "CAMPAIGN_BUDGET"
         : "ADSET_BUDGET";
+    const parsedCostCap = Number(input.costCapCents || 0);
+    const effectiveBidStrategy: MetaAdBidStrategy =
+      input.bidStrategy === "COST_CAP" &&
+      Number.isFinite(parsedCostCap) &&
+      parsedCostCap > 0
+        ? "COST_CAP"
+        : "LOWEST_COST_WITHOUT_CAP";
+    const effectiveBidAmountCents =
+      effectiveBidStrategy === "COST_CAP"
+        ? Math.max(100, Math.round(parsedCostCap))
+        : null;
     let effectiveObjective: MetaAdObjective = input.objective;
     let effectiveGoal = input.optimizationGoal || "LINK_CLICKS";
     let effectiveDestination = input.destinationType?.trim().toUpperCase() || null;
@@ -1826,7 +1840,7 @@ export class MetaAdsService {
       };
       if (effectiveBudgetStrategy === "CAMPAIGN_BUDGET") {
         campaignPayload.daily_budget = String(budgetCents);
-        campaignPayload.bid_strategy = "LOWEST_COST_WITHOUT_CAP";
+        campaignPayload.bid_strategy = effectiveBidStrategy;
       } else {
         campaignPayload.is_adset_budget_sharing_enabled = false;
       }
@@ -1842,7 +1856,7 @@ export class MetaAdsService {
       stepsLog.push(
         `Passo 1 concluído: Campaign ${cRes.id} (${effectiveBuyingType} • ${effectiveObjective} • ${
           effectiveBudgetStrategy === "CAMPAIGN_BUDGET" ? "CBO" : "ABO"
-        } • PAUSED)`
+        } • ${effectiveBidStrategy === "COST_CAP" ? `COST_CAP ${(effectiveBidAmountCents! / 100).toFixed(2)}` : "LOWEST_COST"} • PAUSED)`
       );
 
       const adsetPayload: Record<string, unknown> = {
@@ -1857,7 +1871,10 @@ export class MetaAdsService {
       };
       if (effectiveBudgetStrategy === "ADSET_BUDGET") {
         adsetPayload.daily_budget = String(budgetCents);
-        adsetPayload.bid_strategy = "LOWEST_COST_WITHOUT_CAP";
+        adsetPayload.bid_strategy = effectiveBidStrategy;
+      }
+      if (effectiveBidAmountCents) {
+        adsetPayload.bid_amount = String(effectiveBidAmountCents);
       }
 
       if (effectiveDestination) {

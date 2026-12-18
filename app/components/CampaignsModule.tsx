@@ -14,6 +14,7 @@ import {
   AdsAdvisorReport,
   AdsMetricsAIDiagnosis,
   CreativePostInput,
+  MetaAdBidStrategy,
   MetaAdBudgetStrategy,
   MetaAdBuyingType,
   MetaAdObjective,
@@ -793,6 +794,11 @@ function CampaignGoalFieldsPanel({
             placeholder="Auto-calculado ou manual"
             className="mt-0.5 w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-indigo-900 outline-none focus:border-indigo-500"
           />
+          <span className="mt-0.5 block text-[10px] leading-snug text-slate-600">
+            Meta de Stop-Loss do Piloto Automático (atua antes e depois de
+            48h). No padrão Volume Máximo, a Meta não trava o leilão por esse
+            valor.
+          </span>
         </div>
 
         {tipoConversao === "pixel_purchase" && (
@@ -829,9 +835,13 @@ function CampaignGoalFieldsPanel({
       {validCpa > 0 && (
         <div className="space-y-1.5">
           <p className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-950">
-            Regra ativa: o robô pausará anúncios após gastarem{" "}
-            <strong>{formatMoney(validCpa * 3, currency)}</strong> se o CPA estiver acima de{" "}
-            <strong>{formatMoney(validCpa * 1.5, currency)}</strong>.
+            Regra ativa (Stop-Loss mesmo antes das 48h): pausa automaticamente se
+            gastar <strong>{formatMoney(validCpa * 2, currency)}</strong> sem
+            conversão, <strong>{formatMoney(validCpa * 3, currency)}</strong>{" "}
+            com CPA acima de{" "}
+            <strong>{formatMoney(validCpa * 1.5, currency)}</strong>, ou se
+            bater 100% do orçamento diário hoje com{" "}
+            <strong>0 conversões hoje</strong>.
           </p>
           {tipoConversao === "whatsapp_lead" && validCpa <= 3 && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold text-amber-900">
@@ -919,6 +929,10 @@ export function BoostCampaignModal({
     useState<MetaAdObjective>("OUTCOME_ENGAGEMENT");
   const [budgetStrategy, setBudgetStrategy] =
     useState<MetaAdBudgetStrategy>("ADSET_BUDGET");
+  const [bidStrategy, setBidStrategy] = useState<MetaAdBidStrategy>(
+    "LOWEST_COST_WITHOUT_CAP"
+  );
+  const [costCapReais, setCostCapReais] = useState("");
   const [destinationTypeInput, setDestinationTypeInput] =
     useState<string>("WHATSAPP");
   const [ticketInput, setTicketInput] = useState("");
@@ -1305,9 +1319,27 @@ export function BoostCampaignModal({
         destinationTypeInput
       );
 
+      const parsedCostCap = Number(costCapReais.replace(",", "."));
+      const effectiveCostCapCents =
+        bidStrategy === "COST_CAP"
+          ? Number.isFinite(parsedCostCap) && parsedCostCap > 0
+            ? Math.round(parsedCostCap * 100)
+            : Number.isFinite(parsedCpaCustom) && parsedCpaCustom > 0
+              ? Math.round(parsedCpaCustom * 100)
+              : null
+          : null;
+
+      if (bidStrategy === "COST_CAP" && !effectiveCostCapCents) {
+        throw new Error(
+          "Informe um valor válido para o Cost Cap na Meta (ou preencha o CPA Máximo)."
+        );
+      }
+
       const extraOverrides: Partial<ParsedCampaignPlan> = {
         buying_type: buyingType,
         budget_strategy: budgetStrategy,
+        bid_strategy: bidStrategy,
+        cost_cap_cents: effectiveCostCapCents,
         objective: objectiveInput,
         destination_type: cleanDestType,
         optimization_goal: computedOptGoal,
@@ -1925,6 +1957,51 @@ export function BoostCampaignModal({
                 <ExpandableMetaHint
                   description={META_FIELD_DESCRIPTIONS.daily_budget}
                 />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-bold text-slate-700">
+                  Estratégia de Lance na Meta (Leilão)
+                </label>
+                <div className="mt-0.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    value={bidStrategy}
+                    onChange={(e) =>
+                      setBidStrategy(e.target.value as MetaAdBidStrategy)
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                  >
+                    <option value="LOWEST_COST_WITHOUT_CAP">
+                      Volume Máximo (Padrão recomendado — sem teto no leilão)
+                    </option>
+                    <option value="COST_CAP">
+                      Limite de Custo na Meta (Cost Cap — Opcional)
+                    </option>
+                  </select>
+                  {bidStrategy === "COST_CAP" && (
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={1}
+                      value={costCapReais}
+                      onChange={(e) => setCostCapReais(e.target.value)}
+                      placeholder={
+                        cpaMaxInput.trim()
+                          ? `Teto Cost Cap (padrão ${currency} ${cpaMaxInput})`
+                          : `Teto Cost Cap em ${currency} (ex: 12.00)`
+                      }
+                      className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-extrabold text-slate-900 outline-none focus:border-amber-500"
+                    />
+                  )}
+                </div>
+                {bidStrategy === "COST_CAP" && (
+                  <p className="mt-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold text-amber-900">
+                    Atenção: um Cost Cap muito baixo na Meta (ex.: {currency}{" "}
+                    5,00) pode travar o leilão e fazer o anúncio não entregar ou
+                    gastar quase nada. Use apenas se já conhece o custo real do
+                    seu nicho.
+                  </p>
+                )}
               </div>
 
               <div className="sm:col-span-2">
@@ -7185,20 +7262,23 @@ export function CampaignsPanel({
               </summary>
               <ul className="mt-2 list-disc space-y-1 pl-4">
                 <li>
-                  <strong>Primeiras 48h:</strong> sempre mantém em{" "}
-                  <strong>MANTER</strong> para respeitar a fase de aprendizado
-                  da Meta.
+                  <strong>Stop-Loss de emergência (antes e depois das 48h):</strong>{" "}
+                  pausa automaticamente anúncios que gastarem{" "}
+                  <strong>≥ 2× CPA Máximo</strong> sem conversão,{" "}
+                  <strong>≥ 3× CPA Máximo</strong> com CPA &gt; 1,5× o teto, ou
+                  que atingirem{" "}
+                  <strong>100% do orçamento diário hoje com 0 conversões hoje</strong>{" "}
+                  (cortando o excedente de até +75% da Meta; se houver conversão
+                  hoje, a Meta continua liberada).
                 </li>
                 <li>
-                  <strong>ESCALAR (+20%):</strong> após atingir os cliques
-                  mínimos com CPA ≤ CPA Máximo (ou ROAS ≥ ROAS Mínimo) e sem
-                  fadiga criativa.
+                  <strong>ESCALAR (+20% — respeita carência de 48h):</strong>{" "}
+                  após 48h e atingir os cliques mínimos com CPA ≤ CPA Máximo (ou
+                  ROAS ≥ ROAS Mínimo) e sem fadiga criativa.
                 </li>
                 <li>
-                  <strong>PAUSAR (em cascata Anúncio → Conjunto → Campanha):</strong>{" "}
-                  pausa apenas os <strong>anúncios ruins</strong> (≥ 2× CPA Máximo
-                  com zero conversões, ≥ 3× CPA Máximo com CPA &gt; 1,5× limite,
-                  ou CPA &gt; 1,5× após amostra mínima — sem ROAS positivo). Um{" "}
+                  <strong>PAUSAR em cascata (Anúncio → Conjunto → Campanha):</strong>{" "}
+                  pausa apenas os <strong>anúncios ruins</strong>. Um{" "}
                   <strong>Conjunto</strong> só pausa se todos os anúncios ativos
                   dele caírem; uma <strong>Campanha</strong> só pausa se todos
                   os conjuntos ativos dela caírem.
@@ -7527,6 +7607,65 @@ export function CampaignsPanel({
               <option value="TIKTOK">TikTok Ads (Em breve)</option>
             </select>
             <div className="flex w-full flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 sm:w-auto">
+              {(() => {
+                const todayIso = getLocalIsoDate(0);
+                const yesterdayIso = getLocalIsoDate(-1);
+                const isToday =
+                  perfDateMeta.effectiveStartDate === todayIso &&
+                  perfDateMeta.effectiveEndDate === todayIso;
+                const isYesterday =
+                  perfDateMeta.effectiveStartDate === yesterdayIso &&
+                  perfDateMeta.effectiveEndDate === yesterdayIso;
+                return (
+                  <div className="flex items-center gap-1 pr-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPerfStartDate(todayIso);
+                        setPerfEndDate(todayIso);
+                        setSelectedWindow("4d");
+                      }}
+                      className={`rounded-lg px-2 py-1 text-[10px] font-extrabold transition ${
+                        isToday
+                          ? "bg-indigo-600 text-white shadow-2xs"
+                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      Hoje
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPerfStartDate(yesterdayIso);
+                        setPerfEndDate(yesterdayIso);
+                        setSelectedWindow("4d");
+                      }}
+                      className={`rounded-lg px-2 py-1 text-[10px] font-extrabold transition ${
+                        isYesterday
+                          ? "bg-indigo-600 text-white shadow-2xs"
+                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      Ontem
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPerfStartDate(perfDefaultStartDate);
+                        setPerfEndDate(perfDefaultEndDate);
+                        setSelectedWindow("7d");
+                      }}
+                      className={`rounded-lg px-2 py-1 text-[10px] font-extrabold transition ${
+                        perfDateMeta.isDefault7Days
+                          ? "bg-indigo-600 text-white shadow-2xs"
+                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      7 dias
+                    </button>
+                  </div>
+                );
+              })()}
               <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">
                 <span>De</span>
                 <input

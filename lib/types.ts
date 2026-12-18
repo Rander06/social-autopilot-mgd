@@ -338,6 +338,7 @@ export type MetaAdObjective =
   | "OUTCOME_ENGAGEMENT";
 export type MetaAdBuyingType = "AUCTION" | "RESERVED";
 export type MetaAdBudgetStrategy = "ADSET_BUDGET" | "CAMPAIGN_BUDGET";
+export type MetaAdBidStrategy = "LOWEST_COST_WITHOUT_CAP" | "COST_CAP";
 export type AdCampaignConversionType = "whatsapp_lead" | "pixel_purchase";
 export type AdCampaignStatus =
   | "DRAFT"
@@ -494,6 +495,8 @@ export interface AdCampaignRecord {
   user_prompt: string;
   buying_type?: MetaAdBuyingType;
   budget_strategy?: MetaAdBudgetStrategy;
+  bid_strategy?: MetaAdBidStrategy;
+  cost_cap_cents?: number | null;
   objective: string;
   optimization_goal: string;
   destination_type?: string | null;
@@ -547,6 +550,8 @@ export interface ParsedCampaignPlan {
   name: string;
   buying_type?: MetaAdBuyingType;
   budget_strategy?: MetaAdBudgetStrategy;
+  bid_strategy?: MetaAdBidStrategy;
+  cost_cap_cents?: number | null;
   objective: MetaAdObjective;
   optimization_goal: string;
   destination_type: string | null;
