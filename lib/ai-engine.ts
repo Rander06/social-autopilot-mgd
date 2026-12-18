@@ -400,7 +400,7 @@ REGRAS ESTRITAS:
 0. Se as instruções acima citarem explicitamente um título entre aspas para o topo da arte (ex: um título explícito entre aspas no briefing), use EXATAMENTE esse título em "headline_arte".
 1. NUNCA use emojis nos textos das artes (tema_visual, headline_arte, subtitulo_arte, dor_vs_solucao, destaque_selo, beneficios, slides). Use emojis APENAS no campo "legenda".
 2. tema_visual: Frase curta (2 a 4 palavras) para badge no topo da arte.
-3. headline_arte: De 5 a 8 palavras, forte, publicitária e inédita (ortografia 100% perfeita em português com todos os acentos corretos).
+3. headline_arte: De 5 a 8 palavras, inédita e com ortografia 100% perfeita em português. Deve abrir com um gancho direto que chame o comprador ideal pela dor ou pelo perfil (ex.: pergunta direta ao cliente ou resultado prático claro), evitando frases vagas ou corporativas genéricas.
 4. subtitulo_arte: Frase informativa de 8 a 12 palavras explicando a proposta de valor e reforçando o benefício ou preço (${params.offerPrice || ""}).
 5. dor_vs_solucao: Frase persuasiva de 10 a 14 palavras contrastando a dor do cliente com a solução prática.
 6. destaque_selo: Selo em caixa alta de 3 a 6 palavras (ex: frase curta de destaque fiel ao produto ou serviço descrito acima).
@@ -419,8 +419,8 @@ REGRAS ESTRITAS:
    * Última página (Página ${params.slidesCount} — Fechamento & Oferta): Conclui a história conectando tudo o que o leitor acabou de ver, apresenta a condição/preço (${params.offerPrice || "condição especial"}) e encerra com a chamada para ação ("${params.ctaDefault}").`
       : ""
     }
-9. legenda: Copy persuasiva em português do Brasil com parágrafos curtos, emojis estratégicos e CTA final alinhado a "${params.ctaDefault}".
-10. hashtags: Lista de hashtags relevantes separadas por espaço.
+9. legenda: Copy persuasiva em português do Brasil com linguagem simples e direta voltada ao resultado prático para o comprador final, dividida em parágrafos curtos (destacando os 3 a 4 benefícios mais fortes sem criar muro de texto), emojis estratégicos e CTA final alinhado a "${params.ctaDefault}". PROIBIDO usar jargão técnico de bastidor ou infraestrutura (como chaves de API, protocolos, servidores, hospedagem em nuvem ou siglas de TI) quando o público for cliente final — a menos que o briefing do cliente solicite conteúdo técnico explicitamente.
+10. hashtags: Entre 3 e 5 hashtags bem direcionadas ao perfil do comprador e ao nicho real, separadas por espaço (evite listas longas com 8 a 10 tags amplas ou genéricas que diluem a entrega).
 
 Retorne EXCLUSIVAMENTE um JSON válido com as chaves:
 {
