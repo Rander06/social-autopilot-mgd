@@ -27,11 +27,14 @@ const CATEGORY_LABELS: Record<StorageObjectCategory, string> = {
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(0)} KB`;
-  const mb = kb / 1024;
-  if (mb < 1024) return `${mb.toFixed(mb < 10 ? 2 : 1)} MB`;
-  return `${(mb / 1024).toFixed(2)} GB`;
+  const kb = bytes / 1000;
+  if (kb < 1000) return `${kb.toFixed(0)} KB`;
+  const mb = kb / 1000;
+  if (mb < 1000) return `${mb.toFixed(mb < 10 ? 2 : 1).replace(".", ",")} MB`;
+  return `${(mb / 1000).toLocaleString("pt-BR", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })} GB`;
 }
 
 function formatDurationEstimate(totalPosts: number): string {
@@ -391,13 +394,26 @@ export function StorageManagerPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-extrabold text-slate-900">
-              Quanto cabe no seu limite de {capacityRows.totalMb} MB?
+              Exemplo aproximado de quanto cabe no seu limite de{" "}
+              {capacityRows.totalMb.toLocaleString("pt-BR")} MB
+              {capacityRows.totalMb >= 1000
+                ? ` (${(capacityRows.totalMb / 1000).toLocaleString("pt-BR", {
+                    minimumFractionDigits: 0,
+                    maximumFractionDigits: 2,
+                  })} GB)`
+                : ""}
+              ?
             </h3>
             <p className="mt-0.5 text-[11px] text-slate-600">
               Estimativa automática em JPEG otimizado (reservando{" "}
-              <strong>{capacityRows.reservedPhotosMb} MB</strong> para fotos dos
-              Assuntos e <strong>{capacityRows.postsBudgetMb} MB</strong> para
-              posts):
+              <strong>
+                {capacityRows.reservedPhotosMb.toLocaleString("pt-BR")} MB
+              </strong>{" "}
+              para fotos dos Assuntos e{" "}
+              <strong>
+                {capacityRows.postsBudgetMb.toLocaleString("pt-BR")} MB
+              </strong>{" "}
+              para posts):
             </p>
           </div>
         </div>

@@ -3970,7 +3970,7 @@ export async function getCompanyStorageSnapshot(
     ) || 0
   );
   const totalLimitMb = planStorageMb + extraStorageMb;
-  const limitBytes = totalLimitMb * 1024 * 1024;
+  const limitBytes = totalLimitMb * 1_000_000;
 
   let mode: "platform" | "custom" = "platform";
   try {
@@ -4117,7 +4117,7 @@ export async function assertCompanyStorageQuota(
   if (summary.mode !== "platform") return;
   const projected = summary.usedBytes + Math.max(0, incomingBytes);
   if (projected > summary.limitBytes) {
-    const usedMb = (summary.usedBytes / (1024 * 1024)).toFixed(1);
+    const usedMb = (summary.usedBytes / 1_000_000).toFixed(1);
     const priceLabel = summary.extraPricePerGbBrl
       .toFixed(2)
       .replace(".", ",");
