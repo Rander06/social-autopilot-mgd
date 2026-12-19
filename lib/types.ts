@@ -48,6 +48,8 @@ export interface Plan {
   price_brl: number;
   max_posts_month: number;
   max_topics: number;
+  max_storage_mb?: number;
+  extra_storage_price_per_gb_brl?: number;
   allow_carousel: boolean;
   allow_ai_photo: boolean;
   allow_multi_ai: boolean;
@@ -63,9 +65,45 @@ export interface Company {
   status: CompanyStatus;
   expires_at: string;
   posts_used_month: number;
+  extra_storage_mb?: number;
   owner_name?: string;
   owner_whatsapp?: string;
   created_at: string;
+}
+
+export type StorageObjectCategory =
+  | "TOPIC_PHOTOS"
+  | "POSTS_CREATIVES"
+  | "STORIES"
+  | "REELS_VIDEOS"
+  | "BRAND_LOGOS"
+  | "OTHER";
+
+export interface StorageObjectItem {
+  key: string;
+  url: string;
+  sizeBytes: number;
+  lastModified: string | null;
+  category: StorageObjectCategory;
+  inUse: boolean;
+  inUseReason: string | null;
+  isPublishedPostMedia: boolean;
+  postCreatedAt: string | null;
+}
+
+export interface CompanyStorageSummary {
+  mode: "platform" | "custom";
+  usedBytes: number;
+  limitBytes: number;
+  planStorageMb: number;
+  extraStorageMb: number;
+  totalLimitMb: number;
+  extraPricePerGbBrl: number;
+  percentUsed: number;
+  overLimit: boolean;
+  warning95: boolean;
+  fileCount: number;
+  byCategory: Record<StorageObjectCategory, { count: number; bytes: number }>;
 }
 
 export interface UserAccount {

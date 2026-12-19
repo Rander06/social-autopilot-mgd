@@ -1486,8 +1486,7 @@ export function AjudaIAClient({
   // ==================== MODO 1: TELA INICIAL DE ATIVAÇÃO ====================
   if (variant === "onboarding_gate") {
     const provInfo = PROVIDER_SETUP_INFO[selectedProvider];
-    const canGoNextToR2 = hasSavedClientKey || isPreviewMode;
-    const canStart = (hasSavedClientKey && hasSavedClientR2) || isPreviewMode;
+    const canStart = hasSavedClientKey || isPreviewMode;
 
     return (
       <div className="min-h-screen bg-slate-50 pb-10">
@@ -1538,59 +1537,37 @@ export function AjudaIAClient({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <span className="inline-block rounded-full bg-indigo-100 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-indigo-800">
-                  Passo {onboardingStep} de 2 Obrigatório · Ativação Inicial
+                  Passo Único Obrigatório · Ativação Inicial
                 </span>
                 <h1 className="mt-1.5 text-lg font-extrabold text-slate-900 sm:text-xl">
-                  {onboardingStep === 1
-                    ? "1. Conecte sua própria Chave de IA"
-                    : "2. Conecte seu Cloudflare R2 próprio (10 GB Grátis)"}
+                  Conecte sua própria Chave de IA
                 </h1>
                 <p className="mt-1 text-xs text-slate-600">
-                  {onboardingStep === 1
-                    ? "Teste e valide sua chave de API (Gemini, OpenAI ou Claude) para continuar para o Passo 2 (Armazenamento R2)."
-                    : "Todas as suas artes, fotos e vídeos ficam salvos exclusivamente no seu próprio bucket Cloudflare R2. Preencha os 5 campos abaixo e valide para abrir o sistema."}
+                  Teste e valide sua chave de API (Gemini, OpenAI ou Claude) para abrir o painel. Seu armazenamento em nuvem já vem ativado automaticamente!
                 </p>
               </div>
 
               <div className="flex items-center gap-2 text-[11px] font-bold">
-                <button
-                  type="button"
-                  onClick={() => setOnboardingStep(1)}
-                  className={`rounded-xl px-3 py-1.5 transition ${onboardingStep === 1
-                    ? "bg-indigo-600 text-white shadow-xs"
-                    : hasSavedClientKey
-                      ? "bg-emerald-100 text-emerald-800"
-                      : "bg-slate-200 text-slate-600"
+                <span
+                  className={`rounded-xl px-3 py-1.5 ${hasSavedClientKey
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-indigo-600 text-white shadow-xs"
                     }`}
                 >
                   {hasSavedClientKey ? "✓ " : ""}1. Chave de IA
-                </button>
+                </span>
                 <span className="text-slate-400">→</span>
-                <button
-                  type="button"
-                  disabled={!canGoNextToR2}
-                  onClick={() => {
-                    if (canGoNextToR2) setOnboardingStep(2);
-                  }}
-                  className={`rounded-xl px-3 py-1.5 transition ${onboardingStep === 2
-                    ? "bg-cyan-600 text-white shadow-xs"
-                    : hasSavedClientR2
-                      ? "bg-emerald-100 text-emerald-800"
-                      : canGoNextToR2
-                        ? "bg-indigo-100 text-indigo-800 hover:bg-indigo-200"
-                        : "cursor-not-allowed bg-slate-200 text-slate-400"
-                    }`}
-                >
-                  {hasSavedClientR2 ? "✓ " : ""}2. Cloudflare R2
-                </button>
+                <span className="rounded-xl bg-emerald-100 px-3 py-1.5 text-emerald-800">
+                  ✓ Nuvem Ativa
+                </span>
               </div>
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            {/* Coluna Esquerda: Passo 1 (IA) ou Passo 2 (R2) */}
+            {/* Coluna Esquerda: Chave de IA */}
             <section className="flex flex-col justify-between space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5">
-              {onboardingStep === 1 ? (
+              {true ? (
                 <>
                   <div className="space-y-4">
                     <div>
@@ -1709,16 +1686,16 @@ export function AjudaIAClient({
                   <div className="border-t border-slate-100 pt-4">
                     <button
                       type="button"
-                      disabled={!canGoNextToR2}
-                      onClick={() => setOnboardingStep(2)}
-                      className={`w-full rounded-xl px-4 py-3 text-sm font-extrabold shadow-sm transition ${canGoNextToR2
+                      disabled={!canStart}
+                      onClick={() => onStartSystem?.()}
+                      className={`w-full rounded-xl px-4 py-3 text-sm font-extrabold shadow-sm transition ${canStart
                           ? "bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 text-white hover:opacity-95"
                           : "cursor-not-allowed bg-slate-200 text-slate-500"
                         }`}
                     >
-                      {canGoNextToR2
-                        ? "Próximo: Configurar Cloudflare R2 →"
-                        : "Teste e valide sua chave de IA para continuar"}
+                      {canStart
+                        ? "Iniciar Sistema →"
+                        : "Teste e valide sua chave de IA para Iniciar Sistema"}
                     </button>
                     <p className="mt-2 text-center text-[10px] text-slate-500">
                       Suas chaves ficam criptografadas em AES-256 no servidor.
@@ -1948,12 +1925,12 @@ export function AjudaIAClient({
 
                     {r2Status && (
                       <div
-                        className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold ${r2Status.type === "success"
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold ${r2Status?.type === "success"
                             ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                             : "border-rose-200 bg-rose-50 text-rose-800"
                           }`}
                       >
-                        {r2Status.text}
+                        {r2Status?.text}
                       </div>
                     )}
                   </div>

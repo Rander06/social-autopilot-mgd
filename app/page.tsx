@@ -57,6 +57,8 @@ import {
 } from "./components/CampaignsModule";
 import { AIServiceSelectorCard } from "./components/AIServiceSelectorCard";
 import { CommentAutomationPanel } from "./components/CommentAutomationPanel";
+import { StorageManagerPanel } from "./components/StorageManagerPanel";
+import { calculateExtraStorageBilling } from "@/lib/storage-billing";
 import {
   AjudaIAClient,
   clearStoredAssistantMessages,
@@ -110,6 +112,7 @@ import {
   Company,
   CompanyIntegrationsPublic,
   CompanyStatus,
+  CompanyStorageSummary,
   GeneratedContentPayload,
   ImageAIProvider,
   ImprovementTip,
@@ -155,6 +158,13 @@ interface AdminCompanyRow extends Company {
   plan_price: number;
   plan_limit: number;
   plan_max_topics?: number;
+  extra_storage_price_per_gb_brl?: number;
+  extra_storage_cost_brl?: number;
+  extra_storage_prorated_brl?: number;
+  extra_storage_is_prorated?: boolean;
+  days_until_due?: number;
+  total_first_month_brl?: number;
+  total_monthly_brl?: number;
   topics_count: number;
   integrations: CompanyIntegrationsPublic;
 }
@@ -167,6 +177,8 @@ interface AdminSnapshot {
     active_companies: number;
     trial_companies: number;
     blocked_or_due: number;
+    mrr_plan_brl?: number;
+    mrr_extra_storage_brl?: number;
     mrr_brl: number;
     total_posts_month: number;
   };
@@ -214,6 +226,7 @@ type ClientTab =
   | "campaigns"
   | "comments"
   | "comment_automation"
+  | "storage"
   | "support";
 
 type AdminTab = "overview" | "companies" | "plans" | "audit" | "tips";
@@ -1769,6 +1782,8 @@ export default function SaasAppPage() {
   const [viewScope, setViewScope] = useState<"client" | "admin">("client");
   const [clientTab, setClientTab] = useState<ClientTab>("dashboard");
   const [unreadCommentsCount, setUnreadCommentsCount] = useState(0);
+  const [storageSummary, setStorageSummary] =
+    useState<CompanyStorageSummary | null>(null);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const configMenuRef = useRef<HTMLDivElement | null>(null);
   const [lightboxState, setLightboxState] = useState<{
@@ -1911,6 +1926,33 @@ export default function SaasAppPage() {
     clientTab,
     markCommentsSeen,
   ]);
+
+  useEffect(() => {
+    const activeCompanyId = workspace?.company?.id;
+    if (!activeCompanyId || viewScope !== "client") {
+      setStorageSummary(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/storage?companyId=${encodeURIComponent(activeCompanyId)}&summary=1`,
+          { cache: "no-store" }
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { summary?: CompanyStorageSummary };
+        if (!cancelled && data.summary) {
+          setStorageSummary(data.summary);
+        }
+      } catch {
+        // Silencia erro transitório de consulta de cota
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace?.company?.id, viewScope]);
 
   useEffect(() => {
     if (!workspace) {
@@ -2373,6 +2415,8 @@ export default function SaasAppPage() {
   const [admCompExpires, setAdmCompExpires] = useState(
     new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10)
   );
+  const [admCompExtraStorageMb, setAdmCompExtraStorageMb] = useState("0");
+  const [admCompPrevExtraStorageMb, setAdmCompPrevExtraStorageMb] = useState(0);
   const [savingAdminComp, setSavingAdminComp] = useState(false);
 
   // Support & Improvement Tips
@@ -4997,6 +5041,10 @@ export default function SaasAppPage() {
             plan_id: admCompPlanId,
             status: admCompStatus,
             expires_at: expiresIso,
+            extra_storage_mb: Math.max(
+              0,
+              Math.round(Number(admCompExtraStorageMb) || 0)
+            ),
           },
         }),
       });
@@ -5025,6 +5073,8 @@ export default function SaasAppPage() {
       setAdmCompEmail("");
       setAdmCompPassword("");
       setAdmCompStatus("ACTIVE");
+      setAdmCompExtraStorageMb("0");
+      setAdmCompPrevExtraStorageMb(0);
       setGlobalNotice({
         type: "success",
         text: `Empresa "${data.company?.name || admCompName}" salva no SaaS!`,
@@ -5869,12 +5919,12 @@ export default function SaasAppPage() {
       ? "dashboard"
       : clientTab;
   const hasAllMandatoryIntegrations =
-    hasClientOwnAiKey && hasClientOwnR2 && hasAnySocialNetworkConnected;
+    hasClientOwnAiKey && hasAnySocialNetworkConnected;
   const canUseDemoOrReady = hasAllMandatoryIntegrations || isDemoAccount;
   const shouldShowOnboardingGate =
     (!isDemoAccount &&
       user.role !== "SUPER_ADMIN" &&
-      (!hasClientOwnAiKey || !hasClientOwnR2 || holdingOnboardingGate)) ||
+      (!hasClientOwnAiKey || holdingOnboardingGate)) ||
     (user.role === "SUPER_ADMIN" && previewOnboardingGate);
 
   if (shouldShowOnboardingGate) {
@@ -6108,6 +6158,7 @@ export default function SaasAppPage() {
                   (clientTab === "brand" ||
                     clientTab === "integrations" ||
                     clientTab === "comment_automation" ||
+                    clientTab === "storage" ||
                     clientTab === "support")
                     ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm"
                     : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
@@ -6134,6 +6185,7 @@ export default function SaasAppPage() {
                       [
                         ["brand", "Identidade Visual"],
                         ["integrations", "Integrações"],
+                        ["storage", "Armazenamento"],
                         ["comment_automation", "Auto-DM (Comentários)"],
                         ["support", "Suporte"],
                       ] as Array<[ClientTab, string]>
@@ -6251,6 +6303,33 @@ export default function SaasAppPage() {
         )}
       </header>
 
+      {viewScope === "client" &&
+        !isDemoAccount &&
+        storageSummary &&
+        storageSummary.mode === "platform" &&
+        storageSummary.warning95 && (
+          <div className="w-full bg-rose-600 text-white shadow-sm">
+            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs md:px-8">
+              <p className="font-bold">
+                {storageSummary.overLimit
+                  ? `Armazenamento cheio (${(storageSummary.usedBytes / (1024 * 1024)).toFixed(1)} MB / ${storageSummary.totalLimitMb} MB — ${storageSummary.percentUsed}%): novos uploads e gerações estão bloqueados.`
+                  : `Atenção: seu armazenamento atingiu ${storageSummary.percentUsed}% (${(storageSummary.usedBytes / (1024 * 1024)).toFixed(1)} MB de ${storageSummary.totalLimitMb} MB).`}{" "}
+                <span className="font-normal opacity-95">
+                  Espaço adicional: R${" "}
+                  {storageSummary.extraPricePerGbBrl.toFixed(2).replace(".", ",")}/GB.
+                </span>
+              </p>
+              <button
+                type="button"
+                onClick={() => setClientTab("storage")}
+                className="shrink-0 rounded-lg bg-white px-3 py-1 text-[11px] font-extrabold text-rose-700 hover:bg-rose-50"
+              >
+                Gerenciar Armazenamento →
+              </button>
+            </div>
+          </div>
+        )}
+
       <main className="mx-auto w-full max-w-7xl space-y-6 px-4 pt-6 md:px-8">
         {isDemoAccount && (
           <div className="rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50 via-violet-50 to-cyan-50 p-4 text-xs text-indigo-950 shadow-sm">
@@ -6305,11 +6384,23 @@ export default function SaasAppPage() {
                       MRR Estimado (Ativas)
                     </p>
                     <p className="mt-2 text-3xl font-extrabold text-emerald-600">
-                      R$ {adminSnapshot.metrics.mrr_brl.toFixed(2)}
+                      R$ {adminSnapshot.metrics.mrr_brl.toFixed(2).replace(".", ",")}
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
                       {adminSnapshot.metrics.active_companies} empresas pagantes
                     </p>
+                    {(adminSnapshot.metrics.mrr_extra_storage_brl || 0) > 0 && (
+                      <p className="mt-1 text-[11px] font-semibold text-slate-600">
+                        Planos: R${" "}
+                        {(adminSnapshot.metrics.mrr_plan_brl ?? adminSnapshot.metrics.mrr_brl)
+                          .toFixed(2)
+                          .replace(".", ",")}{" "}
+                        + Adicional nuvem: R${" "}
+                        {(adminSnapshot.metrics.mrr_extra_storage_brl || 0)
+                          .toFixed(2)
+                          .replace(".", ",")}
+                      </p>
+                    )}
                   </div>
                   <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
                     <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -6878,6 +6969,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           setAdmCompEmail("");
                           setAdmCompPassword("");
                           setAdmCompStatus("ACTIVE");
+                          setAdmCompExtraStorageMb("0");
+                          setAdmCompPrevExtraStorageMb(0);
                         }}
                         className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
                       >
@@ -6939,6 +7032,182 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       required
                       className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                     />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600">
+                      Espaço Extra Contratado (MB)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={admCompExtraStorageMb}
+                      onChange={(e) => setAdmCompExtraStorageMb(e.target.value)}
+                      placeholder="0"
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                    />
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {(
+                        [
+                          [0, "0"],
+                          [500, "+500 MB (0,5 GB)"],
+                          [1000, "+1 GB (1000)"],
+                          [2000, "+2 GB (2000)"],
+                          [5000, "+5 GB (5000)"],
+                        ] as const
+                      ).map(([mb, label]) => (
+                        <button
+                          key={mb}
+                          type="button"
+                          onClick={() => setAdmCompExtraStorageMb(String(mb))}
+                          className={`rounded-md border px-2 py-0.5 text-[10px] font-bold transition ${
+                            Number(admCompExtraStorageMb || 0) === mb
+                              ? "border-indigo-600 bg-indigo-600 text-white"
+                              : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {(() => {
+                      const selPlan = adminSnapshot.plans.find(
+                        (p) => p.id === admCompPlanId
+                      );
+                      const planVal = Number(selPlan?.price_brl || 0);
+                      const extraMb = Math.max(
+                        0,
+                        Math.round(Number(admCompExtraStorageMb) || 0)
+                      );
+                      const pricePerGb = Math.max(
+                        0,
+                        Number(selPlan?.extra_storage_price_per_gb_brl ?? 9.9)
+                      );
+                      const billing = calculateExtraStorageBilling({
+                        extraStorageMb: extraMb,
+                        previousExtraStorageMb: admCompId
+                          ? admCompPrevExtraStorageMb
+                          : undefined,
+                        pricePerGbBrl: pricePerGb,
+                        expiresAt: admCompExpires,
+                      });
+                      const extraVal = billing.extraMonthlyBrl;
+                      const totalVal = Number((planVal + extraVal).toFixed(2));
+                      const totalFirstMonthVal = billing.isProrated
+                        ? Number(
+                            (planVal + billing.proratedFirstMonthBrl).toFixed(2)
+                          )
+                        : totalVal;
+                      const dueLabel = admCompExpires
+                        ? admCompExpires.split("-").reverse().join("/")
+                        : "—";
+                      const formatMbLabel = (mb: number) =>
+                        mb >= 1000
+                          ? `${(mb / 1000).toFixed(mb % 1000 === 0 ? 0 : 1).replace(".", ",")} GB`
+                          : `${mb} MB`;
+                      const fmtBrl = (v: number) =>
+                        Number(v || 0).toLocaleString("pt-BR", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        });
+                      return extraMb > 0 && billing.isProrated ? (
+                        <div className="mt-2 space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/50 p-2.5 text-[11px] text-slate-700">
+                          <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50/80 p-2">
+                            <p className="text-[10px] font-extrabold uppercase tracking-wide text-amber-900">
+                              1º Vencimento (proporcional —{" "}
+                              {billing.proratedDays} dias até {dueLabel})
+                            </p>
+                            <div className="flex items-center justify-between gap-2">
+                              <span>Plano ({selPlan?.name || "—"}):</span>
+                              <strong className="shrink-0 text-slate-900">
+                                R$ {fmtBrl(planVal)}
+                              </strong>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-amber-900">
+                                Adicional proporcional ({billing.proratedDays}d):
+                              </span>
+                              <strong className="shrink-0 text-amber-950">
+                                R$ {fmtBrl(billing.proratedFirstMonthBrl)}
+                              </strong>
+                            </div>
+                            {admCompPrevExtraStorageMb > 0 &&
+                              billing.deltaExtraMb > 0 && (
+                                <div className="flex items-center justify-between gap-2 border-t border-amber-200/70 pt-1 text-[10px] text-amber-800">
+                                  <span>
+                                    Só diferença do aumento (+
+                                    {formatMbLabel(billing.deltaExtraMb)}):
+                                  </span>
+                                  <strong className="shrink-0 text-amber-950">
+                                    R$ {fmtBrl(billing.proratedDeltaBrl)}
+                                  </strong>
+                                </div>
+                              )}
+                            <div className="flex items-center justify-between gap-2 border-t border-amber-200 pt-1 text-xs">
+                              <span className="font-extrabold text-amber-950">
+                                Total 1º vencimento:
+                              </span>
+                              <span className="shrink-0 font-extrabold text-emerald-700">
+                                R$ {fmtBrl(totalFirstMonthVal)}{" "}
+                                <span className="text-[10px] font-semibold text-slate-500">
+                                  • Venc.: {dueLabel}
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-0.5 px-1 text-[10px] text-slate-600">
+                            <p className="font-extrabold uppercase tracking-wide text-indigo-900">
+                              Próximos meses (renovação cheia)
+                            </p>
+                            <p>
+                              Plano R$ {fmtBrl(planVal)} + Adicional (
+                              {formatMbLabel(extraMb)}) R$ {fmtBrl(extraVal)} ={" "}
+                              <strong className="text-slate-900">
+                                R$ {fmtBrl(totalVal)}/mês
+                              </strong>
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-2 space-y-1 rounded-xl border border-indigo-100 bg-indigo-50/50 p-2.5 text-[11px] text-slate-700">
+                          <div className="flex items-center justify-between">
+                            <span>Plano ({selPlan?.name || "—"}):</span>
+                            <strong className="text-slate-900">
+                              R$ {fmtBrl(planVal)}
+                            </strong>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span>Adicional ({formatMbLabel(extraMb)}):</span>
+                            <strong
+                              className={
+                                extraVal > 0 ? "text-cyan-800" : "text-slate-500"
+                              }
+                            >
+                              R$ {fmtBrl(extraVal)}
+                            </strong>
+                          </div>
+                          {extraMb > 0 && (
+                            <p className="text-[10px] text-amber-800">
+                              {billing.daysUntilDue >= 30
+                                ? `Vence em ${billing.daysUntilDue} dias — aplica valor cheio.`
+                                : "Plano já vencido ou vence hoje — aplica valor cheio."}
+                            </p>
+                          )}
+                          <div className="flex items-center justify-between border-t border-indigo-200/70 pt-1 text-xs">
+                            <span className="font-extrabold text-indigo-950">
+                              Total mensal:
+                            </span>
+                            <span className="font-extrabold text-emerald-700">
+                              R$ {fmtBrl(totalVal)}/mês{" "}
+                              <span className="text-[10px] font-semibold text-slate-500">
+                                • Venc.: {dueLabel}
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div className="border-t border-slate-100 pt-3">
                     <p className="mb-2 text-xs font-bold text-indigo-700">
@@ -7021,12 +7290,89 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             </span>
                           </div>
                           <p className="mt-1 text-xs text-slate-600">
-                            Plano: <strong>{c.plan_name}</strong> • Uso:{" "}
-                            {c.posts_used_month}/{c.plan_limit} posts/mês • Vence em{" "}
-                            {new Date(c.expires_at).toLocaleDateString("pt-BR")}{" "}
-                            • Assuntos: {c.topics_count}/
-                            {c.plan_max_topics ?? 15}
+                            Uso: {c.posts_used_month}/{c.plan_limit} posts/mês •
+                            Assuntos: {c.topics_count}/{c.plan_max_topics ?? 15}
                           </p>
+                          {(() => {
+                            const fmtBrl = (v: number) =>
+                              Number(v || 0).toLocaleString("pt-BR", {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              });
+                            const extraMb = Number(c.extra_storage_mb || 0);
+                            const daysUntilDue = Number(c.days_until_due ?? 0);
+                            const isProratedCard =
+                              extraMb > 0 &&
+                              (Boolean(c.extra_storage_is_prorated) ||
+                                (daysUntilDue >= 1 && daysUntilDue < 30));
+                            const totalFirstMonth = Number(
+                              c.total_first_month_brl ??
+                                Number(c.plan_price || 0) +
+                                  Number(c.extra_storage_prorated_brl || 0)
+                            );
+                            const totalMonthly = Number(
+                              c.total_monthly_brl ?? c.plan_price ?? 0
+                            );
+                            const dueStr = new Date(
+                              c.expires_at
+                            ).toLocaleDateString("pt-BR");
+                            return isProratedCard ? (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700">
+                                <span>
+                                  Plano (<strong>{c.plan_name}</strong>):{" "}
+                                  <strong>R$ {fmtBrl(c.plan_price)}</strong>
+                                </span>
+                                <span className="text-slate-300">•</span>
+                                <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                  Adicional 1º mês ({daysUntilDue}d): R${" "}
+                                  {fmtBrl(Number(c.extra_storage_prorated_brl || 0))}
+                                </span>
+                                <span className="text-slate-300">•</span>
+                                <span className="font-extrabold text-emerald-700">
+                                  Total 1º venc.: R$ {fmtBrl(totalFirstMonth)}
+                                </span>
+                                <span className="text-slate-300">•</span>
+                                <span className="font-semibold text-slate-600">
+                                  Vence em {dueStr}
+                                </span>
+                                <span className="w-full text-[10px] text-slate-500">
+                                  Próximos meses: R$ {fmtBrl(totalMonthly)}/mês
+                                  (+{extraMb} MB = R${" "}
+                                  {fmtBrl(Number(c.extra_storage_cost_brl || 0))})
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700">
+                                <span>
+                                  Plano (<strong>{c.plan_name}</strong>):{" "}
+                                  <strong>R$ {fmtBrl(c.plan_price)}</strong>
+                                </span>
+                                {extraMb > 0 && (
+                                  <>
+                                    <span className="text-slate-300">•</span>
+                                    <span className="text-cyan-800">
+                                      Adicional (+{extraMb} MB):{" "}
+                                      <strong>
+                                        R${" "}
+                                        {fmtBrl(
+                                          Number(c.extra_storage_cost_brl || 0)
+                                        )}
+                                      </strong>
+                                      /mês
+                                    </span>
+                                  </>
+                                )}
+                                <span className="text-slate-300">•</span>
+                                <span className="font-extrabold text-emerald-700">
+                                  Total: R$ {fmtBrl(totalMonthly)}/mês
+                                </span>
+                                <span className="text-slate-300">•</span>
+                                <span className="font-semibold text-slate-600">
+                                  Vence em {dueStr}
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         <div className="flex flex-wrap gap-2">
@@ -7051,6 +7397,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               setAdmCompExpires(
                                 (c.expires_at || "").slice(0, 10) ||
                                   admCompExpires
+                              );
+                              setAdmCompExtraStorageMb(
+                                String(c.extra_storage_mb ?? 0)
+                              );
+                              setAdmCompPrevExtraStorageMb(
+                                Number(c.extra_storage_mb ?? 0)
                               );
                               setAdmCompEmail("");
                               setAdmCompPassword("");
@@ -7104,6 +7456,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         price_brl: 197,
                         max_posts_month: 20,
                         max_topics: 10,
+                        max_storage_mb: 500,
+                        extra_storage_price_per_gb_brl: 9.9,
                         allow_carousel: true,
                         allow_ai_photo: false,
                         allow_multi_ai: false,
@@ -7227,6 +7581,66 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             </button>
                           ))}
                         </div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600">
+                          Armazenamento incluso (MB)
+                        </label>
+                        <input
+                          type="number"
+                          min={50}
+                          value={planDraft.max_storage_mb ?? 500}
+                          onChange={(e) =>
+                            setPlanDraft({
+                              ...planDraft,
+                              max_storage_mb: Number(e.target.value),
+                            })
+                          }
+                          className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                        />
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {([100, 300, 500, 1000, 2000] as const).map((mb) => (
+                            <button
+                              key={mb}
+                              type="button"
+                              onClick={() =>
+                                setPlanDraft({
+                                  ...planDraft,
+                                  max_storage_mb: mb,
+                                })
+                              }
+                              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold transition ${
+                                (planDraft.max_storage_mb ?? 500) === mb
+                                  ? "border-indigo-600 bg-indigo-600 text-white"
+                                  : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                              }`}
+                            >
+                              {mb >= 1000 ? `${mb / 1000} GB` : `${mb} MB`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600">
+                          Valor por GB extra (R$)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={planDraft.extra_storage_price_per_gb_brl ?? 9.9}
+                          onChange={(e) =>
+                            setPlanDraft({
+                              ...planDraft,
+                              extra_storage_price_per_gb_brl: Number(
+                                e.target.value
+                              ),
+                            })
+                          }
+                          className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                        />
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -7414,6 +7828,71 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                 </button>
                               ))}
                             </div>
+                            <div className="grid grid-cols-2 gap-2 pt-1">
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-600">
+                                  Nuvem (MB)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={50}
+                                  value={planDraft.max_storage_mb ?? 500}
+                                  onChange={(e) =>
+                                    setPlanDraft({
+                                      ...planDraft,
+                                      max_storage_mb: Number(e.target.value),
+                                    })
+                                  }
+                                  className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-600">
+                                  GB extra (R$)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  value={
+                                    planDraft.extra_storage_price_per_gb_brl ??
+                                    9.9
+                                  }
+                                  onChange={(e) =>
+                                    setPlanDraft({
+                                      ...planDraft,
+                                      extra_storage_price_per_gb_brl: Number(
+                                        e.target.value
+                                      ),
+                                    })
+                                  }
+                                  className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                                />
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {([100, 300, 500, 1000, 2000] as const).map(
+                                (mb) => (
+                                  <button
+                                    key={mb}
+                                    type="button"
+                                    onClick={() =>
+                                      setPlanDraft({
+                                        ...planDraft,
+                                        max_storage_mb: mb,
+                                      })
+                                    }
+                                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold transition ${
+                                      (planDraft.max_storage_mb ?? 500) === mb
+                                        ? "border-indigo-600 bg-indigo-600 text-white"
+                                        : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    {mb >= 1000 ? `${mb / 1000} GB` : `${mb} MB`}
+                                  </button>
+                                )
+                              )}
+                            </div>
                             <div className="space-y-1.5 pt-1">
                               {(
                                 [
@@ -7499,6 +7978,21 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                     {p.max_topics >= 999
                                       ? "Ilimitado (999)"
                                       : `Até ${p.max_topics}`}
+                                  </strong>
+                                </li>
+                                <li className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                                  <span>Nuvem inclusa:</span>
+                                  <strong className="text-slate-900">
+                                    {p.max_storage_mb ?? 500} MB
+                                    <span className="ml-1 font-normal text-slate-500">
+                                      (+R${" "}
+                                      {Number(
+                                        p.extra_storage_price_per_gb_brl ?? 9.9
+                                      )
+                                        .toFixed(2)
+                                        .replace(".", ",")}
+                                      /GB)
+                                    </span>
                                   </strong>
                                 </li>
                                 {(
@@ -9971,7 +10465,6 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           {!hasClientOwnAiKey
                             ? "sua Chave de IA, "
                             : ""}
-                          {!hasClientOwnR2 ? "seu Cloudflare R2 próprio, " : ""}
                           {!hasAnySocialNetworkConnected
                             ? "pelo menos 1 rede social (Instagram/Facebook ou TikTok)"
                             : ""}
@@ -10703,7 +11196,6 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           <strong>Integrações obrigatórias pendentes:</strong>{" "}
                           conecte{" "}
                           {!hasClientOwnAiKey ? "sua Chave de IA, " : ""}
-                          {!hasClientOwnR2 ? "seu Cloudflare R2 próprio, " : ""}
                           {!hasAnySocialNetworkConnected
                             ? "pelo menos 1 rede social (Instagram/Facebook ou TikTok)"
                             : ""}{" "}
@@ -12950,108 +13442,131 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     </div>
                   </div>
 
-                  {/* Armazenamento Cloudflare R2 */}
-                  <div className="space-y-3 rounded-xl border border-cyan-200 bg-cyan-50/40 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs font-extrabold uppercase tracking-wider text-cyan-900">
-                        Armazenamento Cloudflare R2 (Obrigatório • Próprio)
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <PdfGuideButton
-                          guide={INTEGRATION_GUIDES.cloudflare_r2}
-                          label="Passo a passo R2 (PDF)"
-                          tone="cyan"
-                          size="xs"
-                        />
+                  {/* Armazenamento em Nuvem (R2 Próprio visível apenas para Super Admin) */}
+                  {user.role === "SUPER_ADMIN" ? (
+                    <details className="rounded-xl border border-cyan-200 bg-cyan-50/40 p-4">
+                      <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-xs font-extrabold uppercase tracking-wider text-cyan-900">
+                        <span>
+                          Cloudflare R2 Próprio (Avançado • Somente Super Admin)
+                        </span>
                         <span
-                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${hasClientOwnR2
-                            ? "bg-emerald-100 text-emerald-800"
-                            : "bg-rose-100 text-rose-800"
-                            }`}
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold normal-case tracking-normal ${
+                            hasClientOwnR2
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-slate-200 text-slate-700"
+                          }`}
                         >
                           {hasClientOwnR2
-                            ? "R2 Próprio Conectado"
-                            : "Obrigatório • Pendente"}
+                            ? "R2 Próprio Ativo"
+                            : "Usando Nuvem PilotFlow"}
                         </span>
+                      </summary>
+                      <div className="mt-3 space-y-3">
+                        <div className="flex justify-end">
+                          <PdfGuideButton
+                            guide={INTEGRATION_GUIDES.cloudflare_r2}
+                            label="Passo a passo R2 (PDF)"
+                            tone="cyan"
+                            size="xs"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700">
+                              ID da Conta (R2_ACCOUNT_ID)
+                            </label>
+                            <input
+                              value={integR2AccountId}
+                              onChange={(e) => setIntegR2AccountId(e.target.value)}
+                              placeholder="Ex: a1b2c3d4..."
+                              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700">
+                              Nome do Bucket (R2_BUCKET_NAME)
+                            </label>
+                            <input
+                              value={integR2Bucket}
+                              onChange={(e) => setIntegR2Bucket(e.target.value)}
+                              placeholder="Ex: minha-loja-media"
+                              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700">
+                            URL Pública (R2_PUBLIC_URL)
+                          </label>
+                          <input
+                            value={integR2PublicUrl}
+                            onChange={(e) => setIntegR2PublicUrl(e.target.value)}
+                            placeholder="Ex: https://pub-xxxx.r2.dev"
+                            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700">
+                              ID da Chave de Acesso{" "}
+                              {workspace.integrations.has_r2_access_key && (
+                                <span className="font-mono text-emerald-700">
+                                  ({workspace.integrations.r2_access_key_mask})
+                                </span>
+                              )}
+                            </label>
+                            <input
+                              type="password"
+                              value={integR2AccessKey}
+                              onChange={(e) => setIntegR2AccessKey(e.target.value)}
+                              placeholder="Cole p/ salvar ou substituir..."
+                              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700">
+                              Chave de Acesso Secreta{" "}
+                              {workspace.integrations.has_r2_secret_key && (
+                                <span className="font-mono text-emerald-700">
+                                  ({workspace.integrations.r2_secret_key_mask})
+                                </span>
+                              )}
+                            </label>
+                            <input
+                              type="password"
+                              value={integR2SecretKey}
+                              onChange={(e) => setIntegR2SecretKey(e.target.value)}
+                              placeholder="Cole p/ salvar ou substituir..."
+                              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                            />
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-cyan-900/90">
+                          Visível apenas para Super Admin: deixe vazio para usar
+                          o armazenamento em nuvem do PilotFlow com cota por
+                          plano.
+                        </p>
                       </div>
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    </details>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
                       <div>
-                        <label className="block text-[11px] font-bold text-slate-700">
-                          ID da Conta (R2_ACCOUNT_ID)
-                        </label>
-                        <input
-                          value={integR2AccountId}
-                          onChange={(e) => setIntegR2AccountId(e.target.value)}
-                          placeholder="Ex: a1b2c3d4..."
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                        />
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-900">
+                          Armazenamento em Nuvem PilotFlow
+                        </p>
+                        <p className="mt-1 text-xs text-emerald-800">
+                          Ativo automaticamente ({(workspace.plan.max_storage_mb ?? 500) + Number(workspace.company.extra_storage_mb ?? 0)} MB disponíveis nesta empresa).
+                        </p>
                       </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700">
-                          Nome do Bucket (R2_BUCKET_NAME)
-                        </label>
-                        <input
-                          value={integR2Bucket}
-                          onChange={(e) => setIntegR2Bucket(e.target.value)}
-                          placeholder="Ex: minha-loja-media"
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                        />
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setClientTab("storage")}
+                        className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                      >
+                        Gerenciar Armazenamento →
+                      </button>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700">
-                        URL Pública (R2_PUBLIC_URL)
-                      </label>
-                      <input
-                        value={integR2PublicUrl}
-                        onChange={(e) => setIntegR2PublicUrl(e.target.value)}
-                        placeholder="Ex: https://pub-xxxx.r2.dev"
-                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                      />
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700">
-                          ID da Chave de Acesso{" "}
-                          {workspace.integrations.has_r2_access_key && (
-                            <span className="font-mono text-emerald-700">
-                              ({workspace.integrations.r2_access_key_mask})
-                            </span>
-                          )}
-                        </label>
-                        <input
-                          type="password"
-                          value={integR2AccessKey}
-                          onChange={(e) => setIntegR2AccessKey(e.target.value)}
-                          placeholder="Cole p/ salvar ou substituir..."
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700">
-                          Chave de Acesso Secreta{" "}
-                          {workspace.integrations.has_r2_secret_key && (
-                            <span className="font-mono text-emerald-700">
-                              ({workspace.integrations.r2_secret_key_mask})
-                            </span>
-                          )}
-                        </label>
-                        <input
-                          type="password"
-                          value={integR2SecretKey}
-                          onChange={(e) => setIntegR2SecretKey(e.target.value)}
-                          placeholder="Cole p/ salvar ou substituir..."
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                        />
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-cyan-900/90">
-                      Obrigatório: todas as artes, fotos e vídeos MP4 são
-                      salvos exclusivamente no seu próprio bucket R2 (10 GB/mês
-                      grátis na Cloudflare).
-                    </p>
-                  </div>
+                  )}
 
                   <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -13746,6 +14261,17 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                 onLogsViewed={(latestIso) =>
                   markCommentsSeen(workspace.company.id, latestIso)
                 }
+                onNotice={(notice) => setGlobalNotice(notice)}
+              />
+            )}
+
+            {/* ---------- CONFIGURAÇÕES: ARMAZENAMENTO ---------- */}
+            {effectiveClientTab === "storage" && (
+              <StorageManagerPanel
+                companyId={workspace.company.id}
+                companyName={workspace.company.name}
+                isDemoAccount={isDemoAccount}
+                onSummaryUpdated={(s) => setStorageSummary(s)}
                 onNotice={(notice) => setGlobalNotice(notice)}
               />
             )}

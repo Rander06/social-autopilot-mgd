@@ -28,6 +28,11 @@ import {
   MGD_SOURCE_COMPANY_ID,
 } from "./demo-mode";
 import {
+  listCompanyR2Objects,
+  resolveEffectiveR2Config,
+} from "./ai-engine";
+import { calculateExtraStorageBilling } from "./storage-billing";
+import {
   AdAccountConfig,
   AdCampaignAdRecord,
   AdCampaignRecord,
@@ -48,11 +53,14 @@ import {
   CompanyIntegrations,
   CompanyIntegrationsPublic,
   CompanyStatus,
+  CompanyStorageSummary,
   ImprovementTip,
   ImprovementTipStatus,
   Plan,
   PostHistoryItem,
   PublishTargets,
+  StorageObjectCategory,
+  StorageObjectItem,
   Topic,
   TopicCategory,
   TopicPhoto,
@@ -93,6 +101,8 @@ const DEFAULT_PLANS: Plan[] = [
     price_brl: 147,
     max_posts_month: 12,
     max_topics: 3,
+    max_storage_mb: 500,
+    extra_storage_price_per_gb_brl: 9.9,
     allow_carousel: false,
     allow_ai_photo: false,
     allow_multi_ai: false,
@@ -105,6 +115,8 @@ const DEFAULT_PLANS: Plan[] = [
     price_brl: 297,
     max_posts_month: 30,
     max_topics: 15,
+    max_storage_mb: 500,
+    extra_storage_price_per_gb_brl: 9.9,
     allow_carousel: true,
     allow_ai_photo: true,
     allow_multi_ai: true,
@@ -117,6 +129,8 @@ const DEFAULT_PLANS: Plan[] = [
     price_brl: 597,
     max_posts_month: 999,
     max_topics: 999,
+    max_storage_mb: 500,
+    extra_storage_price_per_gb_brl: 9.9,
     allow_carousel: true,
     allow_ai_photo: true,
     allow_multi_ai: true,
@@ -128,12 +142,22 @@ const DEFAULT_PLANS: Plan[] = [
 function normalizePlanRow(p: Plan): Plan {
   const defaultTopics =
     p.id === "plan-starter" ? 3 : p.id === "plan-agency" ? 999 : 15;
+  const rawStorageMb = Number(p.max_storage_mb);
+  const rawExtraPrice = Number(p.extra_storage_price_per_gb_brl);
   return {
     ...p,
     max_topics:
       typeof p.max_topics === "number" && Number.isFinite(p.max_topics) && p.max_topics > 0
         ? Math.round(p.max_topics)
         : defaultTopics,
+    max_storage_mb:
+      Number.isFinite(rawStorageMb) && rawStorageMb > 0
+        ? Math.round(rawStorageMb)
+        : 500,
+    extra_storage_price_per_gb_brl:
+      Number.isFinite(rawExtraPrice) && rawExtraPrice >= 0
+        ? Number(rawExtraPrice.toFixed(2))
+        : 9.9,
     allow_carousel: Boolean(p.allow_carousel),
     allow_ai_photo: Boolean(p.allow_ai_photo),
     allow_multi_ai: Boolean(p.allow_multi_ai),
@@ -2496,12 +2520,35 @@ export async function getSuperAdminSnapshot() {
       const integ = await getCompanyIntegrations(c.id);
       const topics = await listTopicsByCompany(c.id);
       const plan = plans.find((p) => p.id === c.plan_id) || plans[0];
+      const planPrice = Number(plan?.price_brl || 0);
+      const extraMb = Math.max(0, Math.round(Number(c.extra_storage_mb ?? 0) || 0));
+      const extraPricePerGb = Math.max(
+        0,
+        Number(plan?.extra_storage_price_per_gb_brl ?? 9.9)
+      );
+      const billing = calculateExtraStorageBilling({
+        extraStorageMb: extraMb,
+        pricePerGbBrl: extraPricePerGb,
+        expiresAt: c.expires_at,
+      });
+      const extraStorageCostBrl = billing.extraMonthlyBrl;
+      const totalMonthlyBrl = Number((planPrice + extraStorageCostBrl).toFixed(2));
+      const totalFirstMonthBrl = billing.isProrated
+        ? Number((planPrice + billing.proratedFirstMonthBrl).toFixed(2))
+        : totalMonthlyBrl;
       return {
         ...c,
         plan_name: plan?.name || c.plan_id,
-        plan_price: plan?.price_brl || 0,
+        plan_price: planPrice,
         plan_limit: plan?.max_posts_month || 12,
         plan_max_topics: plan?.max_topics || 15,
+        extra_storage_price_per_gb_brl: extraPricePerGb,
+        extra_storage_cost_brl: extraStorageCostBrl,
+        extra_storage_prorated_brl: billing.proratedFirstMonthBrl,
+        extra_storage_is_prorated: billing.isProrated,
+        days_until_due: billing.daysUntilDue,
+        total_first_month_brl: totalFirstMonthBrl,
+        total_monthly_brl: totalMonthlyBrl,
         topics_count: topics.length,
         integrations: toPublicIntegrations(integ),
       };
@@ -2513,20 +2560,33 @@ export async function getSuperAdminSnapshot() {
     return u;
   });
 
-  const activeMrr = enrichedCompanies
-    .filter((c) => c.status === "ACTIVE")
-    .reduce((sum, c) => sum + Number(c.plan_price || 0), 0);
+  const activeCompaniesList = enrichedCompanies.filter(
+    (c) => c.status === "ACTIVE"
+  );
+  const mrrPlan = Number(
+    activeCompaniesList
+      .reduce((sum, c) => sum + Number(c.plan_price || 0), 0)
+      .toFixed(2)
+  );
+  const mrrExtraStorage = Number(
+    activeCompaniesList
+      .reduce((sum, c) => sum + Number(c.extra_storage_cost_brl || 0), 0)
+      .toFixed(2)
+  );
+  const activeMrr = Number((mrrPlan + mrrExtraStorage).toFixed(2));
 
   return {
     database_mode: getDatabaseMode(),
     reels_renderer_ready: Boolean(process.env.REELS_RENDER_WORKER_URL?.trim()),
     metrics: {
       total_companies: companies.length,
-      active_companies: companies.filter((c) => c.status === "ACTIVE").length,
+      active_companies: activeCompaniesList.length,
       trial_companies: companies.filter((c) => c.status === "TRIAL").length,
       blocked_or_due: companies.filter(
         (c) => c.status === "BLOCKED" || c.status === "PAST_DUE"
       ).length,
+      mrr_plan_brl: mrrPlan,
+      mrr_extra_storage_brl: mrrExtraStorage,
       mrr_brl: activeMrr,
       total_posts_month: companies.reduce(
         (sum, c) => sum + (c.posts_used_month || 0),
@@ -3646,6 +3706,7 @@ export async function createOrUpdateCompanyByAdmin(input: {
   admin_email?: string;
   admin_password?: string;
   reset_usage?: boolean;
+  extra_storage_mb?: number;
 }) {
   const existing = input.id ? await getCompanyById(input.id) : null;
   const nowIso = new Date().toISOString();
@@ -3656,6 +3717,11 @@ export async function createOrUpdateCompanyByAdmin(input: {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 
+  const nextExtraStorageMb =
+    input.extra_storage_mb !== undefined
+      ? Math.max(0, Math.round(Number(input.extra_storage_mb) || 0))
+      : Math.max(0, Math.round(Number(existing?.extra_storage_mb ?? 0)));
+
   const company: Company = {
     id: existing?.id || generateId("comp"),
     name: input.name.trim(),
@@ -3664,17 +3730,38 @@ export async function createOrUpdateCompanyByAdmin(input: {
     status: input.status,
     expires_at: input.expires_at,
     posts_used_month: input.reset_usage ? 0 : existing?.posts_used_month ?? 0,
+    extra_storage_mb: nextExtraStorageMb,
     owner_name: input.owner_name ?? existing?.owner_name ?? "",
     owner_whatsapp: input.owner_whatsapp ?? existing?.owner_whatsapp ?? "",
     created_at: existing?.created_at || nowIso,
   };
 
   if (isSupabaseConfigured()) {
-    await sbRequest("companies?on_conflict=id", {
-      method: "POST",
-      headers: { Prefer: "resolution=merge-duplicates" },
-      body: JSON.stringify(company),
-    });
+    try {
+      await sbRequest("companies?on_conflict=id", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates" },
+        body: JSON.stringify(company),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/extra_storage_mb/i.test(msg)) {
+        if (nextExtraStorageMb > 0) {
+          throw new Error(
+            "Falta criar a coluna extra_storage_mb no Supabase. Rode no SQL Editor o arquivo supabase/migration_storage_quota.sql."
+          );
+        }
+        const fallbackCompany = { ...company };
+        delete fallbackCompany.extra_storage_mb;
+        await sbRequest("companies?on_conflict=id", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates" },
+          body: JSON.stringify(fallbackCompany),
+        });
+      } else {
+        throw err;
+      }
+    }
   } else {
     const mem = getMemDb();
     const idx = mem.companies.findIndex((c) => c.id === company.id);
@@ -3783,6 +3870,11 @@ export async function updatePlanByAdmin(plan: Plan): Promise<Plan> {
           "Falta criar a coluna max_topics no Supabase. Rode no SQL Editor: alter table public.plans add column if not exists max_topics integer not null default 15;"
         );
       }
+      if (/max_storage_mb|extra_storage_price_per_gb_brl/i.test(msg)) {
+        throw new Error(
+          "Faltam as colunas de armazenamento no Supabase. Rode no SQL Editor o arquivo supabase/migration_storage_quota.sql."
+        );
+      }
       throw err;
     }
   } else {
@@ -3800,6 +3892,8 @@ export async function updatePlanByAdmin(plan: Plan): Promise<Plan> {
       price_brl: normalized.price_brl,
       max_posts_month: normalized.max_posts_month,
       max_topics: normalized.max_topics,
+      max_storage_mb: normalized.max_storage_mb,
+      extra_storage_price_per_gb_brl: normalized.extra_storage_price_per_gb_brl,
       allow_carousel: normalized.allow_carousel,
       allow_ai_photo: normalized.allow_ai_photo,
       allow_multi_ai: normalized.allow_multi_ai,
@@ -3809,6 +3903,228 @@ export async function updatePlanByAdmin(plan: Plan): Promise<Plan> {
   });
 
   return normalized;
+}
+
+function classifyStorageKey(key: string): StorageObjectCategory {
+  const lower = key.toLowerCase();
+  if (lower.includes("/brand/")) return "BRAND_LOGOS";
+  if (lower.includes("/stories-916/")) return "STORIES";
+  if (lower.includes("/reels/") || lower.endsWith(".mp4") || lower.endsWith(".mov")) {
+    return "REELS_VIDEOS";
+  }
+  if (lower.includes("/originals/") || lower.includes("/photos/")) {
+    return "TOPIC_PHOTOS";
+  }
+  if (
+    lower.includes("/posts/") ||
+    lower.includes("/ai-creatives/") ||
+    lower.includes("/enhanced/")
+  ) {
+    return "POSTS_CREATIVES";
+  }
+  return "OTHER";
+}
+
+function emptyStorageByCategory(): Record<
+  StorageObjectCategory,
+  { count: number; bytes: number }
+> {
+  return {
+    TOPIC_PHOTOS: { count: 0, bytes: 0 },
+    POSTS_CREATIVES: { count: 0, bytes: 0 },
+    STORIES: { count: 0, bytes: 0 },
+    REELS_VIDEOS: { count: 0, bytes: 0 },
+    BRAND_LOGOS: { count: 0, bytes: 0 },
+    OTHER: { count: 0, bytes: 0 },
+  };
+}
+
+export async function getCompanyStorageSnapshot(
+  companyId: string,
+  includeFiles = false
+): Promise<{
+  summary: CompanyStorageSummary;
+  files: StorageObjectItem[];
+}> {
+  const [company, plans, secrets] = await Promise.all([
+    getCompanyById(companyId),
+    listPlans(),
+    getCompanySecrets(companyId),
+  ]);
+  if (!company) {
+    throw new Error("Empresa não encontrada.");
+  }
+  const plan = plans.find((p) => p.id === company.plan_id) || plans[0];
+  const planStorageMb = Math.max(
+    1,
+    Math.round(Number(plan?.max_storage_mb ?? 500) || 500)
+  );
+  const extraStorageMb = Math.max(
+    0,
+    Math.round(Number(company.extra_storage_mb ?? 0) || 0)
+  );
+  const extraPricePerGbBrl = Math.max(
+    0,
+    Number(
+      Number(plan?.extra_storage_price_per_gb_brl ?? 9.9).toFixed(2)
+    ) || 0
+  );
+  const totalLimitMb = planStorageMb + extraStorageMb;
+  const limitBytes = totalLimitMb * 1024 * 1024;
+
+  let mode: "platform" | "custom" = "platform";
+  try {
+    mode = resolveEffectiveR2Config(secrets.r2_config).mode;
+  } catch {
+    const emptySummary: CompanyStorageSummary = {
+      mode: "platform",
+      usedBytes: 0,
+      limitBytes,
+      planStorageMb,
+      extraStorageMb,
+      totalLimitMb,
+      extraPricePerGbBrl,
+      percentUsed: 0,
+      overLimit: false,
+      warning95: false,
+      fileCount: 0,
+      byCategory: emptyStorageByCategory(),
+    };
+    return { summary: emptySummary, files: [] };
+  }
+
+  const listed = await listCompanyR2Objects({
+    companyId,
+    r2Config: secrets.r2_config,
+  });
+
+  const byCategory = emptyStorageByCategory();
+  let usedBytes = 0;
+  for (const item of listed.items) {
+    const cat = classifyStorageKey(item.key);
+    byCategory[cat].count += 1;
+    byCategory[cat].bytes += item.sizeBytes;
+    usedBytes += item.sizeBytes;
+  }
+
+  const percentUsed =
+    limitBytes > 0
+      ? Math.min(999, Number(((usedBytes / limitBytes) * 100).toFixed(1)))
+      : 0;
+  const summary: CompanyStorageSummary = {
+    mode: listed.mode || mode,
+    usedBytes,
+    limitBytes,
+    planStorageMb,
+    extraStorageMb,
+    totalLimitMb,
+    extraPricePerGbBrl,
+    percentUsed,
+    overLimit: listed.mode === "platform" && usedBytes >= limitBytes,
+    warning95: listed.mode === "platform" && percentUsed >= 95,
+    fileCount: listed.items.length,
+    byCategory,
+  };
+
+  if (!includeFiles) {
+    return { summary, files: [] };
+  }
+
+  const [photos, posts, brand] = await Promise.all([
+    listPhotosByCompany(companyId).catch(() => []),
+    listPostsHistory(companyId, 500).catch(() => []),
+    getBrandSettings(companyId).catch(() => null),
+  ]);
+
+  const logoUrls = new Set(
+    [brand?.logo_url, brand?.logo_dark_url]
+      .filter((u): u is string => typeof u === "string" && u.trim().length > 0)
+      .map((u) => u.trim())
+  );
+  const activePhotoUrls = new Set<string>();
+  for (const ph of photos) {
+    if (ph.original_url) activePhotoUrls.add(ph.original_url.trim());
+    if (ph.enhanced_url) activePhotoUrls.add(ph.enhanced_url.trim());
+  }
+
+  const draftMediaUrls = new Set<string>();
+  const publishedMediaDateMap = new Map<string, string>();
+  for (const p of posts) {
+    const mediaUrls = [
+      ...(Array.isArray(p.image_urls_json) ? p.image_urls_json : []),
+      ...(Array.isArray(p.story_image_urls_json) ? p.story_image_urls_json : []),
+    ].filter((u): u is string => typeof u === "string" && u.trim().length > 0);
+    if (p.status === "PUBLISHED") {
+      for (const u of mediaUrls) {
+        const clean = u.trim();
+        const prev = publishedMediaDateMap.get(clean);
+        if (!prev || (p.created_at && p.created_at > prev)) {
+          publishedMediaDateMap.set(clean, p.created_at || "");
+        }
+      }
+    } else {
+      for (const u of mediaUrls) {
+        draftMediaUrls.add(u.trim());
+      }
+    }
+  }
+
+  const files: StorageObjectItem[] = listed.items
+    .map((item) => {
+      const category = classifyStorageKey(item.key);
+      const cleanUrl = item.url.trim();
+      let inUse = false;
+      let inUseReason: string | null = null;
+      if (category === "BRAND_LOGOS" || logoUrls.has(cleanUrl)) {
+        inUse = true;
+        inUseReason = "Logomarca";
+      } else if (activePhotoUrls.has(cleanUrl)) {
+        inUse = true;
+        inUseReason = "Foto em Assunto";
+      } else if (draftMediaUrls.has(cleanUrl)) {
+        inUse = true;
+        inUseReason = "Rascunho pendente";
+      }
+      const postCreatedAt = publishedMediaDateMap.get(cleanUrl) || null;
+      const isPublishedPostMedia = Boolean(postCreatedAt) && !inUse;
+
+      return {
+        key: item.key,
+        url: item.url,
+        sizeBytes: item.sizeBytes,
+        lastModified: item.lastModified,
+        category,
+        inUse,
+        inUseReason,
+        isPublishedPostMedia,
+        postCreatedAt,
+      };
+    })
+    .sort((a, b) => {
+      const ta = a.lastModified ? new Date(a.lastModified).getTime() : 0;
+      const tb = b.lastModified ? new Date(b.lastModified).getTime() : 0;
+      return tb - ta;
+    });
+
+  return { summary, files };
+}
+
+export async function assertCompanyStorageQuota(
+  companyId: string,
+  incomingBytes = 0
+): Promise<void> {
+  const { summary } = await getCompanyStorageSnapshot(companyId, false);
+  if (summary.mode !== "platform") return;
+  const projected = summary.usedBytes + Math.max(0, incomingBytes);
+  if (projected > summary.limitBytes) {
+    const usedMb = (summary.usedBytes / (1024 * 1024)).toFixed(1);
+    const priceLabel = summary.extraPricePerGbBrl
+      .toFixed(2)
+      .replace(".", ",");
+    throw new Error(
+      `Limite de armazenamento atingido (${usedMb} MB de ${summary.totalLimitMb} MB). Exclua imagens antigas em Configurações > Armazenamento ou contrate espaço extra (R$ ${priceLabel}/GB).`
+    );
+  }
 }
 
 export async function findDueScheduledTopics(

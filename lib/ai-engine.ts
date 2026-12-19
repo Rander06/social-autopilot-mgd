@@ -2,6 +2,7 @@ import {
   DeleteObjectsCommand,
   GetObjectCommand,
   ListObjectsV2Command,
+  type ListObjectsV2CommandOutput,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -48,24 +49,50 @@ export interface R2StorageConfig {
   publicUrl?: string | null;
 }
 
-function getR2Client(r2Config?: R2StorageConfig) {
-  const accountId = r2Config?.accountId?.trim() || "";
-  const accessKeyId = r2Config?.accessKeyId?.trim() || "";
-  const secretAccessKey = r2Config?.secretAccessKey?.trim() || "";
-  const bucketName = r2Config?.bucketName?.trim() || "";
-  const publicUrl = (r2Config?.publicUrl?.trim() || "").replace(/\/+$/, "");
+export function hasCompleteR2Config(cfg?: R2StorageConfig | null): boolean {
+  return Boolean(
+    cfg?.accountId?.trim() &&
+      cfg?.accessKeyId?.trim() &&
+      cfg?.secretAccessKey?.trim() &&
+      cfg?.bucketName?.trim() &&
+      cfg?.publicUrl?.trim()
+  );
+}
 
-  if (
-    !accountId ||
-    !accessKeyId ||
-    !secretAccessKey ||
-    !bucketName ||
-    !publicUrl
-  ) {
-    throw new Error(
-      "Cloudflare R2 próprio da empresa não configurado ou incompleto. Preencha todos os 5 campos do R2 na aba Integrações."
-    );
+export function getPlatformDefaultR2Config(): R2StorageConfig | null {
+  const cfg: R2StorageConfig = {
+    accountId: process.env.R2_ACCOUNT_ID?.trim() || null,
+    accessKeyId: process.env.R2_ACCESS_KEY_ID?.trim() || null,
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY?.trim() || null,
+    bucketName: process.env.R2_BUCKET_NAME?.trim() || null,
+    publicUrl: process.env.R2_PUBLIC_URL?.trim() || null,
+  };
+  return hasCompleteR2Config(cfg) ? cfg : null;
+}
+
+export function resolveEffectiveR2Config(r2Config?: R2StorageConfig): {
+  config: R2StorageConfig;
+  mode: "custom" | "platform";
+} {
+  if (hasCompleteR2Config(r2Config)) {
+    return { config: r2Config!, mode: "custom" };
   }
+  const platformCfg = getPlatformDefaultR2Config();
+  if (platformCfg) {
+    return { config: platformCfg, mode: "platform" };
+  }
+  throw new Error(
+    "Armazenamento Cloudflare R2 não configurado no servidor (variáveis R2_* ausentes)."
+  );
+}
+
+function getR2Client(r2Config?: R2StorageConfig) {
+  const { config: effective, mode } = resolveEffectiveR2Config(r2Config);
+  const accountId = effective.accountId!.trim();
+  const accessKeyId = effective.accessKeyId!.trim();
+  const secretAccessKey = effective.secretAccessKey!.trim();
+  const bucketName = effective.bucketName!.trim();
+  const publicUrl = effective.publicUrl!.trim().replace(/\/+$/, "");
 
   let parsedPublicUrl: URL;
   try {
@@ -85,7 +112,102 @@ function getR2Client(r2Config?: R2StorageConfig) {
     credentials: { accessKeyId, secretAccessKey },
   });
 
-  return { client, bucketName, publicUrl };
+  return { client, bucketName, publicUrl, mode };
+}
+
+export async function listCompanyR2Objects(params: {
+  companyId: string;
+  r2Config?: R2StorageConfig;
+}): Promise<{
+  mode: "custom" | "platform";
+  publicUrl: string;
+  items: Array<{
+    key: string;
+    url: string;
+    sizeBytes: number;
+    lastModified: string | null;
+  }>;
+}> {
+  const { client, bucketName, publicUrl, mode } = getR2Client(params.r2Config);
+  const prefix = `companies/${params.companyId}/`;
+  const tmpPrefix = `${prefix}tmp-uploads/`;
+  const items: Array<{
+    key: string;
+    url: string;
+    sizeBytes: number;
+    lastModified: string | null;
+  }> = [];
+
+  let continuationToken: string | undefined = undefined;
+  let guard = 0;
+  do {
+    const out: ListObjectsV2CommandOutput = await client.send(
+      new ListObjectsV2Command({
+        Bucket: bucketName,
+        Prefix: prefix,
+        ContinuationToken: continuationToken,
+        MaxKeys: 1000,
+      })
+    );
+    for (const obj of out.Contents || []) {
+      const key = obj.Key || "";
+      if (!key || !key.startsWith(prefix) || key.startsWith(tmpPrefix)) continue;
+      items.push({
+        key,
+        url: `${publicUrl}/${key}`,
+        sizeBytes: Math.max(0, Number(obj.Size || 0)),
+        lastModified: obj.LastModified ? obj.LastModified.toISOString() : null,
+      });
+    }
+    continuationToken = out.IsTruncated ? out.NextContinuationToken : undefined;
+    guard += 1;
+  } while (continuationToken && guard < 20);
+
+  return { mode, publicUrl, items };
+}
+
+export async function deleteCompanyR2Keys(params: {
+  companyId: string;
+  keys: string[];
+  r2Config?: R2StorageConfig;
+}): Promise<{ deletedKeys: string[]; failedKeys: string[] }> {
+  const prefix = `companies/${params.companyId}/`;
+  const safeKeys = Array.from(
+    new Set(
+      (params.keys || [])
+        .map((k) => String(k || "").trim())
+        .filter((k) => k.startsWith(prefix) && !k.includes(".."))
+    )
+  );
+  if (safeKeys.length === 0) {
+    return { deletedKeys: [], failedKeys: [] };
+  }
+
+  const { client, bucketName } = getR2Client(params.r2Config);
+  const deletedKeys: string[] = [];
+  const failedKeys: string[] = [];
+
+  for (let i = 0; i < safeKeys.length; i += 1000) {
+    const chunk = safeKeys.slice(i, i + 1000);
+    const out = await client.send(
+      new DeleteObjectsCommand({
+        Bucket: bucketName,
+        Delete: {
+          Objects: chunk.map((Key) => ({ Key })),
+          Quiet: false,
+        },
+      })
+    );
+    const errKeys = new Set(
+      (out.Errors || []).map((e) => e.Key).filter(Boolean) as string[]
+    );
+    for (const k of chunk) {
+      if (errKeys.has(k)) failedKeys.push(k);
+      else deletedKeys.push(k);
+    }
+  }
+
+  return { deletedKeys, failedKeys };
 }
 
 export async function uploadBufferToR2(

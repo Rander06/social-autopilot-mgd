@@ -38,6 +38,7 @@ import {
 } from "@/lib/reels-engine";
 import {
   appendAuditLog,
+  assertCompanyStorageQuota,
   checkCompanyQuotaAndStatus,
   findDueScheduledTopics,
   getBrandSettings,
@@ -147,6 +148,9 @@ async function runPostPipeline(params: {
   const quota = await checkCompanyQuotaAndStatus(params.companyId);
   if (!quota.allowed) {
     throw new Error(quota.reason || "Empresa bloqueada ou cota atingida.");
+  }
+  if (!isDemoCompany(params.companyId)) {
+    await assertCompanyStorageQuota(params.companyId, 500 * 1024);
   }
 
   const topic = params.topic || null;

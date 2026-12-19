@@ -39,6 +39,7 @@ export const maxDuration = 60;
 import {
   addTopicPhoto,
   appendAuditLog,
+  assertCompanyStorageQuota,
   authenticateLogin,
   checkCompanyQuotaAndStatus,
   createImprovementTip,
@@ -525,6 +526,19 @@ export async function POST(request: NextRequest) {
       }
 
       const variant = body.variant === "dark" ? "dark" : "light";
+      try {
+        await assertCompanyStorageQuota(targetCompanyId, processedBuf.byteLength);
+      } catch (quotaErr) {
+        return NextResponse.json(
+          {
+            error:
+              quotaErr instanceof Error
+                ? quotaErr.message
+                : "Limite de armazenamento atingido.",
+          },
+          { status: 400 }
+        );
+      }
       const secrets = await getCompanySecrets(targetCompanyId);
       const logoUrl = await uploadBufferToR2(
         processedBuf,
@@ -855,22 +869,27 @@ export async function POST(request: NextRequest) {
               ? integInput.fb_page_id
               : undefined,
           r2_account_id:
+            session.role === "SUPER_ADMIN" &&
             typeof integInput.r2_account_id === "string"
               ? integInput.r2_account_id
               : undefined,
           r2_access_key_id:
+            session.role === "SUPER_ADMIN" &&
             typeof integInput.r2_access_key_id === "string"
               ? integInput.r2_access_key_id
               : undefined,
           r2_secret_access_key:
+            session.role === "SUPER_ADMIN" &&
             typeof integInput.r2_secret_access_key === "string"
               ? integInput.r2_secret_access_key
               : undefined,
           r2_bucket_name:
+            session.role === "SUPER_ADMIN" &&
             typeof integInput.r2_bucket_name === "string"
               ? integInput.r2_bucket_name
               : undefined,
           r2_public_url:
+            session.role === "SUPER_ADMIN" &&
             typeof integInput.r2_public_url === "string"
               ? integInput.r2_public_url
               : undefined,
@@ -1540,6 +1559,10 @@ export async function POST(request: NextRequest) {
             r2Config: secrets.r2_config,
           });
           optimized = await optimizeOriginalPhotoForR2(rawBuffer, contentType);
+          await assertCompanyStorageQuota(
+            targetCompanyId,
+            optimized.buffer.byteLength
+          );
         } catch (optErr) {
           return NextResponse.json(
             {
@@ -2340,6 +2363,10 @@ export async function POST(request: NextRequest) {
         admin_password:
           typeof c.admin_password === "string" ? c.admin_password : "",
         reset_usage: Boolean(c.reset_usage),
+        extra_storage_mb:
+          c.extra_storage_mb !== undefined
+            ? Math.max(0, Math.round(Number(c.extra_storage_mb) || 0))
+            : undefined,
       });
       const adminSnapshot = await getSuperAdminSnapshot();
       return NextResponse.json({ company: saved, adminSnapshot });
@@ -2370,6 +2397,14 @@ export async function POST(request: NextRequest) {
       const priceBrl = Math.max(0, Number(p.price_brl ?? 0) || 0);
       const maxPosts = Math.max(1, Math.round(Number(p.max_posts_month ?? 12) || 12));
       const maxTopics = Math.max(1, Math.round(Number(p.max_topics ?? 15) || 15));
+      const maxStorageMb = Math.max(
+        50,
+        Math.round(Number(p.max_storage_mb ?? 500) || 500)
+      );
+      const extraStoragePricePerGbBrl = Math.max(
+        0,
+        Number(Number(p.extra_storage_price_per_gb_brl ?? 9.9).toFixed(2)) || 0
+      );
 
       try {
         const plan = await updatePlanByAdmin({
@@ -2378,10 +2413,16 @@ export async function POST(request: NextRequest) {
           price_brl: priceBrl,
           max_posts_month: maxPosts,
           max_topics: maxTopics,
+          max_storage_mb: maxStorageMb,
+          extra_storage_price_per_gb_brl: extraStoragePricePerGbBrl,
           allow_carousel: Boolean(p.allow_carousel),
           allow_ai_photo: Boolean(p.allow_ai_photo),
           allow_multi_ai: Boolean(p.allow_multi_ai),
           allow_campaigns: Boolean(p.allow_campaigns),
+          allow_comment_dm:
+            typeof p.allow_comment_dm === "boolean"
+              ? p.allow_comment_dm
+              : priceBrl >= 149.9,
         });
         const adminSnapshot = await getSuperAdminSnapshot();
         return NextResponse.json({ plan, adminSnapshot });

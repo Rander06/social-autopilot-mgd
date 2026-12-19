@@ -14,6 +14,8 @@ create table if not exists public.plans (
   price_brl numeric(10, 2) not null default 0,
   max_posts_month integer not null default 12,
   max_topics integer not null default 15,
+  max_storage_mb integer not null default 500,
+  extra_storage_price_per_gb_brl numeric not null default 9.90,
   allow_carousel boolean not null default true,
   allow_ai_photo boolean not null default true,
   allow_multi_ai boolean not null default true,
@@ -31,6 +33,12 @@ alter table public.plans
 alter table public.plans
   add column if not exists max_topics integer not null default 15;
 
+alter table public.plans
+  add column if not exists max_storage_mb integer not null default 500;
+
+alter table public.plans
+  add column if not exists extra_storage_price_per_gb_brl numeric not null default 9.90;
+
 -- 2. EMPRESAS CLIENTES (MULTI-TENANT)
 create table if not exists public.companies (
   id text primary key,
@@ -40,10 +48,14 @@ create table if not exists public.companies (
   status text not null default 'ACTIVE' check (status in ('ACTIVE', 'TRIAL', 'PAST_DUE', 'BLOCKED')),
   expires_at timestamptz not null,
   posts_used_month integer not null default 0,
+  extra_storage_mb integer not null default 0,
   owner_name text,
   owner_whatsapp text,
   created_at timestamptz not null default now()
 );
+
+alter table public.companies
+  add column if not exists extra_storage_mb integer not null default 0;
 
 -- 3. USUÁRIOS E AUTENTICAÇÃO
 create table if not exists public.users (
