@@ -2432,117 +2432,120 @@ export async function inspectMetaTokenValidity(
   }
 }
 
+export async function renderVertical916JpegBuffer(
+  rawBuf: Buffer
+): Promise<Buffer> {
+  const rotated = sharp(rawBuf).rotate().flatten({ background: "#F5EFE6" });
+  const meta = await rotated.metadata();
+  const w = meta.width || 1080;
+  const h = meta.height || 1080;
+
+  // Se já for vertical (~9:16), apenas padroniza em 1080x1920 JPEG
+  if (h / w >= 1.5) {
+    return await rotated
+      .resize(1080, 1920, { fit: "cover" })
+      .jpeg({ quality: 84, mozjpeg: true })
+      .toBuffer();
+  }
+
+  // Redimensiona a arte central para largura 1080px mantendo proporção original
+  const resizedBuf = await rotated
+    .resize({ width: 1080, height: 1440, fit: "inside" })
+    .jpeg({ quality: 92, mozjpeg: true })
+    .toBuffer();
+  const resizedMeta = await sharp(resizedBuf).metadata();
+  const rw = resizedMeta.width || 1080;
+  const rh = resizedMeta.height || 1080;
+  const stripH = Math.min(10, Math.max(2, Math.floor(rh * 0.02)));
+
+  // Extrai a cor média real da borda superior e da borda inferior da própria arte (sem blur)
+  const [topStats, botStats] = await Promise.all([
+    sharp(resizedBuf)
+      .extract({ left: 0, top: 0, width: rw, height: stripH })
+      .stats(),
+    sharp(resizedBuf)
+      .extract({ left: 0, top: rh - stripH, width: rw, height: stripH })
+      .stats(),
+  ]);
+
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, "0");
+  const topHex = `#${toHex(topStats.channels[0]?.mean ?? 245)}${toHex(
+    topStats.channels[1]?.mean ?? 239
+  )}${toHex(topStats.channels[2]?.mean ?? 230)}`;
+  const botHex = `#${toHex(botStats.channels[0]?.mean ?? 184)}${toHex(
+    botStats.channels[1]?.mean ?? 74
+  )}${toHex(botStats.channels[2]?.mean ?? 39)}`;
+
+  const topOffset = Math.max(0, Math.round((1920 - rh) / 2));
+  const botStartPct = Math.round(((topOffset + rh) / 1920) * 100);
+  const topEndPct = Math.round((topOffset / 1920) * 100);
+
+  const bgSvg = Buffer.from(
+    `<svg width="1080" height="1920" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${topHex}" />
+          <stop offset="${topEndPct}%" stop-color="${topHex}" />
+          <stop offset="${botStartPct}%" stop-color="${botHex}" />
+          <stop offset="100%" stop-color="${botHex}" />
+        </linearGradient>
+      </defs>
+      <rect width="1080" height="1920" fill="url(#bg)" />
+    </svg>`
+  );
+
+  return await sharp(bgSvg)
+    .composite([
+      {
+        input: resizedBuf,
+        top: topOffset,
+        left: Math.max(0, Math.round((1080 - rw) / 2)),
+      },
+    ])
+    .jpeg({ quality: 84, mozjpeg: true })
+    .toBuffer();
+}
+
+export function buildOnTheFlyStory916Url(
+  feedImageUrl: string,
+  siteBaseUrl?: string
+): string {
+  const trimmed = feedImageUrl.trim();
+  if (!trimmed.startsWith("https://")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.pathname === "/api/media/proxy" &&
+      parsed.searchParams.get("format") === "story916"
+    ) {
+      return trimmed;
+    }
+  } catch {
+    return trimmed;
+  }
+  const base = (
+    siteBaseUrl ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    "https://social.pilotflow.com.br"
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  return `${base}/api/media/proxy?url=${encodeURIComponent(trimmed)}&format=story916`;
+}
+
 export async function buildVertical916FromFeedUrl(params: {
   companyId: string;
   feedImageUrl: string;
   r2Config?: R2StorageConfig;
   logs?: string[];
 }): Promise<string> {
-  try {
-    const res = await fetch(params.feedImageUrl, {
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (!res.ok) return params.feedImageUrl;
-    const rawBuf = Buffer.from(await res.arrayBuffer());
-    const rotated = sharp(rawBuf).rotate().flatten({ background: "#F5EFE6" });
-    const meta = await rotated.metadata();
-    const w = meta.width || 1080;
-    const h = meta.height || 1080;
-
-    // Se já for vertical (~9:16), apenas padroniza em 1080x1920 JPEG
-    if (h / w >= 1.5) {
-      const verticalBuf = await rotated
-        .resize(1080, 1920, { fit: "cover" })
-        .jpeg({ quality: 92 })
-        .toBuffer();
-      return await uploadBufferToR2(
-        verticalBuf,
-        `companies/${params.companyId}/stories-916/${Date.now()}-${Math.random()
-          .toString(36)
-          .slice(2, 6)}.jpg`,
-        "image/jpeg",
-        params.r2Config
-      );
-    }
-
-    // Redimensiona a arte central para largura 1080px mantendo proporção original
-    const resizedBuf = await rotated
-      .resize({ width: 1080, height: 1440, fit: "inside" })
-      .jpeg({ quality: 94 })
-      .toBuffer();
-    const resizedMeta = await sharp(resizedBuf).metadata();
-    const rw = resizedMeta.width || 1080;
-    const rh = resizedMeta.height || 1080;
-    const stripH = Math.min(10, Math.max(2, Math.floor(rh * 0.02)));
-
-    // Extrai a cor média real da borda superior e da borda inferior da própria arte (sem blur)
-    const [topStats, botStats] = await Promise.all([
-      sharp(resizedBuf)
-        .extract({ left: 0, top: 0, width: rw, height: stripH })
-        .stats(),
-      sharp(resizedBuf)
-        .extract({ left: 0, top: rh - stripH, width: rw, height: stripH })
-        .stats(),
-    ]);
-
-    const toHex = (n: number) =>
-      Math.max(0, Math.min(255, Math.round(n)))
-        .toString(16)
-        .padStart(2, "0");
-    const topHex = `#${toHex(topStats.channels[0]?.mean ?? 245)}${toHex(
-      topStats.channels[1]?.mean ?? 239
-    )}${toHex(topStats.channels[2]?.mean ?? 230)}`;
-    const botHex = `#${toHex(botStats.channels[0]?.mean ?? 184)}${toHex(
-      botStats.channels[1]?.mean ?? 74
-    )}${toHex(botStats.channels[2]?.mean ?? 39)}`;
-
-    const topOffset = Math.max(0, Math.round((1920 - rh) / 2));
-    const botStartPct = Math.round(((topOffset + rh) / 1920) * 100);
-    const topEndPct = Math.round((topOffset / 1920) * 100);
-
-    const bgSvg = Buffer.from(
-      `<svg width="1080" height="1920" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="${topHex}" />
-            <stop offset="${topEndPct}%" stop-color="${topHex}" />
-            <stop offset="${botStartPct}%" stop-color="${botHex}" />
-            <stop offset="100%" stop-color="${botHex}" />
-          </linearGradient>
-        </defs>
-        <rect width="1080" height="1920" fill="url(#bg)" />
-      </svg>`
-    );
-
-    const outBuf = await sharp(bgSvg)
-      .composite([
-        {
-          input: resizedBuf,
-          top: topOffset,
-          left: Math.max(0, Math.round((1080 - rw) / 2)),
-        },
-      ])
-      .jpeg({ quality: 92 })
-      .toBuffer();
-
-    const url = await uploadBufferToR2(
-      outBuf,
-      `companies/${params.companyId}/stories-916/${Date.now()}-${Math.random()
-        .toString(36)
-        .slice(2, 6)}.jpg`,
-      "image/jpeg",
-      params.r2Config
-    );
-    return url;
-  } catch (err) {
-    if (params.logs) {
-      appendLog(
-        params.logs,
-        `Adaptação 9:16 aviso: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-    return params.feedImageUrl;
-  }
+  void params.companyId;
+  void params.r2Config;
+  void params.logs;
+  return buildOnTheFlyStory916Url(params.feedImageUrl);
 }
 
 export async function publishToMetaChannels(params: {

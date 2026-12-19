@@ -1738,8 +1738,10 @@ export async function POST(request: NextRequest) {
         .replace(/\/+$/, "");
       const verticalOrFeedForTikTok =
         finalStoryUrls.length > 0 ? finalStoryUrls : finalImageUrls;
-      const tiktokImageUrls = verticalOrFeedForTikTok.map(
-        (u) => `${siteBaseUrl}/api/media/proxy?url=${encodeURIComponent(u)}`
+      const tiktokImageUrls = verticalOrFeedForTikTok.map((u) =>
+        u.includes("/api/media/proxy?")
+          ? u
+          : `${siteBaseUrl}/api/media/proxy?url=${encodeURIComponent(u)}`
       );
 
       let instagramPostId: string | null = null;

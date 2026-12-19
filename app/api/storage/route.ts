@@ -181,7 +181,13 @@ export async function POST(request: NextRequest) {
     if (action === "cleanup_old_published") {
       const rawDays = Number(body.olderThanDays ?? 60);
       const olderThanDays =
-        rawDays === 30 || rawDays === 60 || rawDays === 90 ? rawDays : 60;
+        rawDays === 7 ||
+        rawDays === 15 ||
+        rawDays === 30 ||
+        rawDays === 60 ||
+        rawDays === 90
+          ? rawDays
+          : 60;
       const cutoffMs = Date.now() - olderThanDays * 86_400_000;
 
       const [secrets, snap] = await Promise.all([

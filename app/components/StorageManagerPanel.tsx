@@ -74,7 +74,9 @@ export function StorageManagerPanel({
   const [categoryFilter, setCategoryFilter] = useState<"ALL" | StorageObjectCategory>("ALL");
   const [onlyCleanable, setOnlyCleanable] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [confirmCleanupDays, setConfirmCleanupDays] = useState<30 | 60 | 90 | null>(null);
+  const [confirmCleanupDays, setConfirmCleanupDays] = useState<
+    7 | 15 | 30 | 60 | 90 | null
+  >(null);
 
   const loadStorage = useCallback(async () => {
     setLoading(true);
@@ -198,7 +200,7 @@ export function StorageManagerPanel({
     }
   }
 
-  async function handleCleanupOld(days: 30 | 60 | 90) {
+  async function handleCleanupOld(days: 7 | 15 | 30 | 60 | 90) {
     if (isDemoAccount) return;
     setBusy(true);
     setConfirmCleanupDays(null);
@@ -498,7 +500,7 @@ export function StorageManagerPanel({
             <span className="text-[11px] font-bold text-slate-500">
               Limpar publicados:
             </span>
-            {([30, 60, 90] as const).map((days) => (
+            {([7, 15, 30, 60, 90] as const).map((days) => (
               <button
                 key={days}
                 type="button"

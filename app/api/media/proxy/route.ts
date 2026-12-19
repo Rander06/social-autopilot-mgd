@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import sharp from "sharp";
+import { renderVertical916JpegBuffer } from "@/lib/ai-engine";
 import { isConfiguredCompanyR2Hostname } from "@/lib/store";
 
 export const runtime = "nodejs";
@@ -53,11 +54,41 @@ function sanitizeDownloadFilename(rawName: string, contentType: string): string 
   return `${base}${ext}`;
 }
 
+function unwrapProxyTarget(
+  rawUrl: string,
+  outerFormat: string
+): { targetUrl: string; format: string } {
+  let targetUrl = rawUrl;
+  let format = outerFormat;
+  for (let i = 0; i < 3; i += 1) {
+    try {
+      const parsed = new URL(targetUrl);
+      if (parsed.pathname !== "/api/media/proxy") break;
+      const innerUrl = parsed.searchParams.get("url")?.trim();
+      if (!innerUrl) break;
+      if (!format) {
+        format = parsed.searchParams.get("format")?.trim().toLowerCase() || "";
+      }
+      targetUrl = innerUrl;
+    } catch {
+      break;
+    }
+  }
+  return { targetUrl, format };
+}
+
 export async function GET(request: NextRequest) {
-  const targetUrl = request.nextUrl.searchParams.get("url")?.trim();
+  const rawTargetUrl = request.nextUrl.searchParams.get("url")?.trim() || "";
+  const rawFormat =
+    request.nextUrl.searchParams.get("format")?.trim().toLowerCase() || "";
   const isDownload = request.nextUrl.searchParams.get("download") === "1";
   const requestedFilename =
     request.nextUrl.searchParams.get("filename")?.trim() || "";
+
+  const { targetUrl, format: effectiveFormat } = unwrapProxyTarget(
+    rawTargetUrl,
+    rawFormat
+  );
 
   if (!targetUrl || !(await isAllowedMediaUrl(targetUrl))) {
     return NextResponse.json({ error: "URL de mídia inválida." }, { status: 400 });
@@ -75,6 +106,34 @@ export async function GET(request: NextRequest) {
     }
 
     const rawBuffer = Buffer.from(await upstream.arrayBuffer());
+
+    if (effectiveFormat === "story916") {
+      const storyBuf = await renderVertical916JpegBuffer(rawBuffer);
+      if (isDownload) {
+        const safeName = sanitizeDownloadFilename(
+          requestedFilename || "pilotflow-story",
+          "image/jpeg"
+        );
+        return new NextResponse(new Uint8Array(storyBuf), {
+          status: 200,
+          headers: {
+            "Content-Type": "image/jpeg",
+            "Content-Length": String(storyBuf.byteLength),
+            "Content-Disposition": `attachment; filename="${safeName}"`,
+            "Cache-Control": "private, max-age=3600",
+          },
+        });
+      }
+      return new NextResponse(new Uint8Array(storyBuf), {
+        status: 200,
+        headers: {
+          "Content-Type": "image/jpeg",
+          "Content-Length": String(storyBuf.byteLength),
+          "Content-Disposition": 'inline; filename="story-916.jpg"',
+          "Cache-Control": "public, max-age=86400, s-maxage=86400",
+        },
+      });
+    }
 
     if (isDownload) {
       const upstreamType =

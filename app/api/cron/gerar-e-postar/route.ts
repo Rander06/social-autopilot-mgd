@@ -921,7 +921,7 @@ async function runPostPipeline(params: {
         )
       );
       log(
-        `Versão vertical 1080×1920 (9:16) preparada para Stories/Reels/TikTok (${storyImageUrls.length} imagem(ns)).`
+        `Versão vertical 1080×1920 (9:16) preparada sob demanda (0 MB extras no R2) para Stories/Reels/TikTok (${storyImageUrls.length} imagem(ns)).`
       );
     }
   }
@@ -1144,8 +1144,10 @@ async function runPostPipeline(params: {
     .replace(/\/+$/, "");
   const verticalOrFeedForTikTok =
     storyImageUrls.length > 0 ? storyImageUrls : imageUrls;
-  const tiktokImageUrls = verticalOrFeedForTikTok.map(
-    (u) => `${siteBaseUrl}/api/media/proxy?url=${encodeURIComponent(u)}`
+  const tiktokImageUrls = verticalOrFeedForTikTok.map((u) =>
+    u.includes("/api/media/proxy?")
+      ? u
+      : `${siteBaseUrl}/api/media/proxy?url=${encodeURIComponent(u)}`
   );
 
   let trackedPostId: string | null = params.draftPostId?.trim() || null;
