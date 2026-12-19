@@ -79,6 +79,8 @@ export type StorageObjectCategory =
   | "BRAND_LOGOS"
   | "OTHER";
 
+export type StorageCreationMode = "NONE" | "RAW_ART" | "AI_FULL_CREATIVE";
+
 export interface StorageObjectItem {
   key: string;
   url: string;
@@ -89,6 +91,8 @@ export interface StorageObjectItem {
   inUseReason: string | null;
   isPublishedPostMedia: boolean;
   postCreatedAt: string | null;
+  creationMode?: StorageCreationMode | null;
+  inRepostPool?: boolean;
 }
 
 export interface CompanyStorageSummary {
@@ -207,6 +211,8 @@ export interface TopicCategory {
 
 export type TopicPhotoUsageMode = "MULTI_REFERENCE" | "SINGLE_QUEUE" | "NO_PHOTO";
 export type TopicPhotoRole = "PRODUCT" | "BACKGROUND" | "MODEL" | "REFERENCE";
+export type TopicRepostMode = "OFF" | "REPOST_ONLY" | "AFTER_POOL";
+export type TopicRepostCaptionMode = "SAME" | "NEW_AI";
 
 export interface Topic {
   id: string;
@@ -233,6 +239,12 @@ export interface Topic {
   schedule_days: number[];
   schedule_time: string;
   schedule_times?: string[];
+  repost_mode?: TopicRepostMode;
+  repost_target_pool?: number;
+  repost_caption_mode?: TopicRepostCaptionMode;
+  repost_min_days?: number;
+  repost_cycle_reposts?: number;
+  repost_cycle_new?: number;
   is_active: boolean;
   last_posted_at?: string | null;
   created_at: string;
@@ -313,6 +325,9 @@ export interface GeneratedContentPayload {
   reels_audio_mood?: "none" | "energetic" | "calm" | "corporate" | null;
   organic_metrics?: PostOrganicMetrics | null;
   published_meta_ids?: PublishedMetaChannelIds;
+  is_repost?: boolean;
+  reposted_from_post_id?: string | null;
+  exclude_from_repost?: boolean;
 }
 
 export interface PostHistoryItem {

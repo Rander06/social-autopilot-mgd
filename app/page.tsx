@@ -128,6 +128,8 @@ import {
   TopicPhoto,
   TopicPhotoRole,
   TopicPhotoUsageMode,
+  TopicRepostCaptionMode,
+  TopicRepostMode,
   UserRole,
 } from "@/lib/types";
 
@@ -2157,6 +2159,18 @@ export default function SaasAppPage() {
       tiktok_feed: false,
     });
   const [topicActive, setTopicActive] = useState(true);
+  const [topicRepostMode, setTopicRepostMode] = useState<TopicRepostMode>("OFF");
+  const [topicRepostTargetPool, setTopicRepostTargetPool] = useState(15);
+  const [topicRepostCaptionMode, setTopicRepostCaptionMode] =
+    useState<TopicRepostCaptionMode>("SAME");
+  const [topicRepostMinDays, setTopicRepostMinDays] = useState(15);
+  const [topicRepostCycleReposts, setTopicRepostCycleReposts] = useState(3);
+  const [topicRepostCycleNew, setTopicRepostCycleNew] = useState(0);
+  const [repostingPostId, setRepostingPostId] = useState<string | null>(null);
+  const [testingTopicRepost, setTestingTopicRepost] = useState(false);
+  const [togglingRepostBlockId, setTogglingRepostBlockId] = useState<
+    string | null
+  >(null);
   const [savingTopic, setSavingTopic] = useState(false);
   const [uploadingPhotoTopicId, setUploadingPhotoTopicId] = useState<
     string | null
@@ -3420,6 +3434,12 @@ export default function SaasAppPage() {
     setTopicTimes(["10:00"]);
     setTopicPublishToStories(false);
     setTopicActive(true);
+    setTopicRepostMode("OFF");
+    setTopicRepostTargetPool(15);
+    setTopicRepostCaptionMode("SAME");
+    setTopicRepostMinDays(15);
+    setTopicRepostCycleReposts(3);
+    setTopicRepostCycleNew(0);
   }
 
   function loadTopicIntoEditor(t: Topic) {
@@ -3470,6 +3490,12 @@ export default function SaasAppPage() {
       Boolean(targets.ig_stories || targets.fb_stories)
     );
     setTopicActive(t.is_active);
+    setTopicRepostMode(t.repost_mode || "OFF");
+    setTopicRepostTargetPool(t.repost_target_pool ?? 15);
+    setTopicRepostCaptionMode(t.repost_caption_mode || "SAME");
+    setTopicRepostMinDays(t.repost_min_days ?? 15);
+    setTopicRepostCycleReposts(t.repost_cycle_reposts ?? 3);
+    setTopicRepostCycleNew(t.repost_cycle_new ?? 0);
   }
 
   function focusTopicEditor() {
@@ -3819,6 +3845,31 @@ export default function SaasAppPage() {
             schedule_days: topicDays,
             schedule_time: topicTimes.join(","),
             schedule_times: topicTimes,
+            repost_mode: topicRepostMode,
+            repost_target_pool: Math.max(
+              1,
+              Math.min(200, Math.round(Number(topicRepostTargetPool) || 15))
+            ),
+            repost_caption_mode: topicRepostCaptionMode,
+            repost_min_days: Math.max(
+              1,
+              Math.min(365, Math.round(Number(topicRepostMinDays) || 15))
+            ),
+            repost_cycle_reposts: Math.max(
+              1,
+              Math.min(200, Math.round(Number(topicRepostCycleReposts) || 3))
+            ),
+            repost_cycle_new: Math.max(
+              0,
+              Math.min(
+                50,
+                Math.round(
+                  Number.isFinite(Number(topicRepostCycleNew))
+                    ? Number(topicRepostCycleNew)
+                    : 0
+                )
+              )
+            ),
             is_active: topicActive,
           },
         }),
@@ -5016,6 +5067,145 @@ export default function SaasAppPage() {
     } finally {
       setApprovingPostId(null);
       setStudioAction("idle");
+    }
+  }
+
+  async function handleRepostNow(post: PostHistoryItem) {
+    if (!workspace || isDemoAccount) return;
+    setRepostingPostId(post.id);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/cron/gerar-e-postar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          companyId: workspace.company.id,
+          topicId: post.topic_id || undefined,
+          repostSourcePostId: post.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Erro ao repostar publicação.");
+      }
+      await loadState(workspace.company.id);
+      setGlobalNotice({
+        type: "success",
+        text: "Post repostado com sucesso reutilizando o mesmo link do R2 (0 MB)!",
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Erro ao repostar.",
+      });
+    } finally {
+      setRepostingPostId(null);
+    }
+  }
+
+  async function handleTogglePostRepostBlock(post: PostHistoryItem) {
+    if (!workspace || isDemoAccount) return;
+    const nextExclude = !post.content_json?.exclude_from_repost;
+    setTogglingRepostBlockId(post.id);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "toggle_post_repost_block",
+          companyId: workspace.company.id,
+          postId: post.id,
+          exclude: nextExclude,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Erro ao atualizar bloqueio de repost.");
+      }
+      if (data.workspace) {
+        setWorkspace(data.workspace);
+      } else {
+        await loadState(workspace.company.id);
+      }
+      setGlobalNotice({
+        type: "success",
+        text: nextExclude
+          ? "Post removido do rodízio automático de repostagem."
+          : "Post liberado novamente para o rodízio automático de repostagem.",
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Erro ao atualizar post.",
+      });
+    } finally {
+      setTogglingRepostBlockId(null);
+    }
+  }
+
+  async function handleTestTopicRepostNow() {
+    if (!workspace || !editingTopicId || isDemoAccount) return;
+    const savedTopic = workspace.topics.find((t) => t.id === editingTopicId);
+    const hasUnsavedRepostChange =
+      !savedTopic ||
+      (savedTopic.repost_mode || "OFF") !== topicRepostMode ||
+      (topicRepostMode === "AFTER_POOL" &&
+        ((savedTopic.repost_target_pool ?? 15) !== topicRepostTargetPool ||
+          (savedTopic.repost_cycle_reposts ?? 3) !== topicRepostCycleReposts ||
+          (savedTopic.repost_cycle_new ?? 0) !== topicRepostCycleNew));
+    if (hasUnsavedRepostChange) {
+      setGlobalNotice({
+        type: "error",
+        text: "Clique em 'Salvar Assunto' primeiro para aplicar as alterações de repostagem antes de testar.",
+      });
+      return;
+    }
+    setTestingTopicRepost(true);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/cron/gerar-e-postar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          companyId: workspace.company.id,
+          topicId: editingTopicId,
+          repostTestOnly: true,
+        }),
+      });
+      const data = await res.json();
+      await loadState(workspace.company.id);
+      if (!res.ok) {
+        const errText = String(data.error || "Erro ao testar repostagem.");
+        if (/Repostagem pausada: nenhuma m[íi]dia viva/i.test(errText)) {
+          setGlobalNotice({
+            type: "warning",
+            text: "Teste concluído: acervo vazio detectado (0 gastos de IA/R2)! Abra a aba Dashboard para ver o alerta amarelo de repostagem pausada.",
+          });
+          return;
+        }
+        throw new Error(errText);
+      }
+      if (data.skippedNewCreation) {
+        setGlobalNotice({
+          type: "warning",
+          text:
+            data.message ||
+            "Nenhuma arte nova foi gerada pelo teste (0 gastos de IA/R2).",
+        });
+        return;
+      }
+      setGlobalNotice({
+        type: "success",
+        text: "Rodada de repost executada com sucesso (0 MB no R2)!",
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Erro ao testar repostagem.",
+      });
+    } finally {
+      setTestingTopicRepost(false);
     }
   }
 
@@ -8379,6 +8569,68 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   );
                 })()}
 
+                {(() => {
+                  const emptyPoolTopics = workspace.topics
+                    .filter((t) => t.is_active && t.repost_mode === "REPOST_ONLY")
+                    .map((t) => {
+                      const latestPost = workspace.posts.find(
+                        (p) => p.topic_id === t.id
+                      );
+                      if (
+                        !latestPost ||
+                        latestPost.status !== "ERROR" ||
+                        !(latestPost.logs_json || []).some((line) =>
+                          /Repostagem pausada: nenhuma m[íi]dia viva/i.test(line)
+                        )
+                      ) {
+                        return null;
+                      }
+                      return { topic: t, post: latestPost };
+                    })
+                    .filter(
+                      (
+                        item
+                      ): item is { topic: Topic; post: PostHistoryItem } =>
+                        item !== null
+                    );
+                  if (emptyPoolTopics.length === 0) return null;
+                  return (
+                    <div className="space-y-2 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+                      <p className="text-sm font-extrabold text-amber-900">
+                        Repostagem pausada: acervo vazio no R2
+                      </p>
+                      {emptyPoolTopics.map(({ topic, post }) => (
+                        <div
+                          key={topic.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white px-3 py-2"
+                        >
+                          <div>
+                            <p className="font-bold text-slate-900">
+                              Assunto: {topic.title}
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              Nenhuma mídia viva encontrada no R2 em{" "}
+                              {new Date(post.created_at).toLocaleString("pt-BR")}
+                              . A postagem foi pulada para não gastar IA nem R2.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              loadTopicIntoEditor(topic);
+                              setClientTab("topics");
+                              focusTopicEditor();
+                            }}
+                            className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700"
+                          >
+                            Abrir Assunto →
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+
                 {metaDaysLeft !== null && metaDaysLeft <= 7 && (
                   <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm font-semibold text-amber-900">
                     Alerta de Validade Meta: seu token expira em{" "}
@@ -9535,6 +9787,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                           Sem categoria (edite p/ definir)
                                         </span>
                                       )}
+                                      {t.repost_mode === "REPOST_ONLY" && (
+                                        <span className="inline-block max-w-full truncate rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-extrabold text-teal-800">
+                                          ♻️ Só Repost
+                                        </span>
+                                      )}
+                                      {t.repost_mode === "AFTER_POOL" && (
+                                        <span className="inline-block max-w-full truncate rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-extrabold text-teal-800">
+                                          {(t.repost_cycle_new ?? 0) > 0
+                                            ? `♻️ Após ${t.repost_target_pool ?? 15}: ${t.repost_cycle_reposts ?? 3} repost / +${t.repost_cycle_new} novo`
+                                            : `♻️ Repost após ${t.repost_target_pool ?? 15}`}
+                                        </span>
+                                      )}
                                     </div>
                                     <span
                                       className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${t.is_active
@@ -10666,6 +10930,259 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                       </div>
                     )
                   )}
+
+                  <div className="space-y-3 rounded-xl border border-teal-200 bg-teal-50/50 p-3.5">
+                    <div>
+                      <p className="text-xs font-extrabold text-teal-950">
+                        Automação de Repostagem (0 MB no R2 • Sem regravar mídia)
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-teal-900/80">
+                        Reutiliza os links já salvos no R2 nos horários deste assunto sem gerar novas imagens nem gastar armazenamento.
+                      </p>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700">
+                        Modo de Repostagem
+                      </label>
+                      <select
+                        value={topicRepostMode}
+                        onChange={(e) =>
+                          setTopicRepostMode(e.target.value as TopicRepostMode)
+                        }
+                        className="mt-1 w-full rounded-lg border border-teal-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-800 outline-none focus:border-teal-500"
+                      >
+                        <option value="OFF">
+                          Desativado (Sempre criar arte nova)
+                        </option>
+                        <option value="REPOST_ONLY">
+                          Só Repostar Acervo Existente (0 MB no R2 / R$ 0 IA de imagem)
+                        </option>
+                        <option value="AFTER_POOL">
+                          Repostar após atingir X criativos no acervo
+                        </option>
+                      </select>
+                    </div>
+                    {topicRepostMode !== "OFF" && (
+                      <div className="space-y-3">
+                        {topicRepostMode === "AFTER_POOL" && (
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700">
+                              Meta do acervo (X criativos publicados)
+                            </label>
+                            <div className="mt-1 flex flex-wrap items-center gap-2">
+                              <input
+                                type="number"
+                                min={1}
+                                max={200}
+                                value={topicRepostTargetPool}
+                                onChange={(e) =>
+                                  setTopicRepostTargetPool(
+                                    Math.max(
+                                      1,
+                                      Math.min(200, Number(e.target.value) || 1)
+                                    )
+                                  )
+                                }
+                                className="w-24 rounded-lg border border-teal-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-teal-500"
+                              />
+                              {([5, 10, 15, 30] as const).map((n) => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() => setTopicRepostTargetPool(n)}
+                                  className={`rounded-md border px-2 py-1 text-[10px] font-bold transition ${
+                                    topicRepostTargetPool === n
+                                      ? "border-teal-600 bg-teal-600 text-white"
+                                      : "border-teal-200 bg-white text-teal-800 hover:bg-teal-100"
+                                  }`}
+                                >
+                                  {n}
+                                </button>
+                              ))}
+                            </div>
+                            {editingTopicId && (
+                              <p className="mt-1 text-[10px] font-semibold text-teal-800">
+                                Publicados neste assunto:{" "}
+                                {
+                                  workspace.posts.filter(
+                                    (p) =>
+                                      p.topic_id === editingTopicId &&
+                                      p.status === "PUBLISHED" &&
+                                      p.image_urls_json.length > 0 &&
+                                      !p.content_json?.is_repost &&
+                                      !p.content_json?.exclude_from_repost
+                                  ).length
+                                }{" "}
+                                criativo(s) únicos registrados no histórico.
+                              </p>
+                            )}
+
+                            <div className="mt-3 space-y-2.5 rounded-lg border border-teal-200/80 bg-white/80 p-3">
+                              <p className="text-[11px] font-extrabold text-teal-950">
+                                Ciclo após atingir {topicRepostTargetPool}{" "}
+                                criativos (do {topicRepostTargetPool + 1}º em
+                                diante)
+                              </p>
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div>
+                                  <label className="block text-[11px] font-bold text-slate-700">
+                                    Repostar quantos seguidos
+                                  </label>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={200}
+                                      value={topicRepostCycleReposts}
+                                      onChange={(e) =>
+                                        setTopicRepostCycleReposts(
+                                          Math.max(
+                                            1,
+                                            Math.min(
+                                              200,
+                                              Number(e.target.value) || 1
+                                            )
+                                          )
+                                        )
+                                      }
+                                      className="w-20 rounded-lg border border-teal-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-teal-500"
+                                    />
+                                    {([3, 6, 10] as const).map((n) => (
+                                      <button
+                                        key={n}
+                                        type="button"
+                                        onClick={() =>
+                                          setTopicRepostCycleReposts(n)
+                                        }
+                                        className={`rounded-md border px-2 py-1 text-[10px] font-bold transition ${
+                                          topicRepostCycleReposts === n
+                                            ? "border-teal-600 bg-teal-600 text-white"
+                                            : "border-teal-200 bg-white text-teal-800 hover:bg-teal-100"
+                                        }`}
+                                      >
+                                        {n}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-bold text-slate-700">
+                                    Depois criar quantos novos
+                                  </label>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={50}
+                                      value={topicRepostCycleNew}
+                                      onChange={(e) => {
+                                        const raw = Number(e.target.value);
+                                        setTopicRepostCycleNew(
+                                          Number.isFinite(raw)
+                                            ? Math.max(
+                                                0,
+                                                Math.min(50, Math.round(raw))
+                                              )
+                                            : 0
+                                        );
+                                      }}
+                                      className="w-20 rounded-lg border border-teal-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-teal-500"
+                                    />
+                                    {([0, 1, 2, 3] as const).map((n) => (
+                                      <button
+                                        key={n}
+                                        type="button"
+                                        onClick={() =>
+                                          setTopicRepostCycleNew(n)
+                                        }
+                                        className={`rounded-md border px-2 py-1 text-[10px] font-bold transition ${
+                                          topicRepostCycleNew === n
+                                            ? "border-teal-600 bg-teal-600 text-white"
+                                            : "border-teal-200 bg-white text-teal-800 hover:bg-teal-100"
+                                        }`}
+                                      >
+                                        {n}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                              <p className="rounded-md bg-teal-50 px-2.5 py-1.5 text-[10px] font-semibold text-teal-900">
+                                {topicRepostCycleNew === 0
+                                  ? `Deixando em 0: após o ${topicRepostTargetPool}º criativo, ele ficará SÓ repostando em fila circular e não criará mais artes novas.`
+                                  : `Ciclo ativo: monta ${topicRepostTargetPool} criativos iniciais → do ${topicRepostTargetPool + 1}º em diante reposta ${topicRepostCycleReposts} seguidos → cria ${topicRepostCycleNew} novo(s) → repete.`}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700">
+                              Legenda na Repostagem
+                            </label>
+                            <select
+                              value={topicRepostCaptionMode}
+                              onChange={(e) =>
+                                setTopicRepostCaptionMode(
+                                  e.target.value as TopicRepostCaptionMode
+                                )
+                              }
+                              className="mt-1 w-full rounded-lg border border-teal-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-teal-500"
+                            >
+                              <option value="SAME">
+                                Mesma legenda original (Custo zero total)
+                              </option>
+                              <option value="NEW_AI">
+                                Gerar nova legenda com IA (mesma imagem)
+                              </option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700">
+                              Não repetir a mesma arte antes de
+                            </label>
+                            <select
+                              value={topicRepostMinDays}
+                              onChange={(e) =>
+                                setTopicRepostMinDays(Number(e.target.value) || 15)
+                              }
+                              className="mt-1 w-full rounded-lg border border-teal-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-teal-500"
+                            >
+                              <option value={3}>3 dias</option>
+                              <option value={7}>7 dias</option>
+                              <option value={15}>15 dias</option>
+                              <option value={30}>30 dias</option>
+                              <option value={60}>60 dias</option>
+                            </select>
+                          </div>
+                        </div>
+                        <p className="text-[10px] text-teal-900/80">
+                          Se todas as imagens deste assunto forem apagadas do R2 no modo &quot;Só Repostar&quot;, o sistema pula a postagem e avisa no Dashboard sem gastar IA nem R2.
+                        </p>
+                        {editingTopicId && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-teal-200/70 pt-2.5">
+                            <span className="text-[10px] font-semibold text-teal-900/80">
+                              Salve o assunto antes de testar o disparo automático.
+                            </span>
+                            <button
+                              type="button"
+                              disabled={
+                                testingTopicRepost ||
+                                savingTopic ||
+                                isDemoAccount
+                              }
+                              onClick={() => void handleTestTopicRepostNow()}
+                              className="rounded-lg border border-teal-300 bg-white px-3 py-1.5 text-[11px] font-bold text-teal-800 shadow-2xs transition hover:bg-teal-100 disabled:opacity-50"
+                            >
+                              {testingTopicRepost
+                                ? "Testando rodada..."
+                                : "▶ Testar Rodada de Repost Agora"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
@@ -13938,6 +14455,38 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   0
                 );
 
+                const getMediaSig = (post: PostHistoryItem) =>
+                  (post.image_urls_json || [])
+                    .map((u) => (typeof u === "string" ? u.trim() : ""))
+                    .filter(Boolean)
+                    .join("|");
+
+                const repostGroups = new Map<string, PostHistoryItem[]>();
+                for (const post of workspace.posts) {
+                  if (post.status === "ERROR" || !post.content_json?.is_repost) {
+                    continue;
+                  }
+                  const sig =
+                    getMediaSig(post) ||
+                    post.content_json?.reposted_from_post_id ||
+                    post.id;
+                  const list = repostGroups.get(sig) || [];
+                  list.push(post);
+                  repostGroups.set(sig, list);
+                }
+
+                const totalRepostsByMediaSig = new Map<string, number>();
+                const repostSeqByPostId = new Map<string, number>();
+                repostGroups.forEach((group, sig) => {
+                  const ordered = [...group].sort((a, b) =>
+                    a.created_at.localeCompare(b.created_at)
+                  );
+                  totalRepostsByMediaSig.set(sig, ordered.length);
+                  ordered.forEach((item, idx) => {
+                    repostSeqByPostId.set(item.id, idx + 1);
+                  });
+                });
+
                 const visiblePosts = sortedFilteredPosts.slice(
                   0,
                   historyVisibleCount
@@ -14228,18 +14777,56 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                 )}
                                 <div className="min-w-0 flex-1 space-y-1 text-xs">
                                   <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                    <span
-                                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${p.status === "PENDING_APPROVAL"
-                                        ? "bg-amber-100 text-amber-800"
-                                        : p.status === "ERROR"
-                                          ? "bg-rose-100 text-rose-700"
-                                          : "bg-emerald-100 text-emerald-700"
-                                        }`}
-                                    >
-                                      {p.status === "PENDING_APPROVAL"
-                                        ? "RASCUNHO PENDENTE"
-                                        : p.status}
-                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${p.status === "PENDING_APPROVAL"
+                                          ? "bg-amber-100 text-amber-800"
+                                          : p.status === "ERROR"
+                                            ? "bg-rose-100 text-rose-700"
+                                            : "bg-emerald-100 text-emerald-700"
+                                          }`}
+                                      >
+                                        {p.status === "PENDING_APPROVAL"
+                                          ? "RASCUNHO PENDENTE"
+                                          : p.status}
+                                      </span>
+                                      {(() => {
+                                        const mediaSig = getMediaSig(p);
+                                        const totalReposts = mediaSig
+                                          ? totalRepostsByMediaSig.get(mediaSig) ||
+                                            0
+                                          : 0;
+                                        const repostSeq =
+                                          repostSeqByPostId.get(p.id) ||
+                                          totalReposts ||
+                                          1;
+                                        if (p.content_json?.is_repost) {
+                                          const countLabel =
+                                            repostSeq === totalReposts ||
+                                            totalReposts <= 1
+                                              ? `${totalReposts || 1}x`
+                                              : `${repostSeq}/${totalReposts}x`;
+                                          return (
+                                            <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-extrabold text-teal-800">
+                                              ♻️ Repost {countLabel} (0 MB)
+                                            </span>
+                                          );
+                                        }
+                                        if (totalReposts > 0) {
+                                          return (
+                                            <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700 ring-1 ring-teal-200">
+                                              ♻️ Repostado {totalReposts}x
+                                            </span>
+                                          );
+                                        }
+                                        return null;
+                                      })()}
+                                      {p.content_json?.exclude_from_repost && (
+                                        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                          Fora do rodízio
+                                        </span>
+                                      )}
+                                    </div>
                                     <span className="text-[11px] text-slate-400">
                                       {new Date(p.created_at).toLocaleString(
                                         "pt-BR"
@@ -14356,6 +14943,39 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       : "Aprovar e Publicar"}
                                   </button>
                                 )}
+                                {p.status === "PUBLISHED" &&
+                                  p.image_urls_json.length > 0 && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          repostingPostId === p.id || isDemoAccount
+                                        }
+                                        onClick={() => void handleRepostNow(p)}
+                                        className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-[11px] font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-60"
+                                        title="Publicar novamente usando o mesmo link do R2 (0 MB)"
+                                      >
+                                        {repostingPostId === p.id
+                                          ? "Repostando..."
+                                          : "♻️ Repostar Agora"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          togglingRepostBlockId === p.id ||
+                                          isDemoAccount
+                                        }
+                                        onClick={() =>
+                                          void handleTogglePostRepostBlock(p)
+                                        }
+                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                                      >
+                                        {p.content_json?.exclude_from_repost
+                                          ? "Incluir no Repost"
+                                          : "Bloquear do Repost"}
+                                      </button>
+                                    </>
+                                  )}
                                 <button
                                   type="button"
                                   disabled={deletingPostId === p.id}

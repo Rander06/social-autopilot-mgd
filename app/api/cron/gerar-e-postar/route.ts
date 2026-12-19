@@ -11,6 +11,7 @@ import {
 import {
   AICreditError,
   autoTagUntaggedTopicPhotos,
+  buildOnTheFlyStory916Url,
   buildVertical916FromFeedUrl,
   cleanCreativePrompt,
   encodeCreativeJpegBuffer,
@@ -32,6 +33,10 @@ import {
   isDemoCompany,
 } from "@/lib/demo-mode";
 import {
+  checkR2MediaUrlAlive,
+  selectNextRepostCandidate,
+} from "@/lib/repost-engine";
+import {
   generateVeoBackgroundClip,
   ReelsAudioMood,
   renderReelsMp4WithCloudRun,
@@ -46,6 +51,7 @@ import {
     getLastTopicHeadlines,
   incrementCompanyPostUsage,
   listPhotosByCompany,
+  listPostsHistory,
   listTopicsByCompany,
   markTopicPhotoUsed,
   normalizePublishTargets,
@@ -69,6 +75,7 @@ import {
   PublishTargets,
   Topic,
   TopicPhotoUsageMode,
+  TopicRepostCaptionMode,
 } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -139,6 +146,9 @@ async function runPostPipeline(params: {
   saveAsDraft?: boolean;
   forcePublish?: boolean;
   draftPostId?: string | null;
+  repostSourcePostId?: string | null;
+  repostCaptionModeOverride?: TopicRepostCaptionMode;
+  repostTestOnly?: boolean;
   userId?: string | null;
 }) {
   const pipelineStartedAt = Date.now();
@@ -148,9 +158,6 @@ async function runPostPipeline(params: {
   const quota = await checkCompanyQuotaAndStatus(params.companyId);
   if (!quota.allowed) {
     throw new Error(quota.reason || "Empresa bloqueada ou cota atingida.");
-  }
-  if (!isDemoCompany(params.companyId)) {
-    await assertCompanyStorageQuota(params.companyId, 500 * 1024);
   }
 
   const topic = params.topic || null;
@@ -290,6 +297,509 @@ async function runPostPipeline(params: {
       secrets.openai_api_key?.trim() ||
       secrets.anthropic_api_key?.trim()
   );
+
+  const hasMetaConnected = Boolean(
+    secrets.meta_access_token?.trim() &&
+      (secrets.ig_user_id?.trim() || secrets.fb_page_id?.trim())
+  );
+  const hasTikTokConnected = Boolean(secrets.tiktok_enabled);
+  const manualRepostPostId = params.repostSourcePostId?.trim() || null;
+  const shouldCheckTopicRepost =
+    !manualRepostPostId &&
+    !params.previewOnly &&
+    !params.draftPostId &&
+    !reusingExistingImages &&
+    !params.manualPhotoUrl?.trim() &&
+    !params.manualPhotoBase64 &&
+    Boolean(topic?.repost_mode && topic.repost_mode !== "OFF");
+
+  if (manualRepostPostId || shouldCheckTopicRepost) {
+    const companyPosts = await listPostsHistory(params.companyId, 500);
+    const repostOnlyTargetIsReels =
+      needsReels &&
+      !needsFeed &&
+      !publishTargets.ig_stories &&
+      !publishTargets.fb_stories &&
+      !publishTargets.tiktok_feed;
+    const topicTitleForRepost =
+      params.customTitle?.trim() || topic?.title || "Campanha Especial";
+
+    let chosenCandidate: Awaited<ReturnType<typeof listPostsHistory>>[number] | null =
+      null;
+    let aliveVideoUrl: string | null = null;
+    let usedCooldownFallback = false;
+
+    if (manualRepostPostId) {
+      const sourcePost = companyPosts.find(
+        (p) => p.id === manualRepostPostId && p.company_id === params.companyId
+      );
+      if (!sourcePost) {
+        throw new Error("Post original não encontrado para repostagem.");
+      }
+      const srcUrls = Array.isArray(sourcePost.image_urls_json)
+        ? sourcePost.image_urls_json
+            .map((u) => (typeof u === "string" ? u.trim() : ""))
+            .filter(Boolean)
+        : [];
+      if (srcUrls.length === 0) {
+        throw new Error("Este post não possui imagem salva no R2 para repostar.");
+      }
+      for (const u of srcUrls) {
+        const alive = await checkR2MediaUrlAlive(u);
+        if (!alive) {
+          throw new Error(
+            "A mídia deste post já foi excluída do armazenamento R2 e não pode ser repostada."
+          );
+        }
+      }
+      if (
+        needsReels &&
+        typeof sourcePost.content_json?.video_url === "string" &&
+        sourcePost.content_json.video_url.trim()
+      ) {
+        const vidUrl = sourcePost.content_json.video_url.trim();
+        const vidAlive = await checkR2MediaUrlAlive(vidUrl);
+        if (vidAlive) aliveVideoUrl = vidUrl;
+      }
+      chosenCandidate = { ...sourcePost, image_urls_json: srcUrls };
+    } else if (topic?.repost_mode && topic.repost_mode !== "OFF") {
+      const targetPool = topic.repost_target_pool ?? 15;
+      const selection = await selectNextRepostCandidate({
+        posts: companyPosts,
+        topicId: topic.id,
+        format,
+        needsReels,
+        repostOnlyTargetIsReels,
+        mode: topic.repost_mode,
+        targetPoolSize: targetPool,
+        minAgeDays: topic.repost_min_days ?? 15,
+        cycleRepostCount: topic.repost_cycle_reposts ?? 3,
+        cycleNewCount: topic.repost_cycle_new ?? 0,
+      });
+
+      if (selection.action === "CREATE_NEW") {
+        if (params.repostTestOnly) {
+          const skipMsg =
+            selection.createNewReason === "INTERLEAVE_NEW_TURN"
+              ? `Teste de repost: ${selection.cycleStatusText} Nenhuma arte nova foi gerada pelo botão de teste (0 gastos de IA/R2).`
+              : `Acervo atual: ${selection.alivePoolCount}/${targetPool} criativo(s) vivo(s) no R2. Nenhuma arte nova foi gerada pelo botão de teste — o repost automático começará ao atingir ${targetPool} criativos.`;
+          log(skipMsg);
+          return {
+            success: true,
+            skippedNewCreation: true,
+            alivePoolCount: selection.alivePoolCount,
+            targetPool,
+            message: skipMsg,
+            logs,
+          };
+        }
+        log(
+          selection.createNewReason === "INTERLEAVE_NEW_TURN"
+            ? selection.cycleStatusText ||
+                "Ciclo de intercalação: gerando novo criativo antes do próximo bloco de repostagens."
+            : `Acervo de repostagem: ${selection.alivePoolCount}/${targetPool} criativo(s) vivo(s) no R2 — gerando novo criativo até atingir a meta.`
+        );
+      } else if (selection.action === "SKIP_EMPTY_POOL") {
+        const skipMsg = `Repostagem pausada: nenhuma mídia viva encontrada no R2 para o assunto "${topicTitleForRepost}" (Modo: Só Repostar Acervo). Nenhum gasto de IA ou R2 foi gerado.`;
+        log(skipMsg);
+        await recordGeneratedPost({
+          company_id: params.companyId,
+          topic_id: topic.id,
+          topic_title: topicTitleForRepost,
+          ai_provider_used: "REPOST (Pausado)",
+          format,
+          aspect_ratio: aspectRatio,
+          slides_count: 0,
+          headline: "Repostagem pausada: acervo vazio no R2",
+          content_json: {
+            tema_visual: "",
+            headline_arte: "Repostagem pausada: acervo vazio no R2",
+            subtitulo_arte: "",
+            dor_vs_solucao: "",
+            destaque_selo: "",
+            beneficios: [],
+            slides: [],
+            legenda: skipMsg,
+            hashtags: "",
+          },
+          image_urls_json: [],
+          publish_targets: publishTargets,
+          ig_post_id: null,
+          fb_post_id: null,
+          tiktok_post_id: null,
+          status: "ERROR",
+          logs_json: logs,
+        }).catch(() => {});
+        await appendAuditLog({
+          company_id: params.companyId,
+          user_id: params.userId,
+          action: "REPOST_SKIPPED_EMPTY_POOL",
+          details_json: {
+            topic_id: topic.id,
+            topic_title: topicTitleForRepost,
+          },
+        }).catch(() => {});
+        throw new Error(skipMsg);
+      } else if (selection.candidate) {
+        chosenCandidate = selection.candidate;
+        aliveVideoUrl = selection.aliveVideoUrl ?? null;
+        usedCooldownFallback = Boolean(selection.usedCooldownFallback);
+      }
+    }
+
+    if (chosenCandidate) {
+      if (!hasMetaConnected && !hasTikTokConnected) {
+        throw new Error(
+          "Nenhuma rede social conectada (Instagram/Facebook ou TikTok). Conecte suas redes na aba Integrações antes de repostar."
+        );
+      }
+      if (
+        !params.previewOnly &&
+        !params.saveAsDraft &&
+        approvalMode === "AUTO" &&
+        needsMetaTarget &&
+        !secrets.meta_access_token?.trim()
+      ) {
+        throw new Error(
+          "META_ACCESS_TOKEN não configurado nas Integrações desta empresa."
+        );
+      }
+
+      const captionMode: TopicRepostCaptionMode =
+        params.repostCaptionModeOverride || topic?.repost_caption_mode || "SAME";
+      const repostImageUrls = [...chosenCandidate.image_urls_json];
+      const repostFormat: PostFormat =
+        repostImageUrls.length > 1 ? "CAROUSEL" : "SINGLE";
+      const repostAspectRatio: AspectRatio =
+        !needsFeed && needsVertical ? "9:16" : chosenCandidate.aspect_ratio || aspectRatio;
+      const repostStoryImageUrls = needsVertical
+        ? repostAspectRatio === "9:16"
+          ? [...repostImageUrls]
+          : repostImageUrls.map((u) => buildOnTheFlyStory916Url(u))
+        : [];
+      const repostVideoUrl = needsReels ? aliveVideoUrl : null;
+      if (needsReels && !aliveVideoUrl) {
+        log(
+          "Vídeo Reels anterior não está mais no R2; repostando imagem sem gerar novo MP4 (0 MB no R2)."
+        );
+      }
+
+      const baseContent: GeneratedContentPayload = {
+        ...chosenCandidate.content_json,
+        is_repost: true,
+        reposted_from_post_id: chosenCandidate.id,
+        exclude_from_repost: false,
+      };
+      delete baseContent.published_meta_ids;
+      delete baseContent.organic_metrics;
+
+      let repostProviderUsed = "REPOST (0 MB R2)";
+      if (captionMode === "NEW_AI") {
+        if (!hasAnyClientAiKey) {
+          log(
+            "Legenda nova por IA solicitada, mas nenhuma chave de IA está cadastrada — reutilizando legenda original."
+          );
+        } else {
+          try {
+            const aiPrefsRepost = resolveCompanyAIServicePreferences({
+              preferred_text_ai: secrets.preferred_text_ai,
+              preferred_image_ai: secrets.preferred_image_ai,
+              ai_service_preferences: secrets.ai_service_preferences,
+            });
+            const resolvedTextPref =
+              resolveTopicTextSelection(
+                params.preferredTextAI || topic?.preferred_text_ai,
+                params.preferredTextModel || topic?.preferred_text_model
+              ) || aiPrefsRepost.post_copy;
+            const refreshed = await generateContentWithMultiAI({
+              companyName: quota.company.name,
+              topicTitle: topicTitleForRepost,
+              promptInstructions: `${topic?.prompt_instructions || ""}\nEscreva uma NOVA legenda e hashtags (ângulo diferente da anterior) para republicar a arte já pronta com título: "${chosenCandidate.headline}".`.trim(),
+              offerPrice: topic?.offer_price || null,
+              benefits: topic?.benefits_json || [],
+              format: repostFormat,
+              slidesCount: repostImageUrls.length,
+              ctaDefault: brand.cta_default || "Fale conosco no WhatsApp",
+              previousHeadlines: [chosenCandidate.headline],
+              preferredProvider: toLegacyTextProvider(resolvedTextPref.provider),
+              preferredModel: resolvedTextPref.model,
+              keys: {
+                gemini: secrets.gemini_api_key,
+                openai: secrets.openai_api_key,
+                anthropic: secrets.anthropic_api_key,
+              },
+              logs,
+            });
+            baseContent.legenda =
+              refreshed.content.legenda || baseContent.legenda;
+            baseContent.hashtags =
+              refreshed.content.hashtags || baseContent.hashtags;
+            repostProviderUsed = `REPOST + ${refreshed.providerUsed} (Legenda)`;
+          } catch (capErr) {
+            log(
+              `Aviso ao renovar legenda por IA (${
+                capErr instanceof Error ? capErr.message : String(capErr)
+              }); reutilizando legenda original.`
+            );
+          }
+        }
+      }
+
+      baseContent.video_url = repostVideoUrl;
+      log(
+        `Repostagem ativada: reutilizando mídia existente do R2 (post original ${chosenCandidate.id}, 0 KB gravados no R2${
+          usedCooldownFallback ? ", acervo em rotação rápida" : ""
+        }).`
+      );
+
+      if (approvalMode === "DRAFT" && !manualRepostPostId) {
+        log(
+          "Assunto configurado como Aprovação Manual: repost salvo como rascunho no Dashboard."
+        );
+        const savedDraft = await recordGeneratedPost({
+          company_id: params.companyId,
+          topic_id: topic?.id || chosenCandidate.topic_id || null,
+          topic_title: topicTitleForRepost,
+          ai_provider_used: repostProviderUsed,
+          format: repostFormat,
+          aspect_ratio: repostAspectRatio,
+          slides_count: repostImageUrls.length,
+          headline: baseContent.headline_arte || chosenCandidate.headline,
+          content_json: baseContent,
+          image_urls_json: repostImageUrls,
+          story_image_urls_json: repostStoryImageUrls,
+          publish_targets: publishTargets,
+          ig_post_id: null,
+          fb_post_id: null,
+          tiktok_post_id: null,
+          status: "PENDING_APPROVAL",
+          logs_json: logs,
+        });
+        await appendAuditLog({
+          company_id: params.companyId,
+          user_id: params.userId,
+          action: "POST_DRAFT_CREATED",
+          details_json: {
+            post_id: savedDraft.id,
+            reposted_from_post_id: chosenCandidate.id,
+            headline: savedDraft.headline,
+          },
+        });
+        return {
+          success: true,
+          status: "PENDING_APPROVAL",
+          isRepost: true,
+          providerUsed: repostProviderUsed,
+          imageProviderUsed: "REPOST (0 MB R2)",
+          postRecord: savedDraft,
+          imageUrl: repostImageUrls[0],
+          imageUrls: repostImageUrls,
+          storyImageUrls: repostStoryImageUrls,
+          videoUrl: repostVideoUrl,
+          publishTargets,
+          post: baseContent,
+          logs,
+        };
+      }
+
+      const fullCaptionRepost = `${(baseContent.legenda || "").trim()}\n\n${(
+        baseContent.hashtags || ""
+      ).trim()}`.trim();
+      const freshTikTokTokenRepost = await refreshTikTokTokenIfNeeded(
+        params.companyId
+      );
+      const siteBaseUrlRepost = (
+        process.env.NEXT_PUBLIC_SITE_URL || "https://social.pilotflow.com.br"
+      )
+        .trim()
+        .replace(/\/+$/, "");
+      const verticalOrFeedForTikTokRepost =
+        repostStoryImageUrls.length > 0 ? repostStoryImageUrls : repostImageUrls;
+      const tiktokImageUrlsRepost = verticalOrFeedForTikTokRepost.map((u) =>
+        u.includes("/api/media/proxy?")
+          ? u
+          : `${siteBaseUrlRepost}/api/media/proxy?url=${encodeURIComponent(u)}`
+      );
+
+      let savedRepost = await recordGeneratedPost({
+        company_id: params.companyId,
+        topic_id: topic?.id || chosenCandidate.topic_id || null,
+        topic_title: topicTitleForRepost,
+        ai_provider_used: repostProviderUsed,
+        format: repostFormat,
+        aspect_ratio: repostAspectRatio,
+        slides_count: repostImageUrls.length,
+        headline: baseContent.headline_arte || chosenCandidate.headline,
+        content_json: baseContent,
+        image_urls_json: repostImageUrls,
+        story_image_urls_json: repostStoryImageUrls,
+        publish_targets: publishTargets,
+        ig_post_id: null,
+        fb_post_id: null,
+        tiktok_post_id: null,
+        status: "PENDING_APPROVAL",
+        logs_json: logs,
+      });
+      const trackedRepostId = savedRepost.id;
+      let igIdRepost: string | null = null;
+      let fbIdRepost: string | null = null;
+      let tkIdRepost: string | null = null;
+      let metaIdsRepost: PublishedMetaChannelIds = {};
+
+      try {
+        const [metaSettled, tkSettled] = await Promise.allSettled([
+          publishToMetaChannels({
+            igUserId: secrets.ig_user_id,
+            fbPageId: secrets.fb_page_id,
+            metaAccessToken: secrets.meta_access_token,
+            imageUrls: repostImageUrls,
+            storyImageUrls: repostStoryImageUrls,
+            videoUrl: repostVideoUrl,
+            caption: fullCaptionRepost,
+            publishTargets,
+            publishToStories:
+              publishTargets.ig_stories || publishTargets.fb_stories,
+            logs,
+            onPartialPublish: async (ids) => {
+              if (ids.instagramPostId) igIdRepost = ids.instagramPostId;
+              if (ids.facebookPostId) fbIdRepost = ids.facebookPostId;
+              if (ids.channelIds) {
+                metaIdsRepost = { ...metaIdsRepost, ...ids.channelIds };
+              }
+              const patch: Parameters<typeof updatePostRecord>[1] = {
+                logs_json: [...logs],
+                content_json: {
+                  ...baseContent,
+                  published_meta_ids: metaIdsRepost,
+                },
+              };
+              if (ids.instagramPostId) patch.ig_post_id = ids.instagramPostId;
+              if (ids.facebookPostId) patch.fb_post_id = ids.facebookPostId;
+              await updatePostRecord(trackedRepostId, patch).catch(() => {});
+            },
+          }),
+          publishToTikTok({
+            tiktokAccessToken: freshTikTokTokenRepost,
+            enabled: Boolean(
+              secrets.tiktok_enabled && publishTargets.tiktok_feed
+            ),
+            imageUrls: tiktokImageUrlsRepost,
+            caption: fullCaptionRepost,
+            logs,
+            onPublished: async (tkId) => {
+              tkIdRepost = tkId;
+              await updatePostRecord(trackedRepostId, {
+                tiktok_post_id: tkId,
+                logs_json: [...logs],
+              }).catch(() => {});
+            },
+          }),
+        ]);
+
+        if (tkSettled.status === "fulfilled" && tkSettled.value) {
+          tkIdRepost = tkSettled.value;
+        }
+        if (metaSettled.status === "fulfilled") {
+          igIdRepost = metaSettled.value.instagramPostId;
+          fbIdRepost = metaSettled.value.facebookPostId;
+          if (metaSettled.value.channelIds) {
+            metaIdsRepost = {
+              ...metaIdsRepost,
+              ...metaSettled.value.channelIds,
+            };
+          }
+        }
+        if (metaSettled.status === "rejected") throw metaSettled.reason;
+        if (tkSettled.status === "rejected") throw tkSettled.reason;
+
+        const updatedRepost = await updatePostRecord(trackedRepostId, {
+          status: "PUBLISHED",
+          created_at: new Date().toISOString(),
+          content_json: {
+            ...baseContent,
+            published_meta_ids: metaIdsRepost,
+          },
+          ig_post_id: igIdRepost,
+          fb_post_id: fbIdRepost,
+          tiktok_post_id: tkIdRepost,
+          logs_json: logs,
+        });
+        if (updatedRepost) savedRepost = updatedRepost;
+        await incrementCompanyPostUsage(
+          params.companyId,
+          topic?.id || chosenCandidate.topic_id
+        );
+      } catch (pubErr) {
+        logs.push(
+          `ERRO_PUBLICACAO: ${
+            pubErr instanceof Error ? pubErr.message : String(pubErr)
+          }`
+        );
+        await updatePostRecord(trackedRepostId, {
+          status: "ERROR",
+          content_json: {
+            ...baseContent,
+            published_meta_ids: metaIdsRepost,
+          },
+          ...(igIdRepost ? { ig_post_id: igIdRepost } : {}),
+          ...(fbIdRepost ? { fb_post_id: fbIdRepost } : {}),
+          ...(tkIdRepost ? { tiktok_post_id: tkIdRepost } : {}),
+          logs_json: logs,
+        }).catch(() => {});
+        throw pubErr;
+      }
+
+      await appendAuditLog({
+        company_id: params.companyId,
+        user_id: params.userId,
+        action: "POST_REPOSTED",
+        details_json: {
+          post_id: savedRepost.id,
+          reposted_from_post_id: chosenCandidate.id,
+          providerUsed: repostProviderUsed,
+          instagramPostId: igIdRepost,
+          facebookPostId: fbIdRepost,
+          tiktokPostId: tkIdRepost,
+        },
+      });
+
+      return {
+        success: true,
+        status: "PUBLISHED",
+        isRepost: true,
+        mode: repostFormat === "CAROUSEL" ? "carrossel" : "imagem",
+        providerUsed: repostProviderUsed,
+        imageProviderUsed: "REPOST (0 MB R2)",
+        imageUrl: repostImageUrls[0],
+        imageUrls: repostImageUrls,
+        storyImageUrls: repostStoryImageUrls,
+        videoUrl: repostVideoUrl,
+        publishTargets,
+        instagramPostId: igIdRepost,
+        facebookPostId: fbIdRepost,
+        tiktokPostId: tkIdRepost,
+        generatedAt: savedRepost.created_at,
+        post: baseContent,
+        postRecord: savedRepost,
+        logs,
+      };
+    }
+  }
+
+  if (params.repostTestOnly) {
+    return {
+      success: true,
+      skippedNewCreation: true,
+      message:
+        "O Modo de Repostagem está desativado neste assunto. Nenhuma arte nova foi gerada pelo teste.",
+      logs,
+    };
+  }
+
+  if (!isDemoCompany(params.companyId)) {
+    await assertCompanyStorageQuota(params.companyId, 500 * 1024);
+  }
+
   if (!hasAnyClientAiKey) {
     throw new Error(
       "Nenhuma chave de IA própria configurada nesta empresa. Cadastre sua chave (Gemini, OpenAI ou Claude) na aba Integrações."
@@ -309,11 +819,6 @@ async function runPostPipeline(params: {
     );
   }
 
-  const hasMetaConnected = Boolean(
-    secrets.meta_access_token?.trim() &&
-      (secrets.ig_user_id?.trim() || secrets.fb_page_id?.trim())
-  );
-  const hasTikTokConnected = Boolean(secrets.tiktok_enabled);
   if (!hasMetaConnected && !hasTikTokConnected) {
     throw new Error(
       "Nenhuma rede social conectada (Instagram/Facebook ou TikTok). Conecte suas redes na aba Integrações antes de criar ou publicar posts."
@@ -1686,6 +2191,18 @@ export async function POST(request: NextRequest) {
         typeof body.draftPostId === "string" && body.draftPostId.trim()
           ? body.draftPostId.trim()
           : null,
+      repostSourcePostId:
+        typeof body.repostSourcePostId === "string" &&
+        body.repostSourcePostId.trim()
+          ? body.repostSourcePostId.trim()
+          : null,
+      repostCaptionModeOverride:
+        body.repostCaptionMode === "NEW_AI"
+          ? "NEW_AI"
+          : body.repostCaptionMode === "SAME"
+            ? "SAME"
+            : undefined,
+      repostTestOnly: Boolean(body.repostTestOnly),
       userId: session?.userId,
     });
 

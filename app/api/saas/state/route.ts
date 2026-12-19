@@ -92,6 +92,8 @@ import {
   PublishTargets,
   TopicPhotoRole,
   TopicPhotoUsageMode,
+  TopicRepostCaptionMode,
+  TopicRepostMode,
   UserAccount,
 } from "@/lib/types";
 
@@ -1252,6 +1254,33 @@ export async function POST(request: NextRequest) {
             ? (topicPayload.schedule_times as string[])
             : undefined,
           schedule_time: String(topicPayload.schedule_time || "10:00"),
+          repost_mode:
+            topicPayload.repost_mode === "REPOST_ONLY" ||
+            topicPayload.repost_mode === "AFTER_POOL" ||
+            topicPayload.repost_mode === "OFF"
+              ? (topicPayload.repost_mode as TopicRepostMode)
+              : undefined,
+          repost_target_pool:
+            topicPayload.repost_target_pool !== undefined
+              ? Number(topicPayload.repost_target_pool)
+              : undefined,
+          repost_caption_mode:
+            topicPayload.repost_caption_mode === "NEW_AI" ||
+            topicPayload.repost_caption_mode === "SAME"
+              ? (topicPayload.repost_caption_mode as TopicRepostCaptionMode)
+              : undefined,
+          repost_min_days:
+            topicPayload.repost_min_days !== undefined
+              ? Number(topicPayload.repost_min_days)
+              : undefined,
+          repost_cycle_reposts:
+            topicPayload.repost_cycle_reposts !== undefined
+              ? Number(topicPayload.repost_cycle_reposts)
+              : undefined,
+          repost_cycle_new:
+            topicPayload.repost_cycle_new !== undefined
+              ? Number(topicPayload.repost_cycle_new)
+              : undefined,
           is_active:
             typeof topicPayload.is_active === "boolean"
               ? topicPayload.is_active
@@ -1367,6 +1396,12 @@ export async function POST(request: NextRequest) {
             ? [...source.schedule_times]
             : undefined,
           schedule_time: source.schedule_time || "10:00",
+          repost_mode: source.repost_mode ?? "OFF",
+          repost_target_pool: source.repost_target_pool ?? 15,
+          repost_caption_mode: source.repost_caption_mode ?? "SAME",
+          repost_min_days: source.repost_min_days ?? 15,
+          repost_cycle_reposts: source.repost_cycle_reposts ?? 3,
+          repost_cycle_new: source.repost_cycle_new ?? 0,
           is_active: source.is_active,
         },
         session.userId
@@ -1995,6 +2030,75 @@ export async function POST(request: NextRequest) {
       });
 
       return NextResponse.json({ post: savedDraft });
+    }
+
+    if (action === "toggle_post_repost_block") {
+      if (isDemoVisitorSession(session.role, targetCompanyId)) {
+        return NextResponse.json(
+          { error: DEMO_MODE_READONLY_MESSAGE },
+          { status: 403 }
+        );
+      }
+      const postId = String(body.postId || "").trim();
+      const exclude = Boolean(body.exclude);
+      if (!postId) {
+        return NextResponse.json(
+          { error: "ID da publicação não informado." },
+          { status: 400 }
+        );
+      }
+      const posts = await listPostsHistory(targetCompanyId, 500);
+      const targetPost = posts.find(
+        (p) => p.id === postId && p.company_id === targetCompanyId
+      );
+      if (!targetPost) {
+        return NextResponse.json(
+          { error: "Publicação não encontrada." },
+          { status: 404 }
+        );
+      }
+      const canonicalKey = Array.isArray(targetPost.image_urls_json)
+        ? targetPost.image_urls_json
+            .map((u) => (typeof u === "string" ? u.trim() : ""))
+            .filter(Boolean)
+            .join("|")
+        : "";
+      const groupPosts = canonicalKey
+        ? posts.filter((p) => {
+            if (p.company_id !== targetCompanyId) return false;
+            const k = Array.isArray(p.image_urls_json)
+              ? p.image_urls_json
+                  .map((u) => (typeof u === "string" ? u.trim() : ""))
+                  .filter(Boolean)
+                  .join("|")
+              : "";
+            return k === canonicalKey;
+          })
+        : [targetPost];
+
+      await Promise.all(
+        groupPosts.map((p) =>
+          updatePostRecord(p.id, {
+            content_json: {
+              ...p.content_json,
+              exclude_from_repost: exclude,
+            },
+          })
+        )
+      );
+
+      await appendAuditLog({
+        company_id: targetCompanyId,
+        user_id: session.userId,
+        action: exclude ? "REPOST_POST_BLOCKED" : "REPOST_POST_ALLOWED",
+        details_json: {
+          post_id: targetPost.id,
+          affected_count: groupPosts.length,
+        },
+      }).catch(() => {});
+
+      const workspace = await getCompanyWorkspace(targetCompanyId);
+      return NextResponse.json({ workspace });
     }
 
     if (action === "delete_draft_post" || action === "delete_post") {

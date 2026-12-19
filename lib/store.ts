@@ -59,6 +59,7 @@ import {
   Plan,
   PostHistoryItem,
   PublishTargets,
+  StorageCreationMode,
   StorageObjectCategory,
   StorageObjectItem,
   Topic,
@@ -66,6 +67,8 @@ import {
   TopicPhoto,
   TopicPhotoRole,
   TopicPhotoUsageMode,
+  TopicRepostCaptionMode,
+  TopicRepostMode,
   UserAccount,
 } from "./types";
 import { extractPublishedMetaChannelIds } from "./meta-published-ids";
@@ -1932,6 +1935,58 @@ function unpackTopicRow(t: Topic): Topic {
     photoUsageMode = photoUsageMode || "NO_PHOTO";
   }
 
+  let repostMode: TopicRepostMode =
+    t.repost_mode === "REPOST_ONLY" || t.repost_mode === "AFTER_POOL"
+      ? t.repost_mode
+      : "OFF";
+  let repostTargetPool = Number(t.repost_target_pool ?? 15);
+  let repostCaptionMode: TopicRepostCaptionMode =
+    t.repost_caption_mode === "NEW_AI" ? "NEW_AI" : "SAME";
+  let repostMinDays = Number(t.repost_min_days ?? 15);
+  let repostCycleReposts = Number(t.repost_cycle_reposts ?? 3);
+  let repostCycleNew = Number(t.repost_cycle_new ?? 0);
+
+  const rawRepost = extractMarkerValue("__repost:");
+  if (rawRepost) {
+    const [m, poolStr, cap, daysStr, cycleRepStr, cycleNewStr] =
+      rawRepost.split(":");
+    if (m === "REPOST_ONLY" || m === "AFTER_POOL" || m === "OFF") {
+      repostMode = m;
+    }
+    const parsedPool = Number(poolStr);
+    if (Number.isFinite(parsedPool)) repostTargetPool = parsedPool;
+    if (cap === "NEW_AI" || cap === "SAME") repostCaptionMode = cap;
+    const parsedDays = Number(daysStr);
+    if (Number.isFinite(parsedDays)) repostMinDays = parsedDays;
+    if (cycleRepStr !== undefined) {
+      const parsedRep = Number(cycleRepStr);
+      if (Number.isFinite(parsedRep)) repostCycleReposts = parsedRep;
+    }
+    if (cycleNewStr !== undefined) {
+      const parsedNew = Number(cycleNewStr);
+      if (Number.isFinite(parsedNew)) repostCycleNew = parsedNew;
+    }
+  }
+  repostTargetPool = Math.max(
+    1,
+    Math.min(200, Math.round(Number.isFinite(repostTargetPool) ? repostTargetPool : 15))
+  );
+  repostMinDays = Math.max(
+    1,
+    Math.min(365, Math.round(Number.isFinite(repostMinDays) ? repostMinDays : 15))
+  );
+  repostCycleReposts = Math.max(
+    1,
+    Math.min(
+      200,
+      Math.round(Number.isFinite(repostCycleReposts) ? repostCycleReposts : 3)
+    )
+  );
+  repostCycleNew = Math.max(
+    0,
+    Math.min(50, Math.round(Number.isFinite(repostCycleNew) ? repostCycleNew : 0))
+  );
+
   const storiesMarker = "__stories:1";
   if (cleanNiche.includes(storiesMarker)) {
     publishToStories = true;
@@ -1979,6 +2034,12 @@ function unpackTopicRow(t: Topic): Topic {
     aspect_ratio: derivedRatio,
     schedule_times,
     schedule_time: schedule_times[0],
+    repost_mode: repostMode,
+    repost_target_pool: repostTargetPool,
+    repost_caption_mode: repostCaptionMode,
+    repost_min_days: repostMinDays,
+    repost_cycle_reposts: repostCycleReposts,
+    repost_cycle_new: repostCycleNew,
   };
 }
 
@@ -3025,6 +3086,59 @@ export async function upsertTopic(
       input.schedule_days ?? existing?.schedule_days ?? [1, 3, 5],
     schedule_time: serializedTime,
     schedule_times: parsedTimes,
+    repost_mode:
+      input.repost_mode === "REPOST_ONLY" ||
+      input.repost_mode === "AFTER_POOL" ||
+      input.repost_mode === "OFF"
+        ? input.repost_mode
+        : existing?.repost_mode ?? "OFF",
+    repost_target_pool: Math.max(
+      1,
+      Math.min(
+        200,
+        Math.round(
+          Number(input.repost_target_pool ?? existing?.repost_target_pool ?? 15) || 15
+        )
+      )
+    ),
+    repost_caption_mode:
+      input.repost_caption_mode === "NEW_AI" ||
+      input.repost_caption_mode === "SAME"
+        ? input.repost_caption_mode
+        : existing?.repost_caption_mode ?? "SAME",
+    repost_min_days: Math.max(
+      1,
+      Math.min(
+        365,
+        Math.round(
+          Number(input.repost_min_days ?? existing?.repost_min_days ?? 15) || 15
+        )
+      )
+    ),
+    repost_cycle_reposts: Math.max(
+      1,
+      Math.min(
+        200,
+        Math.round(
+          Number(
+            input.repost_cycle_reposts ?? existing?.repost_cycle_reposts ?? 3
+          ) || 3
+        )
+      )
+    ),
+    repost_cycle_new: Math.max(
+      0,
+      Math.min(
+        50,
+        Math.round(
+          Number.isFinite(
+            Number(input.repost_cycle_new ?? existing?.repost_cycle_new ?? 0)
+          )
+            ? Number(input.repost_cycle_new ?? existing?.repost_cycle_new ?? 0)
+            : 0
+        )
+      )
+    ),
     is_active: input.is_active ?? existing?.is_active ?? true,
     last_posted_at: existing?.last_posted_at || null,
     created_at: existing?.created_at || new Date().toISOString(),
@@ -3045,6 +3159,10 @@ export async function upsertTopic(
           : topic.photo_usage_mode === "NO_PHOTO"
             ? "__photousage:none"
             : ""
+    }${
+      topic.repost_mode && topic.repost_mode !== "OFF"
+        ? `__repost:${topic.repost_mode}:${topic.repost_target_pool ?? 15}:${topic.repost_caption_mode ?? "SAME"}:${topic.repost_min_days ?? 15}:${topic.repost_cycle_reposts ?? 3}:${topic.repost_cycle_new ?? 0}`
+        : ""
     }`;
     const packedNiche = `${topic.niche_template || "custom"}__targets:${serializePublishTargets(
       publishTargets
@@ -3060,6 +3178,12 @@ export async function upsertTopic(
     delete dbTopic.preferred_image_model;
     delete dbTopic.preferred_text_ai;
     delete dbTopic.preferred_text_model;
+    delete dbTopic.repost_mode;
+    delete dbTopic.repost_target_pool;
+    delete dbTopic.repost_caption_mode;
+    delete dbTopic.repost_min_days;
+    delete dbTopic.repost_cycle_reposts;
+    delete dbTopic.repost_cycle_new;
     try {
       await sbRequest("topics?on_conflict=id", {
         method: "POST",
@@ -4030,11 +4154,35 @@ export async function getCompanyStorageSnapshot(
     return { summary, files: [] };
   }
 
-  const [photos, posts, brand] = await Promise.all([
+  const [photos, posts, brand, topics] = await Promise.all([
     listPhotosByCompany(companyId).catch(() => []),
     listPostsHistory(companyId, 500).catch(() => []),
     getBrandSettings(companyId).catch(() => null),
+    listTopicsByCompany(companyId).catch(() => []),
   ]);
+
+  const normalizeCreationMode = (
+    raw?: string | null
+  ): StorageCreationMode | null => {
+    if (!raw) return null;
+    if (raw === "RAW_ART") return "RAW_ART";
+    if (raw === "NONE") return "NONE";
+    if (
+      raw === "AI_FULL_CREATIVE" ||
+      raw === "FULL_AI" ||
+      raw === "ENHANCE" ||
+      raw === "AMBIENT"
+    ) {
+      return "AI_FULL_CREATIVE";
+    }
+    return null;
+  };
+
+  const topicModeById = new Map<string, StorageCreationMode>();
+  for (const t of topics) {
+    const mode = normalizeCreationMode(t.ai_photo_mode);
+    if (mode) topicModeById.set(t.id, mode);
+  }
 
   const logoUrls = new Set(
     [brand?.logo_url, brand?.logo_dark_url]
@@ -4042,18 +4190,87 @@ export async function getCompanyStorageSnapshot(
       .map((u) => u.trim())
   );
   const activePhotoUrls = new Set<string>();
+  const urlCreationModeMap = new Map<string, StorageCreationMode>();
   for (const ph of photos) {
-    if (ph.original_url) activePhotoUrls.add(ph.original_url.trim());
-    if (ph.enhanced_url) activePhotoUrls.add(ph.enhanced_url.trim());
+    const topicMode = ph.topic_id ? topicModeById.get(ph.topic_id) : undefined;
+    if (ph.original_url) {
+      const clean = ph.original_url.trim();
+      activePhotoUrls.add(clean);
+      if (topicMode) urlCreationModeMap.set(clean, topicMode);
+    }
+    if (ph.enhanced_url) {
+      const clean = ph.enhanced_url.trim();
+      activePhotoUrls.add(clean);
+      if (topicMode) urlCreationModeMap.set(clean, topicMode);
+    }
   }
 
+  const detectPostCreationMode = (
+    p: (typeof posts)[number]
+  ): StorageCreationMode | null => {
+    const logsText = Array.isArray(p.logs_json) ? p.logs_json.join("\n") : "";
+    if (
+      /Modo 3\s*\(|Modo 100% IA|100% IA — Prompt Livre|Criativo 100% IA/i.test(
+        logsText
+      )
+    ) {
+      return "AI_FULL_CREATIVE";
+    }
+    if (/Modo 2\s*\(|Arte Pronta/i.test(logsText)) {
+      return "RAW_ART";
+    }
+    if (/Modo 1\s*\(|Cards originais/i.test(logsText)) {
+      return "NONE";
+    }
+    const firstImg = Array.isArray(p.image_urls_json)
+      ? p.image_urls_json[0] || ""
+      : "";
+    if (/\/ai-creatives\//i.test(firstImg) || /\/enhanced\//i.test(firstImg)) {
+      return "AI_FULL_CREATIVE";
+    }
+    if (/\/posts\//i.test(firstImg)) return "NONE";
+    if (p.topic_id && topicModeById.has(p.topic_id)) {
+      return topicModeById.get(p.topic_id) || null;
+    }
+    return null;
+  };
+
+  const repostTopicIds = new Set(
+    topics
+      .filter((t) => t.is_active && t.repost_mode && t.repost_mode !== "OFF")
+      .map((t) => t.id)
+  );
+  const repostPoolUrls = new Set<string>();
   const draftMediaUrls = new Set<string>();
   const publishedMediaDateMap = new Map<string, string>();
   for (const p of posts) {
+    const postMode = detectPostCreationMode(p);
     const mediaUrls = [
       ...(Array.isArray(p.image_urls_json) ? p.image_urls_json : []),
       ...(Array.isArray(p.story_image_urls_json) ? p.story_image_urls_json : []),
+      ...(typeof p.content_json?.video_url === "string" &&
+      p.content_json.video_url.trim()
+        ? [p.content_json.video_url]
+        : []),
     ].filter((u): u is string => typeof u === "string" && u.trim().length > 0);
+    if (
+      p.status === "PUBLISHED" &&
+      !p.content_json?.exclude_from_repost &&
+      p.topic_id &&
+      repostTopicIds.has(p.topic_id)
+    ) {
+      for (const u of mediaUrls) {
+        repostPoolUrls.add(u.trim());
+      }
+    }
+    if (postMode) {
+      for (const u of mediaUrls) {
+        const clean = u.trim();
+        if (!urlCreationModeMap.has(clean)) {
+          urlCreationModeMap.set(clean, postMode);
+        }
+      }
+    }
     if (p.status === "PUBLISHED") {
       for (const u of mediaUrls) {
         const clean = u.trim();
@@ -4062,7 +4279,7 @@ export async function getCompanyStorageSnapshot(
           publishedMediaDateMap.set(clean, p.created_at || "");
         }
       }
-    } else {
+    } else if (p.status !== "ERROR") {
       for (const u of mediaUrls) {
         draftMediaUrls.add(u.trim());
       }
@@ -4087,6 +4304,13 @@ export async function getCompanyStorageSnapshot(
       }
       const postCreatedAt = publishedMediaDateMap.get(cleanUrl) || null;
       const isPublishedPostMedia = Boolean(postCreatedAt) && !inUse;
+      const lowerKey = item.key.toLowerCase();
+      const creationMode: StorageCreationMode | null =
+        lowerKey.includes("/ai-creatives/") || lowerKey.includes("/enhanced/")
+          ? "AI_FULL_CREATIVE"
+          : lowerKey.includes("/posts/")
+            ? "NONE"
+            : urlCreationModeMap.get(cleanUrl) ?? null;
 
       return {
         key: item.key,
@@ -4098,6 +4322,8 @@ export async function getCompanyStorageSnapshot(
         inUseReason,
         isPublishedPostMedia,
         postCreatedAt,
+        creationMode,
+        inRepostPool: repostPoolUrls.has(cleanUrl),
       };
     })
     .sort((a, b) => {

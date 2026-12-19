@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CompanyStorageSummary,
+  StorageCreationMode,
   StorageObjectCategory,
   StorageObjectItem,
 } from "@/lib/types";
@@ -23,6 +24,12 @@ const CATEGORY_LABELS: Record<StorageObjectCategory, string> = {
   REELS_VIDEOS: "Vídeos Reels",
   BRAND_LOGOS: "Logomarca",
   OTHER: "Outros",
+};
+
+const CREATION_MODE_BADGES: Record<StorageCreationMode, string> = {
+  NONE: "Modo 1: Padrão",
+  RAW_ART: "Modo 2: Arte Pronta",
+  AI_FULL_CREATIVE: "Modo 3: 100% IA",
 };
 
 function formatBytes(bytes: number): string {
@@ -72,6 +79,7 @@ export function StorageManagerPanel({
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<"ALL" | StorageObjectCategory>("ALL");
+  const [creationModeFilter, setCreationModeFilter] = useState<"ALL" | StorageCreationMode>("ALL");
   const [onlyCleanable, setOnlyCleanable] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [confirmCleanupDays, setConfirmCleanupDays] = useState<
@@ -110,10 +118,11 @@ export function StorageManagerPanel({
   const filteredFiles = useMemo(() => {
     return files.filter((f) => {
       if (categoryFilter !== "ALL" && f.category !== categoryFilter) return false;
+      if (creationModeFilter !== "ALL" && f.creationMode !== creationModeFilter) return false;
       if (onlyCleanable && (f.inUse || f.category === "BRAND_LOGOS")) return false;
       return true;
     });
-  }, [files, categoryFilter, onlyCleanable]);
+  }, [files, categoryFilter, creationModeFilter, onlyCleanable]);
 
   const selectedBytes = useMemo(() => {
     const selectedSet = new Set(selectedKeys);
@@ -127,10 +136,10 @@ export function StorageManagerPanel({
     const reservedPhotosMb = Math.min(50, Math.round(totalMb * 0.1));
     const postsBudgetMb = Math.max(10, totalMb - reservedPhotosMb);
     const formats = [
-      { label: "Imagem única (JPEG)", avgMb: 0.3 },
-      { label: "Imagem única + Story 9:16", avgMb: 0.55 },
-      { label: "Carrossel (5 slides)", avgMb: 1.4 },
-      { label: "Vídeo Reels (MP4)", avgMb: 10.0 },
+      { label: "Imagem única (+ Story 9:16 grátis)", avgMb: 0.5 },
+      { label: "Carrossel (5 slides)", avgMb: 2.2 },
+      { label: "Vídeo Reels (MP4)", avgMb: 1.5 },
+      { label: "Post completo (Feed + Story + Reels)", avgMb: 2.0 },
     ];
     return {
       totalMb,
@@ -144,8 +153,8 @@ export function StorageManagerPanel({
           totalPosts,
           perDayLabel:
             perDayInOneMonth >= 10
-              ? `~${Math.round(perDayInOneMonth)}/dia`
-              : `~${perDayInOneMonth.toFixed(1).replace(".", ",")}/dia`,
+              ? `~${Math.round(perDayInOneMonth)} posts/dia`
+              : `~${perDayInOneMonth.toFixed(1).replace(".", ",")} posts/dia`,
           durationLabel: formatDurationEstimate(totalPosts),
         };
       }),
@@ -285,7 +294,7 @@ export function StorageManagerPanel({
               )}
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              Gerencie suas fotos, criativos, stories e vídeos da empresa{" "}
+              Gerencie suas fotos, criativos e vídeos da empresa{" "}
               <strong>{companyName}</strong>.
             </p>
           </div>
@@ -361,12 +370,11 @@ export function StorageManagerPanel({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2 pt-2 sm:grid-cols-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-2 pt-2 sm:grid-cols-4">
               {(
                 [
                   "POSTS_CREATIVES",
                   "TOPIC_PHOTOS",
-                  "STORIES",
                   "REELS_VIDEOS",
                   "BRAND_LOGOS",
                 ] as StorageObjectCategory[]
@@ -427,8 +435,8 @@ export function StorageManagerPanel({
                 <th className="px-3.5 py-2.5">Formato do Post</th>
                 <th className="px-3.5 py-2.5">Peso médio</th>
                 <th className="px-3.5 py-2.5">Total que cabe</th>
-                <th className="px-3.5 py-2.5">Se usar em 1 mês</th>
-                <th className="px-3.5 py-2.5">Fazendo 1 post/dia</th>
+                <th className="px-3.5 py-2.5">Posts/dia (p/ 1 mês)</th>
+                <th className="px-3.5 py-2.5">Duração (a 1 post/dia)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -469,7 +477,6 @@ export function StorageManagerPanel({
                 ["ALL", "Todas"],
                 ["POSTS_CREATIVES", "Posts / Criativos"],
                 ["TOPIC_PHOTOS", "Fotos de Assuntos"],
-                ["STORIES", "Stories"],
                 ["REELS_VIDEOS", "Vídeos Reels"],
               ] as const
             ).map(([val, label]) => (
@@ -486,6 +493,19 @@ export function StorageManagerPanel({
                 {label}
               </button>
             ))}
+            <select
+              aria-label="Modo de criação"
+              value={creationModeFilter}
+              onChange={(e) =>
+                setCreationModeFilter(e.target.value as "ALL" | StorageCreationMode)
+              }
+              className="rounded-xl border border-cyan-200 bg-cyan-50/70 px-3 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+            >
+              <option value="ALL">Modo de criação: Todos</option>
+              <option value="NONE">1 - Padrão (Cards originais)</option>
+              <option value="RAW_ART">2 - Arte Pronta (Imagem limpa)</option>
+              <option value="AI_FULL_CREATIVE">3 - 100% IA (Prompt Livre)</option>
+            </select>
             <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700">
               <input
                 type="checkbox"
@@ -650,19 +670,31 @@ export function StorageManagerPanel({
                     </span>
                     <span className="shrink-0 text-slate-400">{dateLabel}</span>
                   </div>
-                  {item.inUse ? (
-                    <span className="inline-block rounded-full bg-indigo-100 px-2 py-0.5 text-[9px] font-extrabold text-indigo-800">
-                      Em uso: {item.inUseReason || "Ativo"}
-                    </span>
-                  ) : item.isPublishedPostMedia ? (
-                    <span className="inline-block rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-extrabold text-emerald-800">
-                      Post publicado (pode liberar)
-                    </span>
-                  ) : (
-                    <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-bold text-slate-600">
-                      Disponível p/ exclusão
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    {item.inUse ? (
+                      <span className="inline-block rounded-full bg-indigo-100 px-2 py-0.5 text-[9px] font-extrabold text-indigo-800">
+                        Em uso: {item.inUseReason || "Ativo"}
+                      </span>
+                    ) : item.isPublishedPostMedia ? (
+                      <span className="inline-block rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-extrabold text-emerald-800">
+                        Post publicado (pode liberar)
+                      </span>
+                    ) : (
+                      <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-bold text-slate-600">
+                        Disponível p/ exclusão
+                      </span>
+                    )}
+                    {item.creationMode && (
+                      <span className="inline-block rounded-full bg-cyan-50 px-2 py-0.5 text-[9px] font-bold text-cyan-800">
+                        {CREATION_MODE_BADGES[item.creationMode]}
+                      </span>
+                    )}
+                    {item.inRepostPool && (
+                      <span className="inline-block rounded-full bg-teal-50 px-2 py-0.5 text-[9px] font-bold text-teal-800">
+                        ♻️ No rodízio de repost
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             );
