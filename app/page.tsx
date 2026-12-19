@@ -1768,6 +1768,7 @@ export default function SaasAppPage() {
   // Navigation
   const [viewScope, setViewScope] = useState<"client" | "admin">("client");
   const [clientTab, setClientTab] = useState<ClientTab>("dashboard");
+  const [unreadCommentsCount, setUnreadCommentsCount] = useState(0);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const configMenuRef = useRef<HTMLDivElement | null>(null);
   const [lightboxState, setLightboxState] = useState<{
@@ -1807,6 +1808,109 @@ export default function SaasAppPage() {
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [configMenuOpen]);
+
+  const markCommentsSeen = useCallback(
+    (companyId: string, latestIso?: string | null) => {
+      if (typeof window === "undefined" || !companyId) return;
+      const latestMs = latestIso ? new Date(latestIso).getTime() : 0;
+      const nextSeenMs = Math.max(
+        Date.now(),
+        Number.isFinite(latestMs) ? latestMs : 0
+      );
+      try {
+        window.localStorage.setItem(
+          `pilotflow_comments_last_seen_${companyId}`,
+          String(nextSeenMs)
+        );
+      } catch {
+        // Ignora erro de localStorage bloqueado
+      }
+      setUnreadCommentsCount(0);
+    },
+    []
+  );
+
+  useEffect(() => {
+    const activeCompanyId = workspace?.company?.id;
+    const canUseComments = Boolean(workspace?.plan?.allow_comment_dm);
+    if (!activeCompanyId || !canUseComments || viewScope !== "client") {
+      setUnreadCommentsCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    const storageKey = `pilotflow_comments_last_seen_${activeCompanyId}`;
+
+    const fetchSummary = async () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      try {
+        const res = await fetch(
+          `/api/comment-automations?companyId=${encodeURIComponent(
+            activeCompanyId
+          )}&summary=1`,
+          { cache: "no-store" }
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          logs?: Array<{ id: string; created_at: string }>;
+        };
+        const logsList = Array.isArray(data.logs) ? data.logs : [];
+        if (cancelled) return;
+
+        if (clientTab === "comments") {
+          markCommentsSeen(activeCompanyId, logsList[0]?.created_at ?? null);
+          return;
+        }
+
+        let lastSeenMs = 0;
+        try {
+          const savedRaw = window.localStorage.getItem(storageKey);
+          const parsed = savedRaw ? Number(savedRaw) : NaN;
+          if (Number.isFinite(parsed) && parsed > 0) {
+            lastSeenMs = parsed;
+          } else {
+            lastSeenMs = Date.now() - 24 * 60 * 60 * 1000;
+            window.localStorage.setItem(storageKey, String(lastSeenMs));
+          }
+        } catch {
+          lastSeenMs = Date.now() - 24 * 60 * 60 * 1000;
+        }
+
+        const unseen = logsList.filter((l) => {
+          const ts = new Date(l.created_at).getTime();
+          return Number.isFinite(ts) && ts > lastSeenMs;
+        }).length;
+        setUnreadCommentsCount(unseen);
+      } catch {
+        // Silencia falha transitória de rede no polling discreto
+      }
+    };
+
+    void fetchSummary();
+    const intervalId = window.setInterval(() => {
+      void fetchSummary();
+    }, 30_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void fetchSummary();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [
+    workspace?.company?.id,
+    workspace?.plan?.allow_comment_dm,
+    viewScope,
+    clientTab,
+    markCommentsSeen,
+  ]);
 
   useEffect(() => {
     if (!workspace) {
@@ -5863,6 +5967,9 @@ export default function SaasAppPage() {
               aria-current={active ? "page" : undefined}
               onClick={() => {
                 setConfigMenuOpen(false);
+                if (tabKey === "comments" && workspace?.company?.id) {
+                  markCommentsSeen(workspace.company.id);
+                }
                 if (clientTab !== tabKey && typeof window !== "undefined") {
                   window.scrollTo({ top: 0, behavior: "smooth" });
                 }
@@ -5882,6 +5989,11 @@ export default function SaasAppPage() {
               {tabKey === "dashboard" && pendingDrafts.length > 0 && (
                 <span className="ml-1.5 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-900">
                   {pendingDrafts.length}
+                </span>
+              )}
+              {tabKey === "comments" && unreadCommentsCount > 0 && (
+                <span className="ml-1.5 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-900">
+                  {unreadCommentsCount > 99 ? "99+" : unreadCommentsCount}
                 </span>
               )}
             </button>
@@ -13631,6 +13743,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                 topics={workspace.topics}
                 isDemoAccount={isDemoAccount}
                 onOpenSettings={() => setClientTab("comment_automation")}
+                onLogsViewed={(latestIso) =>
+                  markCommentsSeen(workspace.company.id, latestIso)
+                }
                 onNotice={(notice) => setGlobalNotice(notice)}
               />
             )}
@@ -14027,6 +14142,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   aria-current={active ? "page" : undefined}
                   onClick={() => {
                     setConfigMenuOpen(false);
+                    if (tabKey === "comments" && workspace?.company?.id) {
+                      markCommentsSeen(workspace.company.id);
+                    }
                     if (clientTab !== tabKey && typeof window !== "undefined") {
                       window.scrollTo({ top: 0, behavior: "smooth" });
                     }
@@ -14128,6 +14246,11 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     {tabKey === "dashboard" && pendingDrafts.length > 0 && (
                       <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[9px] font-extrabold leading-none text-slate-900 ring-2 ring-white">
                         {pendingDrafts.length}
+                      </span>
+                    )}
+                    {tabKey === "comments" && unreadCommentsCount > 0 && (
+                      <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[9px] font-extrabold leading-none text-slate-900 ring-2 ring-white">
+                        {unreadCommentsCount > 99 ? "99+" : unreadCommentsCount}
                       </span>
                     )}
                   </span>

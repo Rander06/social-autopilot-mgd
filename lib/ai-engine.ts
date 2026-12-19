@@ -1124,10 +1124,11 @@ export async function enhanceProductPhotoWithAI(params: {
             }
 
             if (outBuf) {
+              const encoded = await encodeCreativeJpegBuffer(outBuf);
               const uploaded = await uploadBufferToR2(
-                outBuf,
-                `companies/${params.companyId}/enhanced/${Date.now()}.png`,
-                "image/png",
+                encoded.buffer,
+                `companies/${params.companyId}/enhanced/${Date.now()}.${encoded.ext}`,
+                encoded.mime,
                 params.r2Config
               );
               appendLog(
@@ -1200,11 +1201,11 @@ export async function enhanceProductPhotoWithAI(params: {
             const imgPart = parts.find((p) => p.inlineData?.data);
             if (imgPart?.inlineData?.data) {
               const outBuf = Buffer.from(imgPart.inlineData.data, "base64");
-              const outMime = imgPart.inlineData.mimeType || "image/png";
+              const encoded = await encodeCreativeJpegBuffer(outBuf);
               const uploaded = await uploadBufferToR2(
-                outBuf,
-                `companies/${params.companyId}/enhanced/${Date.now()}.png`,
-                outMime,
+                encoded.buffer,
+                `companies/${params.companyId}/enhanced/${Date.now()}.${encoded.ext}`,
+                encoded.mime,
                 params.r2Config
               );
               appendLog(
@@ -1455,7 +1456,6 @@ export async function optimizeOriginalPhotoForR2(
     throw new Error(dimError);
   }
 
-  const keepPngAlpha = Boolean(meta.hasAlpha) && safeMime.includes("png");
   const resized = sharp(workingBuf).rotate().resize(
     MAX_PHOTO_STORAGE_SIDE_PX,
     MAX_PHOTO_STORAGE_SIDE_PX,
@@ -1464,12 +1464,6 @@ export async function optimizeOriginalPhotoForR2(
       withoutEnlargement: true,
     }
   );
-  if (keepPngAlpha) {
-    const pngBuf = await resized
-      .png({ compressionLevel: 9, palette: true, quality: 88 })
-      .toBuffer();
-    return { buffer: pngBuf, ext: "png", contentType: "image/png" };
-  }
   const jpgBuf = await resized
     .flatten({ background: "#FFFFFF" })
     .jpeg({ quality: 84, mozjpeg: true })
@@ -1477,13 +1471,13 @@ export async function optimizeOriginalPhotoForR2(
   return { buffer: jpgBuf, ext: "jpg", contentType: "image/jpeg" };
 }
 
-async function encodeCreativeJpegBuffer(
+export async function encodeCreativeJpegBuffer(
   imageBuf: Buffer
 ): Promise<{ buffer: Buffer; ext: string; mime: string }> {
   try {
     const jpegBuf = await sharp(imageBuf)
       .flatten({ background: "#0F172A" })
-      .jpeg({ quality: 92 })
+      .jpeg({ quality: 88, mozjpeg: true })
       .toBuffer();
     return { buffer: jpegBuf, ext: "jpg", mime: "image/jpeg" };
   } catch {

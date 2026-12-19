@@ -64,6 +64,16 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  if (request.nextUrl.searchParams.get("summary") === "1") {
+    const logsRes = await listCommentAutomationLogsByCompany(companyId, 50);
+    return NextResponse.json({
+      logs: logsRes.logs.map((l) => ({
+        id: l.id,
+        created_at: l.created_at,
+      })),
+    });
+  }
+
   const [secrets, rulesRes, logsRes] = await Promise.all([
     getCompanySecrets(companyId),
     listCommentAutomationsByCompany(companyId),

@@ -13,6 +13,7 @@ import {
   autoTagUntaggedTopicPhotos,
   buildVertical916FromFeedUrl,
   cleanCreativePrompt,
+  encodeCreativeJpegBuffer,
   enhanceProductPhotoWithAI,
   generateContentWithMultiAI,
   generateFullCreativeWithAI,
@@ -876,11 +877,12 @@ async function runPostPipeline(params: {
 
     const stamp = Date.now();
     for (let i = 0; i < buffers.length; i++) {
-      const key = `companies/${params.companyId}/posts/${stamp}-slide-${i + 1}.png`;
+      const encoded = await encodeCreativeJpegBuffer(buffers[i]);
+      const key = `companies/${params.companyId}/posts/${stamp}-slide-${i + 1}.${encoded.ext}`;
       const url = await uploadBufferToR2(
-        buffers[i],
+        encoded.buffer,
         key,
-        "image/png",
+        encoded.mime,
         secrets.r2_config
       );
       imageUrls.push(url);

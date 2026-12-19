@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { INTEGRATION_GUIDES } from "@/lib/integration-guides";
 import type {
   CommentAutomationLog,
@@ -20,6 +20,7 @@ interface CommentAutomationPanelProps {
   isDemoAccount?: boolean;
   onOpenSettings?: () => void;
   onOpenMonitor?: () => void;
+  onLogsViewed?: (latestCreatedAt: string | null) => void;
   onNotice?: (notice: { type: "success" | "error"; text: string }) => void;
 }
 
@@ -72,8 +73,11 @@ export function CommentAutomationPanel({
   isDemoAccount = false,
   onOpenSettings,
   onOpenMonitor,
+  onLogsViewed,
   onNotice,
 }: CommentAutomationPanelProps) {
+  const onLogsViewedRef = useRef(onLogsViewed);
+  onLogsViewedRef.current = onLogsViewed;
   const [state, setState] = useState<AutomationApiState | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -128,7 +132,11 @@ export function CommentAutomationPanel({
           data.error || "Não foi possível carregar as automações de comentários."
         );
       }
-      setState(data as AutomationApiState);
+      const typed = data as AutomationApiState;
+      setState(typed);
+      if (mode === "comments_monitor") {
+        onLogsViewedRef.current?.(typed.logs?.[0]?.created_at ?? null);
+      }
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -138,7 +146,7 @@ export function CommentAutomationPanel({
     } finally {
       setLoading(false);
     }
-  }, [companyId]);
+  }, [companyId, mode]);
 
   useEffect(() => {
     void loadState();
@@ -321,52 +329,6 @@ export function CommentAutomationPanel({
       <div className="space-y-5">
         {schemaWarning}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-extrabold text-slate-900">
-                Comentários (Facebook &amp; Instagram)
-              </h2>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
-                  state?.enabled
-                    ? "bg-emerald-100 text-emerald-800"
-                    : "bg-slate-200 text-slate-700"
-                }`}
-              >
-                {state?.enabled
-                  ? "Automação Ativa"
-                  : "Automação Desligada (Opcional)"}
-              </span>
-            </div>
-            <p className="mt-1 text-xs text-slate-500">
-              Acompanhamento dos comentários recebidos na empresa{" "}
-              <strong>{companyName}</strong> com envio automático no Direct /
-              Messenger e resposta pública padronizada.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void loadState()}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-            >
-              {loading ? "Atualizando..." : "Atualizar"}
-            </button>
-            {onOpenSettings && (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95"
-              >
-                Configurar Palavras e Respostas →
-              </button>
-            )}
-          </div>
-        </div>
-
         {!state?.enabled && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs text-indigo-950">
             <div>
@@ -462,6 +424,14 @@ export function CommentAutomationPanel({
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void loadState()}
+              className="ml-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {loading ? "Atualizando..." : "Atualizar"}
+            </button>
           </div>
         </div>
 
