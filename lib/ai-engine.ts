@@ -19,11 +19,12 @@ import {
   validatePhotoDimensions,
 } from "./presets";
 import {
+  prepareInstagramVideoStoryContainer,
   publishFacebookFeedVideo,
   publishFacebookReel,
   publishFacebookVideoStory,
   publishInstagramReel,
-  publishInstagramVideoStory,
+  publishInstagramStoryContainer,
 } from "./reels-engine";
 import {
   AIProvider,
@@ -3020,53 +3021,81 @@ export async function publishToMetaChannels(params: {
 
       if (isRawVideo && effectiveStoryVideoUrls.length > 0) {
         const totalParts = effectiveStoryVideoUrls.length;
-        for (let i = 0; i < totalParts; i += 1) {
-          const vidUrl = effectiveStoryVideoUrls[i];
-          let published = false;
-          for (let attempt = 0; attempt < 2 && !published; attempt += 1) {
-            try {
-              if (attempt > 0) {
-                await new Promise((r) => setTimeout(r, 2000));
-                appendLog(
-                  params.logs,
-                  `Meta IG Stories Vídeo: Repetindo parte ${i + 1}/${totalParts}...`
-                );
-              } else {
-                appendLog(
-                  params.logs,
-                  totalParts > 1
-                    ? `Meta IG Stories Vídeo: Publicando parte ${i + 1}/${totalParts}...`
-                    : "Meta IG Stories Vídeo: Publicando vídeo..."
-                );
-              }
-              const stId = await publishInstagramVideoStory({
-                igUserId: igId,
-                metaAccessToken: token,
-                videoUrl: vidUrl,
-                logs: params.logs,
-              });
-              if (!igStoryPostIds.includes(stId)) {
-                igStoryPostIds.push(stId);
-              }
-              await Promise.resolve(
-                params.onPartialPublish?.({ channelIds: snapshotChannelIds() })
-              ).catch(() => {});
-              published = true;
-            } catch (err) {
-              if (attempt === 1) {
-                appendLog(
-                  params.logs,
-                  `Meta IG Stories Vídeo aviso (parte ${i + 1}/${totalParts}): ${
-                    err instanceof Error ? err.message : String(err)
-                  }`
-                );
+        // Prepara todos os containers de vídeo em paralelo para acelerar o processamento na Meta
+        const preparedResults = await Promise.all(
+          effectiveStoryVideoUrls.map(async (vidUrl, i) => {
+            const partLabel = `${i + 1}/${totalParts}`;
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              try {
+                if (attempt > 0) {
+                  await new Promise((r) => setTimeout(r, 2000));
+                  appendLog(
+                    params.logs,
+                    `Meta IG Stories Vídeo: Repetindo preparo parte ${partLabel}...`
+                  );
+                }
+                const containerId = await prepareInstagramVideoStoryContainer({
+                  igUserId: igId,
+                  metaAccessToken: token,
+                  videoUrl: vidUrl,
+                  partLabel,
+                  logs: params.logs,
+                });
+                return { idx: i, partLabel, containerId };
+              } catch (err) {
+                if (attempt === 1) {
+                  appendLog(
+                    params.logs,
+                    `Meta IG Stories Vídeo aviso (parte ${partLabel}): ${
+                      err instanceof Error ? err.message : String(err)
+                    }`
+                  );
+                }
               }
             }
+            return null;
+          })
+        );
+
+        const readyContainers = preparedResults
+          .filter(
+            (
+              item
+            ): item is { idx: number; partLabel: string; containerId: string } =>
+              Boolean(item)
+          )
+          .sort((a, b) => a.idx - b.idx);
+
+        // Publica na ordem exata Parte 1 -> Parte 2 -> Parte 3
+        for (let i = 0; i < readyContainers.length; i += 1) {
+          const item = readyContainers[i];
+          try {
+            const stId = await publishInstagramStoryContainer({
+              igUserId: igId,
+              metaAccessToken: token,
+              containerId: item.containerId,
+              partLabel: item.partLabel,
+              logs: params.logs,
+            });
+            if (!igStoryPostIds.includes(stId)) {
+              igStoryPostIds.push(stId);
+            }
+            await Promise.resolve(
+              params.onPartialPublish?.({ channelIds: snapshotChannelIds() })
+            ).catch(() => {});
+          } catch (err) {
+            appendLog(
+              params.logs,
+              `Meta IG Stories Vídeo aviso (publish parte ${item.partLabel}): ${
+                err instanceof Error ? err.message : String(err)
+              }`
+            );
           }
-          if (i < totalParts - 1) {
-            await new Promise((r) => setTimeout(r, 600));
+          if (i < readyContainers.length - 1) {
+            await new Promise((r) => setTimeout(r, 500));
           }
         }
+
         if (igStoryPostIds.length > 0) {
           return;
         }

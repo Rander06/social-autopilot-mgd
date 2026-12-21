@@ -5543,10 +5543,30 @@ export default function SaasAppPage() {
           publishTargets: customPreview ? studioPublishTargets : undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      if (Array.isArray(data.post?.logs_json)) {
-        setStudioPublishLogs(data.post.logs_json);
+      const rawBody = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      } catch {
+        if (res.status === 504 || /timeout|an error occurred/i.test(rawBody)) {
+          throw new Error(
+            "O servidor atingiu o tempo limite ao publicar o vídeo. Verifique o Histórico de Posts para conferir os canais já publicados."
+          );
+        }
+        throw new Error(
+          `Resposta inválida do servidor (HTTP ${res.status}). Verifique o Histórico de Posts e tente novamente.`
+        );
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === "string"
+            ? data.error
+            : "Erro ao aprovar e publicar rascunho."
+        );
+      }
+      const postObj = data.post as { logs_json?: string[] } | undefined;
+      if (Array.isArray(postObj?.logs_json)) {
+        setStudioPublishLogs(postObj.logs_json);
       }
       if (customPreview || studioPreview?.draftPostId === postId) {
         clearStudioPreviewCache(workspace.company.id);

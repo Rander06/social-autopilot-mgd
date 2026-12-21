@@ -422,18 +422,20 @@ export async function publishFacebookReel(params: {
 }
 
 /**
- * Publica um vídeo MP4 como Story no Instagram via Graph API v21.0.
+ * Cria o container de vídeo de Story no Instagram e aguarda até FINISHED.
  */
-export async function publishInstagramVideoStory(params: {
+export async function prepareInstagramVideoStoryContainer(params: {
   igUserId: string;
   metaAccessToken: string;
   videoUrl: string;
+  partLabel?: string;
   logs: string[];
 }): Promise<string> {
   const igId = params.igUserId.trim();
   const token = params.metaAccessToken.trim();
+  const label = params.partLabel ? ` (${params.partLabel})` : "";
 
-  appendReelLog(params.logs, "Meta IG Story Vídeo: Criando container...");
+  appendReelLog(params.logs, `Meta IG Story Vídeo${label}: Criando container...`);
   const createRes = await fetch(`${META_GRAPH_BASE_URL}/${igId}/media`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -449,7 +451,7 @@ export async function publishInstagramVideoStory(params: {
   };
   if (!createRes.ok || !createData.id) {
     throw new Error(
-      `Meta IG Story Vídeo container falhou: ${
+      `Meta IG Story Vídeo${label} container falhou: ${
         createData.error?.message || createRes.statusText
       }`
     );
@@ -474,7 +476,7 @@ export async function publishInstagramVideoStory(params: {
     if (statusCode === "FINISHED") break;
     if (statusCode === "ERROR" || statusCode === "EXPIRED") {
       throw new Error(
-        `Meta IG Story Vídeo falhou (${statusCode}): ${
+        `Meta IG Story Vídeo${label} falhou (${statusCode}): ${
           checkData.status || checkData.error?.message || "erro de vídeo"
         }`
       );
@@ -483,9 +485,26 @@ export async function publishInstagramVideoStory(params: {
 
   if (statusCode !== "FINISHED") {
     throw new Error(
-      `Meta IG Story Vídeo demorou além do esperado (status: ${statusCode}).`
+      `Meta IG Story Vídeo${label} demorou além do esperado (status: ${statusCode}).`
     );
   }
+
+  return containerId;
+}
+
+/**
+ * Publica um container de Story do Instagram já processado, com retry para erros transitórios.
+ */
+export async function publishInstagramStoryContainer(params: {
+  igUserId: string;
+  metaAccessToken: string;
+  containerId: string;
+  partLabel?: string;
+  logs: string[];
+}): Promise<string> {
+  const igId = params.igUserId.trim();
+  const token = params.metaAccessToken.trim();
+  const label = params.partLabel ? ` (${params.partLabel})` : "";
 
   let lastPubError = "";
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -496,7 +515,7 @@ export async function publishInstagramVideoStory(params: {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        creation_id: containerId,
+        creation_id: params.containerId,
         access_token: token,
       }),
     });
@@ -507,7 +526,7 @@ export async function publishInstagramVideoStory(params: {
     if (pubRes.ok && pubData.id) {
       appendReelLog(
         params.logs,
-        `Meta IG Story Vídeo: Publicado com sucesso (ID ${pubData.id}).`
+        `Meta IG Story Vídeo${label}: Publicado com sucesso (ID ${pubData.id}).`
       );
       return pubData.id;
     }
@@ -518,7 +537,27 @@ export async function publishInstagramVideoStory(params: {
     if (!isTransient) break;
   }
 
-  throw new Error(`Meta IG Story Vídeo /media_publish falhou: ${lastPubError}`);
+  throw new Error(
+    `Meta IG Story Vídeo${label} /media_publish falhou: ${lastPubError}`
+  );
+}
+
+/**
+ * Publica um vídeo MP4 como Story no Instagram via Graph API v21.0.
+ */
+export async function publishInstagramVideoStory(params: {
+  igUserId: string;
+  metaAccessToken: string;
+  videoUrl: string;
+  logs: string[];
+}): Promise<string> {
+  const containerId = await prepareInstagramVideoStoryContainer(params);
+  return publishInstagramStoryContainer({
+    igUserId: params.igUserId,
+    metaAccessToken: params.metaAccessToken,
+    containerId,
+    logs: params.logs,
+  });
 }
 
 /**
@@ -701,45 +740,45 @@ export async function splitVideoForStoriesWithCloudRun(params: {
     )}s em ${windows.length} parte(s) de até ${segmentSec}s para Stories...`
   );
 
-  const segmentUrls: string[] = [];
-  for (let idx = 0; idx < windows.length; idx += 1) {
-    const win = windows[idx];
-    const res = await fetch(`${workerUrl}/trim`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(workerSecret ? { Authorization: `Bearer ${workerSecret}` } : {}),
-      },
-      body: JSON.stringify({
-        videoUrl: params.videoUrl,
-        startSec: win.startSec,
-        durationSec: win.durationSec,
-      }),
-      signal: AbortSignal.timeout(120_000),
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => res.statusText);
-      throw new Error(
-        `Cloud Run /trim falhou na parte ${idx + 1} (HTTP ${res.status}): ${errText.slice(0, 240)}`
+  const segmentUrls = await Promise.all(
+    windows.map(async (win, idx) => {
+      const res = await fetch(`${workerUrl}/trim`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(workerSecret ? { Authorization: `Bearer ${workerSecret}` } : {}),
+        },
+        body: JSON.stringify({
+          videoUrl: params.videoUrl,
+          startSec: win.startSec,
+          durationSec: win.durationSec,
+        }),
+        signal: AbortSignal.timeout(150_000),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => res.statusText);
+        throw new Error(
+          `Cloud Run /trim falhou na parte ${idx + 1} (HTTP ${res.status}): ${errText.slice(0, 240)}`
+        );
+      }
+      const segBuf = Buffer.from(await res.arrayBuffer());
+      const rand = Math.random().toString(36).slice(2, 7);
+      const key = `companies/${params.companyId}/tmp-stories/story-p${idx + 1}-${Date.now()}-${rand}.mp4`;
+      const segUrl = await params.uploadToR2(
+        segBuf,
+        key,
+        "video/mp4",
+        params.r2Config
       );
-    }
-    const segBuf = Buffer.from(await res.arrayBuffer());
-    const rand = Math.random().toString(36).slice(2, 7);
-    const key = `companies/${params.companyId}/tmp-stories/story-p${idx + 1}-${Date.now()}-${rand}.mp4`;
-    const segUrl = await params.uploadToR2(
-      segBuf,
-      key,
-      "video/mp4",
-      params.r2Config
-    );
-    segmentUrls.push(segUrl);
-    appendReelLog(
-      params.logs,
-      `Stories parte ${idx + 1}/${windows.length} preparada (${Math.round(
-        segBuf.length / 1024
-      )} KB).`
-    );
-  }
+      appendReelLog(
+        params.logs,
+        `Stories parte ${idx + 1}/${windows.length} preparada (${Math.round(
+          segBuf.length / 1024
+        )} KB).`
+      );
+      return segUrl;
+    })
+  );
 
   return { segmentUrls };
 }

@@ -38,7 +38,7 @@ import {
 } from "@/lib/demo-mode";
 import { extractPublishedMetaChannelIds } from "@/lib/meta-published-ids";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 import {
   addTopicPhoto,
   appendAuditLog,
@@ -68,6 +68,7 @@ import {
   listTopicCategories,
   listTopicsByCompany,
   markCompanyCompletedTipsSeen,
+  markTopicPhotoUsed,
   normalizePublishTargets,
   recordGeneratedPost,
   refreshTikTokTokenIfNeeded,
@@ -2110,12 +2111,16 @@ export async function POST(request: NextRequest) {
       let tiktokPostId: string | null = null;
       let publishedMetaIds: PublishedMetaChannelIds = {};
       let tempStoryVideoUrls: string[] = [];
+      let matchedRawVideoItem: Awaited<
+        ReturnType<typeof listPhotosByCompany>
+      >[number] | null = null;
 
       if (isRawVideo) {
         const topicItems = await listPhotosByCompany(targetCompanyId);
         const matchedVideo = draftVideoUrl
           ? topicItems.find((p) => p.original_url.trim() === draftVideoUrl)
           : undefined;
+        matchedRawVideoItem = matchedVideo || null;
         safeFinalImageUrls = finalImageUrls.filter((u) => !isVideoUrl(u));
         safeFinalStoryUrls = finalStoryUrls.filter((u) => !isVideoUrl(u));
         if (
@@ -2278,6 +2283,12 @@ export async function POST(request: NextRequest) {
       });
 
       await incrementCompanyPostUsage(targetCompanyId, draft.topic_id);
+      if (isRawVideo && matchedRawVideoItem) {
+        await markTopicPhotoUsed(
+          matchedRawVideoItem,
+          matchedRawVideoItem.enhanced_url || null
+        ).catch(() => {});
+      }
 
       await appendAuditLog({
         company_id: targetCompanyId,
