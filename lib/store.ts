@@ -67,6 +67,7 @@ import {
   TopicPhoto,
   TopicPhotoRole,
   TopicPhotoUsageMode,
+  TopicRawArtQueueMode,
   TopicRepostCaptionMode,
   TopicRepostMode,
   UserAccount,
@@ -1987,6 +1988,25 @@ function unpackTopicRow(t: Topic): Topic {
     Math.min(50, Math.round(Number.isFinite(repostCycleNew) ? repostCycleNew : 0))
   );
 
+  let rawArtQueueMode: TopicRawArtQueueMode =
+    t.raw_art_queue_mode === "PAUSE_WHEN_DONE" ? "PAUSE_WHEN_DONE" : "LOOP";
+  let rawArtVisionCaption =
+    typeof t.raw_art_vision_caption === "boolean"
+      ? t.raw_art_vision_caption
+      : true;
+  const rawQueue = extractMarkerValue("__rawq:");
+  if (rawQueue) {
+    const [qMode, vFlag] = rawQueue.split(":");
+    if (qMode === "PAUSE_WHEN_DONE" || qMode === "LOOP") {
+      rawArtQueueMode = qMode;
+    }
+    if (vFlag === "0") {
+      rawArtVisionCaption = false;
+    } else if (vFlag === "1") {
+      rawArtVisionCaption = true;
+    }
+  }
+
   const storiesMarker = "__stories:1";
   if (cleanNiche.includes(storiesMarker)) {
     publishToStories = true;
@@ -2040,6 +2060,8 @@ function unpackTopicRow(t: Topic): Topic {
     repost_min_days: repostMinDays,
     repost_cycle_reposts: repostCycleReposts,
     repost_cycle_new: repostCycleNew,
+    raw_art_queue_mode: rawArtQueueMode,
+    raw_art_vision_caption: rawArtVisionCaption,
   };
 }
 
@@ -3087,11 +3109,13 @@ export async function upsertTopic(
     schedule_time: serializedTime,
     schedule_times: parsedTimes,
     repost_mode:
-      input.repost_mode === "REPOST_ONLY" ||
-      input.repost_mode === "AFTER_POOL" ||
-      input.repost_mode === "OFF"
-        ? input.repost_mode
-        : existing?.repost_mode ?? "OFF",
+      (input.ai_photo_mode || existing?.ai_photo_mode || "NONE") === "RAW_ART"
+        ? "OFF"
+        : input.repost_mode === "REPOST_ONLY" ||
+            input.repost_mode === "AFTER_POOL" ||
+            input.repost_mode === "OFF"
+          ? input.repost_mode
+          : existing?.repost_mode ?? "OFF",
     repost_target_pool: Math.max(
       1,
       Math.min(
@@ -3139,6 +3163,15 @@ export async function upsertTopic(
         )
       )
     ),
+    raw_art_queue_mode:
+      input.raw_art_queue_mode === "PAUSE_WHEN_DONE" ||
+      input.raw_art_queue_mode === "LOOP"
+        ? input.raw_art_queue_mode
+        : existing?.raw_art_queue_mode ?? "LOOP",
+    raw_art_vision_caption:
+      typeof input.raw_art_vision_caption === "boolean"
+        ? input.raw_art_vision_caption
+        : existing?.raw_art_vision_caption ?? true,
     is_active: input.is_active ?? existing?.is_active ?? true,
     last_posted_at: existing?.last_posted_at || null,
     created_at: existing?.created_at || new Date().toISOString(),
@@ -3163,6 +3196,11 @@ export async function upsertTopic(
       topic.repost_mode && topic.repost_mode !== "OFF"
         ? `__repost:${topic.repost_mode}:${topic.repost_target_pool ?? 15}:${topic.repost_caption_mode ?? "SAME"}:${topic.repost_min_days ?? 15}:${topic.repost_cycle_reposts ?? 3}:${topic.repost_cycle_new ?? 0}`
         : ""
+    }${
+      topic.raw_art_queue_mode === "PAUSE_WHEN_DONE" ||
+      topic.raw_art_vision_caption === false
+        ? `__rawq:${topic.raw_art_queue_mode ?? "LOOP"}:${topic.raw_art_vision_caption === false ? "0" : "1"}`
+        : ""
     }`;
     const packedNiche = `${topic.niche_template || "custom"}__targets:${serializePublishTargets(
       publishTargets
@@ -3184,6 +3222,8 @@ export async function upsertTopic(
     delete dbTopic.repost_min_days;
     delete dbTopic.repost_cycle_reposts;
     delete dbTopic.repost_cycle_new;
+    delete dbTopic.raw_art_queue_mode;
+    delete dbTopic.raw_art_vision_caption;
     try {
       await sbRequest("topics?on_conflict=id", {
         method: "POST",
@@ -3415,11 +3455,15 @@ export async function deleteTopicPhoto(
 
 export async function pickNextTopicPhoto(
   companyId: string,
-  topicId: string
+  topicId: string,
+  options?: { onlyUnused?: boolean }
 ): Promise<TopicPhoto | null> {
   const all = await listPhotosByCompany(companyId);
   const candidates = all.filter(
-    (p) => p.topic_id === topicId && p.include_in_ai !== false
+    (p) =>
+      p.topic_id === topicId &&
+      p.include_in_ai !== false &&
+      (!options?.onlyUnused || (p.times_used || 0) === 0)
   );
   if (candidates.length === 0) return null;
 
@@ -3439,11 +3483,15 @@ export async function pickNextTopicPhoto(
 export async function pickNextTopicPhotosBatch(
   companyId: string,
   topicId: string,
-  count: number
+  count: number,
+  options?: { onlyUnused?: boolean }
 ): Promise<TopicPhoto[]> {
   const all = await listPhotosByCompany(companyId);
   const rawCandidates = all.filter(
-    (p) => p.topic_id === topicId && p.include_in_ai !== false
+    (p) =>
+      p.topic_id === topicId &&
+      p.include_in_ai !== false &&
+      (!options?.onlyUnused || (p.times_used || 0) === 0)
   );
   if (rawCandidates.length === 0 || count <= 0) return [];
 
@@ -3563,6 +3611,35 @@ export async function markTopicPhotoUsed(
     const found = getMemDb().photos.find((p) => p.id === photo.id);
     if (found) Object.assign(found, patch);
   }
+}
+
+export async function resetTopicPhotosUsage(
+  companyId: string,
+  topicId: string
+): Promise<number> {
+  const all = await listPhotosByCompany(companyId);
+  const targets = all.filter((p) => p.topic_id === topicId);
+  if (targets.length === 0) return 0;
+
+  if (isSupabaseConfigured()) {
+    await sbRequest(
+      `topic_photos?company_id=eq.${encodeURIComponent(
+        companyId
+      )}&topic_id=eq.${encodeURIComponent(topicId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ times_used: 0, last_used_at: null }),
+      }
+    );
+  } else {
+    for (const p of getMemDb().photos) {
+      if (p.company_id === companyId && p.topic_id === topicId) {
+        p.times_used = 0;
+        p.last_used_at = null;
+      }
+    }
+  }
+  return targets.length;
 }
 
 export async function getLastTopicHeadlines(

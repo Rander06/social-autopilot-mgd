@@ -72,6 +72,7 @@ import {
   renameTopicCategory,
   resendSupabaseSignupConfirmation,
   resetPasswordWithRecoveryAccessToken,
+  resetTopicPhotosUsage,
   resetUserPasswordByAdminOrSecret,
   saveBrandSettings,
   saveCompanyIntegrations,
@@ -92,6 +93,7 @@ import {
   PublishTargets,
   TopicPhotoRole,
   TopicPhotoUsageMode,
+  TopicRawArtQueueMode,
   TopicRepostCaptionMode,
   TopicRepostMode,
   UserAccount,
@@ -1281,6 +1283,15 @@ export async function POST(request: NextRequest) {
             topicPayload.repost_cycle_new !== undefined
               ? Number(topicPayload.repost_cycle_new)
               : undefined,
+          raw_art_queue_mode:
+            topicPayload.raw_art_queue_mode === "PAUSE_WHEN_DONE" ||
+            topicPayload.raw_art_queue_mode === "LOOP"
+              ? (topicPayload.raw_art_queue_mode as TopicRawArtQueueMode)
+              : undefined,
+          raw_art_vision_caption:
+            typeof topicPayload.raw_art_vision_caption === "boolean"
+              ? topicPayload.raw_art_vision_caption
+              : undefined,
           is_active:
             typeof topicPayload.is_active === "boolean"
               ? topicPayload.is_active
@@ -1402,6 +1413,8 @@ export async function POST(request: NextRequest) {
           repost_min_days: source.repost_min_days ?? 15,
           repost_cycle_reposts: source.repost_cycle_reposts ?? 3,
           repost_cycle_new: source.repost_cycle_new ?? 0,
+          raw_art_queue_mode: source.raw_art_queue_mode ?? "LOOP",
+          raw_art_vision_caption: source.raw_art_vision_caption !== false,
           is_active: source.is_active,
         },
         session.userId
@@ -1681,6 +1694,37 @@ export async function POST(request: NextRequest) {
     if (action === "delete_topic_photo") {
       await deleteTopicPhoto(targetCompanyId, String(body.photoId || ""));
       return NextResponse.json({ ok: true });
+    }
+
+    if (action === "reset_topic_photos_usage") {
+      if (isDemoVisitorSession(session.role, targetCompanyId)) {
+        return NextResponse.json(
+          { error: DEMO_MODE_READONLY_MESSAGE },
+          { status: 403 }
+        );
+      }
+      const topicId = String(body.topicId || "").trim();
+      const reactivate = Boolean(body.reactivate);
+      if (!topicId) {
+        return NextResponse.json(
+          { error: "ID do assunto não informado." },
+          { status: 400 }
+        );
+      }
+      const resetCount = await resetTopicPhotosUsage(targetCompanyId, topicId);
+      if (reactivate) {
+        const topics = await listTopicsByCompany(targetCompanyId);
+        const found = topics.find((t) => t.id === topicId);
+        if (found) {
+          await upsertTopic(
+            targetCompanyId,
+            { ...found, is_active: true },
+            session.userId
+          );
+        }
+      }
+      const workspace = await getCompanyWorkspace(targetCompanyId);
+      return NextResponse.json({ resetCount, workspace });
     }
 
     if (action === "approve_draft_post") {

@@ -605,11 +605,56 @@ function extractJsonString(text: string): string {
   return text.trim();
 }
 
+interface VisionImageInline {
+  base64: string;
+  mimeType: string;
+}
+
+async function prepareVisionThumbnails(
+  urls: string[],
+  logs: string[]
+): Promise<VisionImageInline[]> {
+  const cleanUrls = urls
+    .map((u) => (typeof u === "string" ? u.trim() : ""))
+    .filter((u) => u.startsWith("https://"))
+    .slice(0, 3);
+  if (cleanUrls.length === 0) return [];
+
+  const results = await Promise.all(
+    cleanUrls.map(async (url): Promise<VisionImageInline | null> => {
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        if (!res.ok) return null;
+        const rawBuf = Buffer.from(await res.arrayBuffer());
+        const thumbBuf = await sharp(rawBuf)
+          .rotate()
+          .resize(768, 768, { fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 80, mozjpeg: true })
+          .toBuffer();
+        return {
+          base64: thumbBuf.toString("base64"),
+          mimeType: "image/jpeg",
+        };
+      } catch (err) {
+        appendLog(
+          logs,
+          `Leitura visual (Vision): aviso ao carregar imagem (${
+            err instanceof Error ? err.message : String(err)
+          }).`
+        );
+        return null;
+      }
+    })
+  );
+  return results.filter((item): item is VisionImageInline => item !== null);
+}
+
 async function runGeminiText(
   apiKey: string,
   prompt: string,
   logs: string[],
-  preferredModel?: string | null
+  preferredModel?: string | null,
+  visionImages?: VisionImageInline[]
 ): Promise<{ raw: Partial<GeneratedContentPayload>; model: string }> {
   const ai = new GoogleGenAI({ apiKey });
   const envModel = process.env.GEMINI_MODEL?.trim();
@@ -636,7 +681,23 @@ async function runGeminiText(
         const response = await withTimeout(
           ai.models.generateContent({
             model,
-            contents: prompt,
+            contents:
+              visionImages && visionImages.length > 0
+                ? [
+                    {
+                      role: "user",
+                      parts: [
+                        ...visionImages.map((img) => ({
+                          inlineData: {
+                            mimeType: img.mimeType,
+                            data: img.base64,
+                          },
+                        })),
+                        { text: prompt },
+                      ],
+                    },
+                  ]
+                : prompt,
             config: {
               responseMimeType: "application/json",
               responseSchema: {
@@ -714,7 +775,8 @@ async function runOpenAIText(
   apiKey: string,
   prompt: string,
   logs: string[],
-  preferredModel?: string | null
+  preferredModel?: string | null,
+  visionImages?: VisionImageInline[]
 ): Promise<{ raw: Partial<GeneratedContentPayload>; model: string }> {
   const migratedExplicit = preferredModel
     ? normalizeLegacyTextPreference("OPENAI", preferredModel)
@@ -743,7 +805,22 @@ async function runOpenAIText(
               content:
                 "Você responde apenas com JSON válido em português do Brasil.",
             },
-            { role: "user", content: prompt },
+            {
+              role: "user",
+              content:
+                visionImages && visionImages.length > 0
+                  ? [
+                      { type: "text", text: prompt },
+                      ...visionImages.map((img) => ({
+                        type: "image_url",
+                        image_url: {
+                          url: `data:${img.mimeType};base64,${img.base64}`,
+                          detail: "low",
+                        },
+                      })),
+                    ]
+                  : prompt,
+            },
           ],
         };
         if (useTemp) {
@@ -800,7 +877,8 @@ async function runClaudeText(
   apiKey: string,
   prompt: string,
   logs: string[],
-  preferredModel?: string | null
+  preferredModel?: string | null,
+  visionImages?: VisionImageInline[]
 ): Promise<{ raw: Partial<GeneratedContentPayload>; model: string }> {
   const migratedExplicit = preferredModel
     ? normalizeLegacyTextPreference("CLAUDE", preferredModel)
@@ -831,7 +909,25 @@ async function runClaudeText(
             model,
             max_tokens: 2048,
             ...(useTemp ? { temperature: 0.85 } : {}),
-            messages: [{ role: "user", content: prompt }],
+            messages: [
+              {
+                role: "user",
+                content:
+                  visionImages && visionImages.length > 0
+                    ? [
+                        ...visionImages.map((img) => ({
+                          type: "image",
+                          source: {
+                            type: "base64",
+                            media_type: img.mimeType,
+                            data: img.base64,
+                          },
+                        })),
+                        { type: "text", text: prompt },
+                      ]
+                    : prompt,
+              },
+            ],
           }),
           signal: AbortSignal.timeout(22_000),
         });
@@ -907,9 +1003,10 @@ export async function generateContentWithMultiAI(params: {
     openai?: string | null;
     anthropic?: string | null;
   };
+  visionImageUrls?: string[];
   logs: string[];
 }): Promise<{ content: GeneratedContentPayload; providerUsed: string }> {
-  const prompt = buildCopywritingPrompt({
+  let prompt = buildCopywritingPrompt({
     companyName: params.companyName,
     topicTitle: params.topicTitle,
     promptInstructions: params.promptInstructions,
@@ -920,6 +1017,18 @@ export async function generateContentWithMultiAI(params: {
     ctaDefault: params.ctaDefault,
     previousHeadlines: params.previousHeadlines,
   });
+
+  const visionImages =
+    params.visionImageUrls && params.visionImageUrls.length > 0
+      ? await prepareVisionThumbnails(params.visionImageUrls, params.logs)
+      : [];
+  if (visionImages.length > 0) {
+    prompt += `\n\nLEITURA VISUAL DA ARTE PRONTA ANEXADA: Analise atentamente a(s) imagem(ns) anexada(s) acima (produto, textos/ofertas visíveis, cores e contexto) e escreva a legenda, título e hashtags 100% alinhados com o que realmente aparece nesta imagem específica.`;
+    appendLog(
+      params.logs,
+      `Leitura visual (Vision) ativada: ${visionImages.length} imagem(ns) enviada(s) para a IA de texto.`
+    );
+  }
 
   const order: AIProvider[] = Array.from(
     new Set([params.preferredProvider, "GEMINI", "OPENAI", "CLAUDE"] as AIProvider[])
@@ -949,21 +1058,24 @@ export async function generateContentWithMultiAI(params: {
           params.keys.gemini!,
           prompt,
           params.logs,
-          targetModel
+          targetModel,
+          visionImages
         );
       } else if (provider === "OPENAI") {
         res = await runOpenAIText(
           params.keys.openai!,
           prompt,
           params.logs,
-          targetModel
+          targetModel,
+          visionImages
         );
       } else {
         res = await runClaudeText(
           params.keys.anthropic!,
           prompt,
           params.logs,
-          targetModel
+          targetModel,
+          visionImages
         );
       }
 

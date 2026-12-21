@@ -63,6 +63,7 @@ import {
   refreshTikTokTokenIfNeeded,
   updatePostRecord,
   updateTopicPhotoMetadata,
+  upsertTopic,
 } from "@/lib/store";
 import {
   AIPhotoMode,
@@ -227,6 +228,10 @@ async function runPostPipeline(params: {
       : isSequentialMultiSlideMode
         ? slidesCount
         : 1;
+  const rawArtPauseWhenDone =
+    aiPhotoMode === "RAW_ART" &&
+    topic?.raw_art_queue_mode === "PAUSE_WHEN_DONE";
+  const onlyUnusedForRawArt = rawArtPauseWhenDone && !params.previewOnly;
   const [prefetchedPhotoBatch, prefetchedRefPhotos] =
     shouldPickQueuedPhoto && topic && !shouldUseSemanticSlideMatcher
       ? shouldUseMultiRef
@@ -239,14 +244,17 @@ async function runPostPipeline(params: {
               await pickNextTopicPhotosBatch(
                 params.companyId,
                 topic.id,
-                effectiveQueueCount
+                effectiveQueueCount,
+                onlyUnusedForRawArt ? { onlyUnused: true } : undefined
               ),
               [] as Awaited<ReturnType<typeof pickTopicReferencePhotos>>,
             ]
           : [
-              await pickNextTopicPhoto(params.companyId, topic.id).then((p) =>
-                p ? [p] : []
-              ),
+              await pickNextTopicPhoto(
+                params.companyId,
+                topic.id,
+                onlyUnusedForRawArt ? { onlyUnused: true } : undefined
+              ).then((p) => (p ? [p] : [])),
               [] as Awaited<ReturnType<typeof pickTopicReferencePhotos>>,
             ]
       : [
@@ -311,6 +319,7 @@ async function runPostPipeline(params: {
     !reusingExistingImages &&
     !params.manualPhotoUrl?.trim() &&
     !params.manualPhotoBase64 &&
+    aiPhotoMode !== "RAW_ART" &&
     Boolean(topic?.repost_mode && topic.repost_mode !== "OFF");
 
   if (manualRepostPostId || shouldCheckTopicRepost) {
@@ -908,6 +917,39 @@ async function runPostPipeline(params: {
     allowMultiAiInPlan &&
     (Boolean(params.allowImageFallback) || Boolean(secrets.allow_image_ai_fallback));
 
+  if (
+    rawArtPauseWhenDone &&
+    topic &&
+    !params.previewOnly &&
+    !params.manualPhotoUrl?.trim() &&
+    !params.manualPhotoBase64 &&
+    prefetchedPhotoBatch.length === 0
+  ) {
+    const allTopicPhotos = (await listPhotosByCompany(params.companyId)).filter(
+      (p) => p.topic_id === topic.id && p.include_in_ai !== false
+    );
+    if (allTopicPhotos.length > 0) {
+      await upsertTopic(
+        params.companyId,
+        { ...topic, is_active: false },
+        params.userId ?? undefined
+      );
+      const doneMsg = `Todas as ${allTopicPhotos.length} arte(s) pronta(s) do assunto "${topicTitle}" já foram postadas 1x. Assunto pausado automaticamente.`;
+      log(doneMsg);
+      await appendAuditLog({
+        company_id: params.companyId,
+        user_id: params.userId,
+        action: "RAW_ART_QUEUE_COMPLETED",
+        details_json: {
+          topic_id: topic.id,
+          topic_title: topicTitle,
+          total_photos: allTopicPhotos.length,
+        },
+      }).catch(() => {});
+      throw new Error(doneMsg);
+    }
+  }
+
   log(
     `Iniciando pipeline para "${quota.company.name}" | Assunto: "${topicTitle}" | ${format} (${slidesCount}x ${aspectRatio})`
   );
@@ -1037,6 +1079,17 @@ async function runPostPipeline(params: {
       );
     }
 
+    const rawArtVisionUrls =
+      aiPhotoMode === "RAW_ART" && topic?.raw_art_vision_caption !== false
+        ? queuedPhotoBatch.length > 0
+          ? queuedPhotoBatch
+              .map((p) => p.original_url)
+              .filter((u): u is string => Boolean(u && u.trim()))
+          : photoToRender
+            ? [photoToRender]
+            : []
+        : [];
+
     const aiRes = await generateContentWithMultiAI({
       companyName: quota.company.name,
       topicTitle,
@@ -1054,6 +1107,8 @@ async function runPostPipeline(params: {
         openai: secrets.openai_api_key,
         anthropic: secrets.anthropic_api_key,
       },
+      visionImageUrls:
+        rawArtVisionUrls.length > 0 ? rawArtVisionUrls : undefined,
       logs,
     });
     content = aiRes.content;
@@ -1155,6 +1210,35 @@ async function runPostPipeline(params: {
       );
     } else if (queuedPhoto) {
       await markTopicPhotoUsed(queuedPhoto, enhancedPhotoUrl, aiPhotoPrompt);
+    }
+
+    if (rawArtPauseWhenDone && topic) {
+      const activeAfter = (await listPhotosByCompany(params.companyId)).filter(
+        (p) => p.topic_id === topic.id && p.include_in_ai !== false
+      );
+      const remainingUnused = activeAfter.filter(
+        (p) => (p.times_used || 0) === 0
+      ).length;
+      if (activeAfter.length > 0 && remainingUnused === 0) {
+        await upsertTopic(
+          params.companyId,
+          { ...topic, is_active: false },
+          params.userId ?? undefined
+        );
+        log(
+          `Última arte da fila publicada (${activeAfter.length}/${activeAfter.length}). Assunto pausado automaticamente.`
+        );
+        await appendAuditLog({
+          company_id: params.companyId,
+          user_id: params.userId,
+          action: "RAW_ART_QUEUE_COMPLETED",
+          details_json: {
+            topic_id: topic.id,
+            topic_title: topicTitle,
+            total_photos: activeAfter.length,
+          },
+        }).catch(() => {});
+      }
     }
   }
 

@@ -7,9 +7,41 @@ import {
 } from "@/lib/demo-mode";
 import {
   appendAuditLog,
+  deletePostRecord,
   getCompanySecrets,
   getCompanyStorageSnapshot,
+  listPostsHistory,
 } from "@/lib/store";
+
+async function deleteLinkedHistoryPosts(
+  companyId: string,
+  deletedUrls: Set<string>,
+  userId?: string
+): Promise<number> {
+  if (deletedUrls.size === 0) return 0;
+  const posts = await listPostsHistory(companyId, 500);
+  const matched = posts.filter((p) => {
+    if (p.company_id !== companyId) return false;
+    const imgs = Array.isArray(p.image_urls_json)
+      ? p.image_urls_json
+          .map((u) => (typeof u === "string" ? u.trim() : ""))
+          .filter(Boolean)
+      : [];
+    if (imgs.some((u) => deletedUrls.has(u))) return true;
+    const vid =
+      typeof p.content_json?.video_url === "string"
+        ? p.content_json.video_url.trim()
+        : "";
+    if (imgs.length === 0 && vid && deletedUrls.has(vid)) return true;
+    return false;
+  });
+  let deletedCount = 0;
+  for (const post of matched) {
+    await deletePostRecord(companyId, post.id, userId).catch(() => {});
+    deletedCount += 1;
+  }
+  return deletedCount;
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -149,11 +181,21 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const deleteFromHistory = Boolean(body.deleteFromHistory);
       const delRes = await deleteCompanyR2Keys({
         companyId,
         keys: allowedKeys,
         r2Config: secrets.r2_config,
       });
+
+      const deletedUrlSet = new Set<string>();
+      for (const k of delRes.deletedKeys) {
+        const item = byKey.get(k);
+        if (item?.url?.trim()) deletedUrlSet.add(item.url.trim());
+      }
+      const deletedPostsCount = deleteFromHistory
+        ? await deleteLinkedHistoryPosts(companyId, deletedUrlSet, session.userId)
+        : 0;
 
       await appendAuditLog({
         company_id: companyId,
@@ -164,6 +206,7 @@ export async function POST(request: NextRequest) {
           failed_count: delRes.failedKeys.length,
           blocked_count: blockedCount,
           freed_bytes: freedBytes,
+          deleted_posts_count: deletedPostsCount,
         },
       }).catch(() => {});
 
@@ -175,6 +218,7 @@ export async function POST(request: NextRequest) {
         failedCount: delRes.failedKeys.length,
         blockedCount,
         freedBytes,
+        deletedPostsCount,
       });
     }
 
@@ -215,12 +259,23 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      const deleteFromHistory = Boolean(body.deleteFromHistory);
       const freedBytes = targets.reduce((acc, f) => acc + f.sizeBytes, 0);
+      const targetByKey = new Map(targets.map((t) => [t.key, t]));
       const delRes = await deleteCompanyR2Keys({
         companyId,
         keys: targets.map((t) => t.key),
         r2Config: secrets.r2_config,
       });
+
+      const deletedUrlSet = new Set<string>();
+      for (const k of delRes.deletedKeys) {
+        const item = targetByKey.get(k);
+        if (item?.url?.trim()) deletedUrlSet.add(item.url.trim());
+      }
+      const deletedPostsCount = deleteFromHistory
+        ? await deleteLinkedHistoryPosts(companyId, deletedUrlSet, session.userId)
+        : 0;
 
       await appendAuditLog({
         company_id: companyId,
@@ -230,6 +285,7 @@ export async function POST(request: NextRequest) {
           older_than_days: olderThanDays,
           deleted_count: delRes.deletedKeys.length,
           freed_bytes: freedBytes,
+          deleted_posts_count: deletedPostsCount,
         },
       }).catch(() => {});
 
@@ -239,6 +295,7 @@ export async function POST(request: NextRequest) {
         files: updated.files,
         deletedCount: delRes.deletedKeys.length,
         freedBytes,
+        deletedPostsCount,
       });
     }
 

@@ -15,6 +15,7 @@ interface StorageManagerPanelProps {
   supportWhatsapp?: string;
   onSummaryUpdated?: (summary: CompanyStorageSummary) => void;
   onNotice?: (notice: { type: "success" | "error"; text: string }) => void;
+  onHistoryPostsDeleted?: () => void;
 }
 
 const CATEGORY_LABELS: Record<StorageObjectCategory, string> = {
@@ -69,6 +70,7 @@ export function StorageManagerPanel({
   supportWhatsapp = "5534999476879",
   onSummaryUpdated,
   onNotice,
+  onHistoryPostsDeleted,
 }: StorageManagerPanelProps) {
   const onSummaryRef = useRef(onSummaryUpdated);
   onSummaryRef.current = onSummaryUpdated;
@@ -81,10 +83,14 @@ export function StorageManagerPanel({
   const [categoryFilter, setCategoryFilter] = useState<"ALL" | StorageObjectCategory>("ALL");
   const [creationModeFilter, setCreationModeFilter] = useState<"ALL" | StorageCreationMode>("ALL");
   const [onlyCleanable, setOnlyCleanable] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(50);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [confirmCleanupDays, setConfirmCleanupDays] = useState<
-    7 | 15 | 30 | 60 | 90 | null
+  const [deleteModal, setDeleteModal] = useState<
+    | { mode: "selected" }
+    | { mode: "cleanup_days"; days: 7 | 15 | 30 | 60 | 90 }
+    | null
   >(null);
+  const [deleteAlsoFromHistory, setDeleteAlsoFromHistory] = useState(true);
 
   const loadStorage = useCallback(async () => {
     setLoading(true);
@@ -115,6 +121,10 @@ export function StorageManagerPanel({
     void loadStorage();
   }, [loadStorage]);
 
+  useEffect(() => {
+    setVisibleCount(50);
+  }, [companyId, categoryFilter, creationModeFilter, onlyCleanable]);
+
   const filteredFiles = useMemo(() => {
     return files.filter((f) => {
       if (categoryFilter !== "ALL" && f.category !== categoryFilter) return false;
@@ -123,6 +133,15 @@ export function StorageManagerPanel({
       return true;
     });
   }, [files, categoryFilter, creationModeFilter, onlyCleanable]);
+
+  const visibleFiles = useMemo(
+    () => filteredFiles.slice(0, visibleCount),
+    [filteredFiles, visibleCount]
+  );
+  const remainingFilesCount = Math.max(
+    0,
+    filteredFiles.length - visibleFiles.length
+  );
 
   const selectedBytes = useMemo(() => {
     const selectedSet = new Set(selectedKeys);
@@ -174,9 +193,10 @@ export function StorageManagerPanel({
     setSelectedKeys(deletable);
   }
 
-  async function handleDeleteSelected() {
+  async function handleDeleteSelected(deleteFromHistory: boolean) {
     if (selectedKeys.length === 0 || isDemoAccount) return;
     setBusy(true);
+    setDeleteModal(null);
     try {
       const res = await fetch("/api/storage", {
         method: "POST",
@@ -185,6 +205,7 @@ export function StorageManagerPanel({
           action: "delete_files",
           companyId,
           keys: selectedKeys,
+          deleteFromHistory,
         }),
       });
       const data = await res.json();
@@ -193,11 +214,19 @@ export function StorageManagerPanel({
       setFiles(Array.isArray(data.files) ? (data.files as StorageObjectItem[]) : []);
       setSelectedKeys([]);
       onSummaryRef.current?.(data.summary as CompanyStorageSummary);
+      const deletedPostsCount = Number(data.deletedPostsCount || 0);
+      if (deletedPostsCount > 0) {
+        onHistoryPostsDeleted?.();
+      }
       onNotice?.({
         type: "success",
         text: `${data.deletedCount || 0} arquivo(s) excluído(s) (${formatBytes(
           Number(data.freedBytes || 0)
-        )} liberados).`,
+        )} liberados)${
+          deletedPostsCount > 0
+            ? ` e ${deletedPostsCount} post(s) removido(s) do Histórico.`
+            : "."
+        }`,
       });
     } catch (err) {
       onNotice?.({
@@ -209,10 +238,13 @@ export function StorageManagerPanel({
     }
   }
 
-  async function handleCleanupOld(days: 7 | 15 | 30 | 60 | 90) {
+  async function handleCleanupOld(
+    days: 7 | 15 | 30 | 60 | 90,
+    deleteFromHistory: boolean
+  ) {
     if (isDemoAccount) return;
     setBusy(true);
-    setConfirmCleanupDays(null);
+    setDeleteModal(null);
     try {
       const res = await fetch("/api/storage", {
         method: "POST",
@@ -221,21 +253,30 @@ export function StorageManagerPanel({
           action: "cleanup_old_published",
           companyId,
           olderThanDays: days,
+          deleteFromHistory,
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Erro na limpeza automática.");
+      if (!res.ok) throw new Error(data.error || "Erro na limpeza.");
       setSummary(data.summary as CompanyStorageSummary);
       setFiles(Array.isArray(data.files) ? (data.files as StorageObjectItem[]) : []);
       setSelectedKeys([]);
       onSummaryRef.current?.(data.summary as CompanyStorageSummary);
+      const deletedPostsCount = Number(data.deletedPostsCount || 0);
+      if (deletedPostsCount > 0) {
+        onHistoryPostsDeleted?.();
+      }
       onNotice?.({
         type: "success",
         text:
           data.deletedCount > 0
             ? `Limpeza concluída: ${data.deletedCount} arquivo(s) removido(s) (${formatBytes(
                 Number(data.freedBytes || 0)
-              )} liberados).`
+              )} liberados)${
+                deletedPostsCount > 0
+                  ? ` e ${deletedPostsCount} post(s) removido(s) do Histórico.`
+                  : "."
+              }`
             : data.message ||
               `Nenhum arquivo publicado há mais de ${days} dias para excluir.`,
       });
@@ -525,7 +566,10 @@ export function StorageManagerPanel({
                 key={days}
                 type="button"
                 disabled={busy || isDemoAccount}
-                onClick={() => setConfirmCleanupDays(days)}
+                onClick={() => {
+                  setDeleteAlsoFromHistory(true);
+                  setDeleteModal({ mode: "cleanup_days", days });
+                }}
                 className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
               >
                 +{days} dias
@@ -533,33 +577,6 @@ export function StorageManagerPanel({
             ))}
           </div>
         </div>
-
-        {confirmCleanupDays && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-            <span>
-              Confirma apagar todas as mídias de{" "}
-              <strong>posts já publicados há mais de {confirmCleanupDays} dias</strong>{" "}
-              (exceto logomarca e fotos em uso nos Assuntos)?
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmCleanupDays(null)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-bold text-slate-700"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleCleanupOld(confirmCleanupDays)}
-                className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
-              >
-                {busy ? "Limpando..." : "Confirmar limpeza"}
-              </button>
-            </div>
-          </div>
-        )}
 
         {filteredFiles.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs">
@@ -585,7 +602,10 @@ export function StorageManagerPanel({
               <button
                 type="button"
                 disabled={busy || isDemoAccount}
-                onClick={() => void handleDeleteSelected()}
+                onClick={() => {
+                  setDeleteAlsoFromHistory(true);
+                  setDeleteModal({ mode: "selected" });
+                }}
                 className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50"
               >
                 {busy
@@ -607,8 +627,9 @@ export function StorageManagerPanel({
           Nenhum arquivo encontrado neste filtro.
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {filteredFiles.map((item) => {
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {visibleFiles.map((item) => {
             const isProtected = item.inUse || item.category === "BRAND_LOGOS";
             const isChecked = selectedKeys.includes(item.key);
             const isVideo =
@@ -699,6 +720,160 @@ export function StorageManagerPanel({
               </div>
             );
           })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3">
+            <span className="text-xs font-semibold text-slate-600">
+              Mostrando <strong>{visibleFiles.length}</strong> de{" "}
+              <strong>{filteredFiles.length}</strong> arquivo(s)
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {visibleCount > 50 && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(50)}
+                  className="rounded-xl border border-slate-200 bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                >
+                  Mostrar apenas os últimos 50
+                </button>
+              )}
+              {remainingFilesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 50)}
+                  className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2.5 text-xs font-extrabold text-white shadow-sm hover:opacity-95"
+                >
+                  + Carregar mais 50 arquivos (restam {remainingFilesCount})
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteModal && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar exclusão de arquivos do armazenamento"
+          onClick={() => {
+            if (!busy) setDeleteModal(null);
+          }}
+        >
+          <div
+            className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-rose-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 border-b border-rose-100 bg-rose-50/80 px-5 py-4">
+              <div className="flex items-start gap-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-base text-rose-700">
+                  ⚠️
+                </span>
+                <div className="min-w-0 flex-1">
+                  <span className="inline-block rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-rose-800">
+                    Confirmação de Exclusão
+                  </span>
+                  <h3 className="mt-1 text-sm font-extrabold text-slate-900">
+                    {deleteModal.mode === "selected"
+                      ? "Excluir arquivos selecionados"
+                      : `Limpar publicados há mais de ${deleteModal.days} dias`}
+                  </h3>
+                </div>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-5 text-xs leading-relaxed text-slate-700">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Resumo da ação
+                </p>
+                <p className="mt-0.5 font-extrabold text-slate-900">
+                  {deleteModal.mode === "selected"
+                    ? `${selectedKeys.length} arquivo(s) selecionado(s) • ${formatBytes(
+                        selectedBytes
+                      )}`
+                    : `Todas as mídias de posts já publicados há mais de ${deleteModal.days} dias`}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Logomarca e fotos em uso nos Assuntos permanecem protegidas e
+                  não serão excluídas.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-[11px] font-extrabold text-slate-800">
+                  Escolha o que deseja excluir:
+                </p>
+
+                <label className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50/50 p-3 opacity-90">
+                  <input
+                    type="checkbox"
+                    checked
+                    disabled
+                    className="mt-0.5 h-4 w-4 rounded border-rose-300 text-rose-600"
+                  />
+                  <span>
+                    <strong className="text-slate-900">
+                      Excluir arquivos da nuvem (Cloudflare R2)
+                    </strong>
+                    <span className="mt-0.5 block text-[11px] text-slate-600">
+                      Libera espaço imediatamente. Não apaga as publicações já
+                      feitas no Instagram, Facebook ou TikTok.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-white p-3 transition hover:border-indigo-300 hover:bg-indigo-50/30">
+                  <input
+                    type="checkbox"
+                    checked={deleteAlsoFromHistory}
+                    onChange={(e) =>
+                      setDeleteAlsoFromHistory(e.target.checked)
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  />
+                  <span>
+                    <strong className="text-slate-900">
+                      Excluir também do Histórico de Posts
+                    </strong>
+                    <span className="mt-0.5 block text-[11px] text-slate-600">
+                      Remove os registros vinculados no Histórico para não
+                      deixar posts com imagem/miniatura quebrada.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/80 px-5 py-3.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setDeleteModal(null)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (deleteModal.mode === "selected") {
+                    void handleDeleteSelected(deleteAlsoFromHistory);
+                  } else {
+                    void handleCleanupOld(
+                      deleteModal.days,
+                      deleteAlsoFromHistory
+                    );
+                  }
+                }}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50"
+              >
+                {busy ? "Excluindo..." : "Confirmar Exclusão"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

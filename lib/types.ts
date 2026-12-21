@@ -213,6 +213,7 @@ export type TopicPhotoUsageMode = "MULTI_REFERENCE" | "SINGLE_QUEUE" | "NO_PHOTO
 export type TopicPhotoRole = "PRODUCT" | "BACKGROUND" | "MODEL" | "REFERENCE";
 export type TopicRepostMode = "OFF" | "REPOST_ONLY" | "AFTER_POOL";
 export type TopicRepostCaptionMode = "SAME" | "NEW_AI";
+export type TopicRawArtQueueMode = "LOOP" | "PAUSE_WHEN_DONE";
 
 export interface Topic {
   id: string;
@@ -245,6 +246,8 @@ export interface Topic {
   repost_min_days?: number;
   repost_cycle_reposts?: number;
   repost_cycle_new?: number;
+  raw_art_queue_mode?: TopicRawArtQueueMode;
+  raw_art_vision_caption?: boolean;
   is_active: boolean;
   last_posted_at?: string | null;
   created_at: string;

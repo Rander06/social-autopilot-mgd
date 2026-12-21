@@ -128,6 +128,7 @@ import {
   TopicPhoto,
   TopicPhotoRole,
   TopicPhotoUsageMode,
+  TopicRawArtQueueMode,
   TopicRepostCaptionMode,
   TopicRepostMode,
   UserRole,
@@ -2166,6 +2167,13 @@ export default function SaasAppPage() {
   const [topicRepostMinDays, setTopicRepostMinDays] = useState(15);
   const [topicRepostCycleReposts, setTopicRepostCycleReposts] = useState(3);
   const [topicRepostCycleNew, setTopicRepostCycleNew] = useState(0);
+  const [topicRawArtQueueMode, setTopicRawArtQueueMode] =
+    useState<TopicRawArtQueueMode>("LOOP");
+  const [topicRawArtVisionCaption, setTopicRawArtVisionCaption] =
+    useState(true);
+  const [resettingPhotoQueueTopicId, setResettingPhotoQueueTopicId] = useState<
+    string | null
+  >(null);
   const [repostingPostId, setRepostingPostId] = useState<string | null>(null);
   const [testingTopicRepost, setTestingTopicRepost] = useState(false);
   const [togglingRepostBlockId, setTogglingRepostBlockId] = useState<
@@ -2410,8 +2418,8 @@ export default function SaasAppPage() {
   >(null);
   const topicEditorRef = useRef<HTMLFormElement | null>(null);
 
-  // History filter & pagination (20 em 20)
-  const [historyVisibleCount, setHistoryVisibleCount] = useState(20);
+  // History filter & pagination (50 em 50)
+  const [historyVisibleCount, setHistoryVisibleCount] = useState(50);
   const [historyDateFrom, setHistoryDateFrom] = useState("");
   const [historyDateTo, setHistoryDateTo] = useState("");
   const [historySearch, setHistorySearch] = useState("");
@@ -3440,6 +3448,8 @@ export default function SaasAppPage() {
     setTopicRepostMinDays(15);
     setTopicRepostCycleReposts(3);
     setTopicRepostCycleNew(0);
+    setTopicRawArtQueueMode("LOOP");
+    setTopicRawArtVisionCaption(true);
   }
 
   function loadTopicIntoEditor(t: Topic) {
@@ -3496,6 +3506,8 @@ export default function SaasAppPage() {
     setTopicRepostMinDays(t.repost_min_days ?? 15);
     setTopicRepostCycleReposts(t.repost_cycle_reposts ?? 3);
     setTopicRepostCycleNew(t.repost_cycle_new ?? 0);
+    setTopicRawArtQueueMode(t.raw_art_queue_mode || "LOOP");
+    setTopicRawArtVisionCaption(t.raw_art_vision_caption !== false);
   }
 
   function focusTopicEditor() {
@@ -3845,7 +3857,7 @@ export default function SaasAppPage() {
             schedule_days: topicDays,
             schedule_time: topicTimes.join(","),
             schedule_times: topicTimes,
-            repost_mode: topicRepostMode,
+            repost_mode: topicPhotoMode === "RAW_ART" ? "OFF" : topicRepostMode,
             repost_target_pool: Math.max(
               1,
               Math.min(200, Math.round(Number(topicRepostTargetPool) || 15))
@@ -3870,6 +3882,8 @@ export default function SaasAppPage() {
                 )
               )
             ),
+            raw_art_queue_mode: topicRawArtQueueMode,
+            raw_art_vision_caption: topicRawArtVisionCaption,
             is_active: topicActive,
           },
         }),
@@ -5206,6 +5220,50 @@ export default function SaasAppPage() {
       });
     } finally {
       setTestingTopicRepost(false);
+    }
+  }
+
+  async function handleResetTopicPhotoQueue(
+    topicId: string,
+    reactivate = false
+  ) {
+    if (!workspace || isDemoAccount) return;
+    setResettingPhotoQueueTopicId(topicId);
+    setGlobalNotice(null);
+    try {
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reset_topic_photos_usage",
+          companyId: workspace.company.id,
+          topicId,
+          reactivate,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Erro ao zerar fila de fotos.");
+      }
+      if (data.workspace) {
+        setWorkspace(data.workspace);
+      } else {
+        await loadState(workspace.company.id);
+      }
+      setGlobalNotice({
+        type: "success",
+        text: reactivate
+          ? `Fila zerada (${data.resetCount || 0} foto(s)) e assunto reativado!`
+          : `Contagem zerada para ${data.resetCount || 0} foto(s). A fila recomeçará da primeira imagem.`,
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text:
+          err instanceof Error ? err.message : "Erro ao zerar fila de fotos.",
+      });
+    } finally {
+      setResettingPhotoQueueTopicId(null);
     }
   }
 
@@ -8631,6 +8689,87 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   );
                 })()}
 
+                {(() => {
+                  const completedRawArtTopics = workspace.topics
+                    .filter(
+                      (t) =>
+                        !t.is_active &&
+                        t.ai_photo_mode === "RAW_ART" &&
+                        t.raw_art_queue_mode === "PAUSE_WHEN_DONE"
+                    )
+                    .map((t) => {
+                      const activePhotos = workspace.photos.filter(
+                        (ph) =>
+                          ph.topic_id === t.id && ph.include_in_ai !== false
+                      );
+                      if (
+                        activePhotos.length === 0 ||
+                        activePhotos.some((ph) => (ph.times_used || 0) === 0)
+                      ) {
+                        return null;
+                      }
+                      return { topic: t, totalPhotos: activePhotos.length };
+                    })
+                    .filter(
+                      (item): item is { topic: Topic; totalPhotos: number } =>
+                        item !== null
+                    );
+                  if (completedRawArtTopics.length === 0) return null;
+                  return (
+                    <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-xs text-indigo-950">
+                      <p className="text-sm font-extrabold text-indigo-900">
+                        Fila de Artes Prontas concluída
+                      </p>
+                      {completedRawArtTopics.map(({ topic, totalPhotos }) => (
+                        <div
+                          key={topic.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white px-3 py-2"
+                        >
+                          <div>
+                            <p className="font-bold text-slate-900">
+                              Assunto: {topic.title}
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              Todas as <strong>{totalPhotos}</strong> arte(s)
+                              foram publicadas e o assunto foi pausado
+                              automaticamente. Suba novas artes ou zere a fila
+                              para repetir.
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={
+                                resettingPhotoQueueTopicId === topic.id ||
+                                isDemoAccount
+                              }
+                              onClick={() =>
+                                void handleResetTopicPhotoQueue(topic.id, true)
+                              }
+                              className="shrink-0 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                            >
+                              {resettingPhotoQueueTopicId === topic.id
+                                ? "Zerando..."
+                                : "↻ Zerar fila e reativar"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                loadTopicIntoEditor(topic);
+                                setClientTab("topics");
+                                focusTopicEditor();
+                              }}
+                              className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+                            >
+                              Abrir Assunto →
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+
                 {metaDaysLeft !== null && metaDaysLeft <= 7 && (
                   <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm font-semibold text-amber-900">
                     Alerta de Validade Meta: seu token expira em{" "}
@@ -9787,12 +9926,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                           Sem categoria (edite p/ definir)
                                         </span>
                                       )}
-                                      {t.repost_mode === "REPOST_ONLY" && (
+                                      {t.ai_photo_mode !== "RAW_ART" &&
+                                        t.repost_mode === "REPOST_ONLY" && (
                                         <span className="inline-block max-w-full truncate rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-extrabold text-teal-800">
                                           ♻️ Só Repost
                                         </span>
                                       )}
-                                      {t.repost_mode === "AFTER_POOL" && (
+                                      {t.ai_photo_mode !== "RAW_ART" &&
+                                        t.repost_mode === "AFTER_POOL" && (
                                         <span className="inline-block max-w-full truncate rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-extrabold text-teal-800">
                                           {(t.repost_cycle_new ?? 0) > 0
                                             ? `♻️ Após ${t.repost_target_pool ?? 15}: ${t.repost_cycle_reposts ?? 3} repost / +${t.repost_cycle_new} novo`
@@ -10044,6 +10185,37 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                                 ? `Ocultar Fotos (${orderedPhotos.length}) ▲`
                                                 : `Gerenciar Fotos (${orderedPhotos.length}) ▼`}
                                           </button>
+                                          {(() => {
+                                            const activeCount =
+                                              orderedPhotos.filter(
+                                                (p) => p.include_in_ai !== false
+                                              ).length;
+                                            const usedCount =
+                                              orderedPhotos.filter(
+                                                (p) =>
+                                                  p.include_in_ai !== false &&
+                                                  (p.times_used || 0) > 0
+                                              ).length;
+                                            if (activeCount === 0) return null;
+                                            const isCompleted =
+                                              usedCount >= activeCount &&
+                                              t.ai_photo_mode === "RAW_ART" &&
+                                              t.raw_art_queue_mode ===
+                                                "PAUSE_WHEN_DONE";
+                                            return (
+                                              <span
+                                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                                  isCompleted
+                                                    ? "bg-amber-100 text-amber-900"
+                                                    : "bg-slate-100 text-slate-700"
+                                                }`}
+                                              >
+                                                {isCompleted
+                                                  ? `Fila concluída (${usedCount}/${activeCount})`
+                                                  : `Usadas: ${usedCount}/${activeCount}`}
+                                              </span>
+                                            );
+                                          })()}
                                         </div>
 
                                         <label className="cursor-pointer rounded-lg bg-cyan-50 px-2.5 py-1 text-[11px] font-bold text-cyan-800 hover:bg-cyan-100">
@@ -10072,14 +10244,43 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
 
                                       {isPhotosExpanded && (
                                         <div className="mt-2.5 space-y-2 border-t border-slate-100 pt-2">
-                                          {orderedPhotos.filter(
-                                            (p) => p.include_in_ai !== false
-                                          ).length > 6 && (
-                                            <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                                              Até 6 fotos ativas são escolhidas
-                                              em rodízio aleatório por post
-                                            </span>
-                                          )}
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            {orderedPhotos.filter(
+                                              (p) => p.include_in_ai !== false
+                                            ).length > 6 && (
+                                              <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                                Até 6 fotos ativas são escolhidas
+                                                em rodízio aleatório por post
+                                              </span>
+                                            )}
+                                            {orderedPhotos.some(
+                                              (p) => (p.times_used || 0) > 0
+                                            ) && (
+                                              <button
+                                                type="button"
+                                                disabled={
+                                                  resettingPhotoQueueTopicId ===
+                                                    t.id || isDemoAccount
+                                                }
+                                                onClick={() =>
+                                                  void handleResetTopicPhotoQueue(
+                                                    t.id,
+                                                    t.ai_photo_mode ===
+                                                      "RAW_ART" &&
+                                                      t.raw_art_queue_mode ===
+                                                        "PAUSE_WHEN_DONE" &&
+                                                      !t.is_active
+                                                  )
+                                                }
+                                                className="ml-auto rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                                              >
+                                                {resettingPhotoQueueTopicId ===
+                                                t.id
+                                                  ? "Zerando..."
+                                                  : "↻ Zerar fila (recomeçar do zero)"}
+                                              </button>
+                                            )}
+                                          </div>
                                           <p className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600">
                                             {PHOTO_UPLOAD_SPEC_TEXT}
                                           </p>
@@ -10166,8 +10367,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                                               : ""}
                                                             {roleShortLabel}
                                                           </span>
-                                                          <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-slate-900/75 px-1 text-[9px] text-white">
-                                                            {ph.times_used}x
+                                                          <span
+                                                            className={`pointer-events-none absolute bottom-1 left-1 rounded px-1 text-[9px] font-bold text-white ${
+                                                              (ph.times_used ||
+                                                                0) === 0
+                                                                ? "bg-emerald-600/90"
+                                                                : "bg-slate-900/75"
+                                                            }`}
+                                                          >
+                                                            {(ph.times_used ||
+                                                              0) === 0
+                                                              ? "Inédita"
+                                                              : `${ph.times_used}x`}
                                                           </span>
                                                           <button
                                                             type="button"
@@ -10830,6 +11041,49 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         </>
                       )}
                     </p>
+                    {topicPhotoMode === "RAW_ART" && (
+                      <div className="min-w-0 max-w-full space-y-2.5 rounded-lg border border-cyan-200/80 bg-white/90 p-2.5">
+                        <div>
+                          <label className="block text-[11px] font-bold text-cyan-900">
+                            Ao terminar todas as fotos enviadas
+                          </label>
+                          <select
+                            value={topicRawArtQueueMode}
+                            onChange={(e) =>
+                              setTopicRawArtQueueMode(
+                                e.target.value as TopicRawArtQueueMode
+                              )
+                            }
+                            className="mt-1 w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                          >
+                            <option value="LOOP">
+                              Repetir a fila em loop (contínuo)
+                            </option>
+                            <option value="PAUSE_WHEN_DONE">
+                              Pausar assunto automaticamente quando todas forem
+                              postadas 1x
+                            </option>
+                          </select>
+                        </div>
+                        <label className="flex cursor-pointer items-start gap-2 text-[11px] text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={topicRawArtVisionCaption}
+                            onChange={(e) =>
+                              setTopicRawArtVisionCaption(e.target.checked)
+                            }
+                            className="mt-0.5 h-3.5 w-3.5 rounded border-cyan-300 text-indigo-600"
+                          />
+                          <span>
+                            <strong>Leitura visual da arte pela IA (Vision)</strong>
+                            <span className="block text-[10px] text-slate-500">
+                              A IA lê a imagem da vez (produto, oferta e texto
+                              visível) para escrever uma legenda sob medida.
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                    )}
                     {isCreativeAiPhotoMode(topicPhotoMode) && (
                       <div className="min-w-0 max-w-full rounded-lg border border-cyan-200/80 bg-white/80 p-2.5">
                         <label className="block text-[11px] font-bold text-cyan-900">
@@ -10931,11 +11185,12 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     )
                   )}
 
-                  <div className="space-y-3 rounded-xl border border-teal-200 bg-teal-50/50 p-3.5">
-                    <div>
-                      <p className="text-xs font-extrabold text-teal-950">
-                        Automação de Repostagem (0 MB no R2 • Sem regravar mídia)
-                      </p>
+                  {topicPhotoMode !== "RAW_ART" && (
+                    <div className="space-y-3 rounded-xl border border-teal-200 bg-teal-50/50 p-3.5">
+                      <div>
+                        <p className="text-xs font-extrabold text-teal-950">
+                          Automação de Repostagem (0 MB no R2 • Sem regravar mídia)
+                        </p>
                       <p className="mt-0.5 text-[11px] text-teal-900/80">
                         Reutiliza os links já salvos no R2 nos horários deste assunto sem gerar novas imagens nem gastar armazenamento.
                       </p>
@@ -11182,7 +11437,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         )}
                       </div>
                     )}
-                  </div>
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
@@ -14553,7 +14809,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               setHistoryCategoryFilter("ALL");
                               setHistoryTopicFilter("ALL");
                               setHistoryStatusFilter("ALL");
-                              setHistoryVisibleCount(20);
+                              setHistoryVisibleCount(50);
                             }}
                             className="rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-200"
                           >
@@ -14580,7 +14836,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           value={historyDateFrom}
                           onChange={(e) => {
                             setHistoryDateFrom(e.target.value);
-                            setHistoryVisibleCount(20);
+                            setHistoryVisibleCount(50);
                           }}
                           className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-indigo-500"
                         />
@@ -14595,7 +14851,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           value={historyDateTo}
                           onChange={(e) => {
                             setHistoryDateTo(e.target.value);
-                            setHistoryVisibleCount(20);
+                            setHistoryVisibleCount(50);
                           }}
                           className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-indigo-500"
                         />
@@ -14610,7 +14866,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           onChange={(val) => {
                             setHistoryCategoryFilter(val);
                             setHistoryTopicFilter("ALL");
-                            setHistoryVisibleCount(20);
+                            setHistoryVisibleCount(50);
                           }}
                           ariaLabel="Filtrar histórico de publicações por categoria"
                           searchPlaceholder="Digite para buscar categoria..."
@@ -14636,7 +14892,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           value={effectiveHistoryTopicFilter}
                           onChange={(val) => {
                             setHistoryTopicFilter(val);
-                            setHistoryVisibleCount(20);
+                            setHistoryVisibleCount(50);
                           }}
                           ariaLabel="Filtrar histórico de publicações por assunto"
                           searchPlaceholder="Digite para buscar assunto..."
@@ -14671,7 +14927,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               | "PENDING_APPROVAL"
                               | "ERROR"
                             );
-                            setHistoryVisibleCount(20);
+                            setHistoryVisibleCount(50);
                           }}
                           className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
                         >
@@ -14693,7 +14949,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           value={historySearch}
                           onChange={(e) => {
                             setHistorySearch(e.target.value);
-                            setHistoryVisibleCount(20);
+                            setHistoryVisibleCount(50);
                           }}
                           placeholder="Buscar palavra-chave..."
                           className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500"
@@ -14991,31 +15247,31 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           ))}
                         </div>
 
-                        {/* Rodapé de Paginação (20 em 20) */}
+                        {/* Rodapé de Paginação (50 em 50) */}
                         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 pt-4">
                           <span className="text-xs font-semibold text-slate-600">
                             Mostrando <strong>{visiblePosts.length}</strong> de{" "}
                             <strong>{filteredPosts.length}</strong> post(s)
                           </span>
                           <div className="flex flex-wrap items-center gap-2">
-                            {historyVisibleCount > 20 && (
+                            {historyVisibleCount > 50 && (
                               <button
                                 type="button"
-                                onClick={() => setHistoryVisibleCount(20)}
+                                onClick={() => setHistoryVisibleCount(50)}
                                 className="rounded-xl border border-slate-200 bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
                               >
-                                Mostrar apenas os últimos 20
+                                Mostrar apenas os últimos 50
                               </button>
                             )}
                             {remainingCount > 0 && (
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setHistoryVisibleCount((prev) => prev + 20)
+                                  setHistoryVisibleCount((prev) => prev + 50)
                                 }
                                 className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2.5 text-xs font-extrabold text-white shadow-sm hover:opacity-95"
                               >
-                                + Carregar mais 20 posts (restam{" "}
+                                + Carregar mais 50 posts (restam{" "}
                                 {remainingCount})
                               </button>
                             )}
@@ -15079,6 +15335,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                 isDemoAccount={isDemoAccount}
                 onSummaryUpdated={(s) => setStorageSummary(s)}
                 onNotice={(notice) => setGlobalNotice(notice)}
+                onHistoryPostsDeleted={() =>
+                  void loadState(workspace.company.id)
+                }
               />
             )}
 
