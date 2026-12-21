@@ -31,6 +31,7 @@ const CREATION_MODE_BADGES: Record<StorageCreationMode, string> = {
   NONE: "Modo 1: Padrão",
   RAW_ART: "Modo 2: Arte Pronta",
   AI_FULL_CREATIVE: "Modo 3: 100% IA",
+  RAW_VIDEO: "Modo 4: Vídeo Pronto",
 };
 
 function formatBytes(bytes: number): string {
@@ -546,6 +547,7 @@ export function StorageManagerPanel({
               <option value="NONE">1 - Padrão (Cards originais)</option>
               <option value="RAW_ART">2 - Arte Pronta (Imagem limpa)</option>
               <option value="AI_FULL_CREATIVE">3 - 100% IA (Prompt Livre)</option>
+              <option value="RAW_VIDEO">4 - Vídeo Pronto (MP4 limpo)</option>
             </select>
             <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700">
               <input

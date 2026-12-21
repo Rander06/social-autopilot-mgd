@@ -2361,24 +2361,64 @@ function packTopicPhotoPromptField(params: {
   role?: TopicPhotoRole | null;
   label?: string | null;
   include_in_ai?: boolean;
+  media_type?: "IMAGE" | "VIDEO";
+  duration_sec?: number | null;
+  width?: number | null;
+  height?: number | null;
+  size_bytes?: number | null;
 }): string | null {
   const cleanPrompt = params.prompt?.trim() || null;
   const role = normalizeTopicPhotoRole(params.role);
   const label = params.label?.trim() || null;
   const includeInAi = params.include_in_ai !== false;
+  const mediaType: "IMAGE" | "VIDEO" =
+    params.media_type === "VIDEO" ? "VIDEO" : "IMAGE";
+  const durationSec =
+    typeof params.duration_sec === "number" &&
+    Number.isFinite(params.duration_sec) &&
+    params.duration_sec > 0
+      ? Math.round(params.duration_sec * 10) / 10
+      : null;
+  const width =
+    typeof params.width === "number" && Number.isFinite(params.width) && params.width > 0
+      ? Math.round(params.width)
+      : null;
+  const height =
+    typeof params.height === "number" && Number.isFinite(params.height) && params.height > 0
+      ? Math.round(params.height)
+      : null;
+  const sizeBytes =
+    typeof params.size_bytes === "number" &&
+    Number.isFinite(params.size_bytes) &&
+    params.size_bytes > 0
+      ? Math.round(params.size_bytes)
+      : null;
 
-  if (role === "REFERENCE" && !label && includeInAi) {
+  if (
+    role === "REFERENCE" &&
+    !label &&
+    includeInAi &&
+    mediaType === "IMAGE" &&
+    durationSec === null &&
+    width === null &&
+    height === null &&
+    sizeBytes === null
+  ) {
     return cleanPrompt;
   }
 
-  const metaHex = Buffer.from(
-    JSON.stringify({
-      role,
-      label,
-      include_in_ai: includeInAi,
-    }),
-    "utf8"
-  ).toString("hex");
+  const metaObj: Record<string, unknown> = {
+    role,
+    label,
+    include_in_ai: includeInAi,
+  };
+  if (mediaType === "VIDEO") metaObj.media_type = "VIDEO";
+  if (durationSec !== null) metaObj.duration_sec = durationSec;
+  if (width !== null) metaObj.width = width;
+  if (height !== null) metaObj.height = height;
+  if (sizeBytes !== null) metaObj.size_bytes = sizeBytes;
+
+  const metaHex = Buffer.from(JSON.stringify(metaObj), "utf8").toString("hex");
   return `__pmeta:${metaHex}${cleanPrompt ? `__prompt:${cleanPrompt}` : ""}`;
 }
 
@@ -2386,6 +2426,14 @@ function unpackTopicPhotoRow(p: TopicPhoto): TopicPhoto {
   let role: TopicPhotoRole = normalizeTopicPhotoRole(p.role);
   let label: string | null = p.label?.trim() || null;
   let includeInAi = p.include_in_ai !== false;
+  let mediaType: "IMAGE" | "VIDEO" =
+    p.media_type === "VIDEO" ? "VIDEO" : "IMAGE";
+  let durationSec: number | null =
+    typeof p.duration_sec === "number" ? p.duration_sec : null;
+  let width: number | null = typeof p.width === "number" ? p.width : null;
+  let height: number | null = typeof p.height === "number" ? p.height : null;
+  let sizeBytes: number | null =
+    typeof p.size_bytes === "number" ? p.size_bytes : null;
   let cleanPrompt = p.ai_prompt_used ?? null;
 
   if (typeof cleanPrompt === "string" && cleanPrompt.startsWith("__pmeta:")) {
@@ -2402,10 +2450,28 @@ function unpackTopicPhotoRow(p: TopicPhoto): TopicPhoto {
           role?: TopicPhotoRole;
           label?: string | null;
           include_in_ai?: boolean;
+          media_type?: "IMAGE" | "VIDEO";
+          duration_sec?: number | null;
+          width?: number | null;
+          height?: number | null;
+          size_bytes?: number | null;
         };
         role = normalizeTopicPhotoRole(parsed.role);
         label = typeof parsed.label === "string" ? parsed.label.trim() || null : null;
         includeInAi = parsed.include_in_ai !== false;
+        mediaType = parsed.media_type === "VIDEO" ? "VIDEO" : mediaType;
+        if (typeof parsed.duration_sec === "number" && parsed.duration_sec > 0) {
+          durationSec = parsed.duration_sec;
+        }
+        if (typeof parsed.width === "number" && parsed.width > 0) {
+          width = parsed.width;
+        }
+        if (typeof parsed.height === "number" && parsed.height > 0) {
+          height = parsed.height;
+        }
+        if (typeof parsed.size_bytes === "number" && parsed.size_bytes > 0) {
+          sizeBytes = parsed.size_bytes;
+        }
         cleanPrompt = extractedPrompt;
       } catch {
         // mantém ai_prompt_used original se hex inválido
@@ -2419,6 +2485,11 @@ function unpackTopicPhotoRow(p: TopicPhoto): TopicPhoto {
     role,
     label,
     include_in_ai: includeInAi,
+    media_type: mediaType,
+    duration_sec: durationSec,
+    width,
+    height,
+    size_bytes: sizeBytes,
   };
 }
 
@@ -3109,7 +3180,8 @@ export async function upsertTopic(
     schedule_time: serializedTime,
     schedule_times: parsedTimes,
     repost_mode:
-      (input.ai_photo_mode || existing?.ai_photo_mode || "NONE") === "RAW_ART"
+      (input.ai_photo_mode || existing?.ai_photo_mode || "NONE") === "RAW_ART" ||
+      (input.ai_photo_mode || existing?.ai_photo_mode || "NONE") === "RAW_VIDEO"
         ? "OFF"
         : input.repost_mode === "REPOST_ONLY" ||
             input.repost_mode === "AFTER_POOL" ||
@@ -3329,20 +3401,33 @@ export async function addTopicPhoto(params: {
   company_id: string;
   topic_id: string;
   original_url: string;
+  enhanced_url?: string | null;
   ai_prompt_used?: string | null;
   role?: TopicPhotoRole;
   label?: string | null;
   include_in_ai?: boolean;
+  media_type?: "IMAGE" | "VIDEO";
+  duration_sec?: number | null;
+  width?: number | null;
+  height?: number | null;
+  size_bytes?: number | null;
   user_id?: string;
 }): Promise<TopicPhoto> {
   const role = normalizeTopicPhotoRole(params.role);
   const label = params.label?.trim() || null;
   const include_in_ai = params.include_in_ai !== false;
+  const media_type: "IMAGE" | "VIDEO" =
+    params.media_type === "VIDEO" ? "VIDEO" : "IMAGE";
   const packedPrompt = packTopicPhotoPromptField({
     prompt: params.ai_prompt_used || null,
     role,
     label,
     include_in_ai,
+    media_type,
+    duration_sec: params.duration_sec,
+    width: params.width,
+    height: params.height,
+    size_bytes: params.size_bytes,
   });
 
   const dbPhoto: TopicPhoto = {
@@ -3350,7 +3435,7 @@ export async function addTopicPhoto(params: {
     topic_id: params.topic_id,
     company_id: params.company_id,
     original_url: params.original_url,
-    enhanced_url: null,
+    enhanced_url: params.enhanced_url?.trim() || null,
     ai_prompt_used: packedPrompt,
     times_used: 0,
     last_used_at: null,
@@ -3413,6 +3498,11 @@ export async function updateTopicPhotoMetadata(params: {
     role: nextRole,
     label: nextLabel,
     include_in_ai: nextIncludeInAi,
+    media_type: existing.media_type,
+    duration_sec: existing.duration_sec,
+    width: existing.width,
+    height: existing.height,
+    size_bytes: existing.size_bytes,
   });
 
   if (isSupabaseConfigured()) {
@@ -3436,6 +3526,37 @@ export async function updateTopicPhotoMetadata(params: {
   });
 }
 
+export async function updateTopicPhotoCoverUrl(params: {
+  companyId: string;
+  photoId: string;
+  coverUrl: string | null;
+}): Promise<TopicPhoto | null> {
+  const all = await listPhotosByCompany(params.companyId);
+  const existing = all.find((p) => p.id === params.photoId);
+  if (!existing) return null;
+
+  const cleanCoverUrl = params.coverUrl?.trim() || null;
+  if (isSupabaseConfigured()) {
+    await sbRequest(
+      `topic_photos?id=eq.${encodeURIComponent(params.photoId)}&company_id=eq.${encodeURIComponent(params.companyId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ enhanced_url: cleanCoverUrl }),
+      }
+    );
+  } else {
+    const found = getMemDb().photos.find(
+      (p) => p.id === params.photoId && p.company_id === params.companyId
+    );
+    if (found) found.enhanced_url = cleanCoverUrl;
+  }
+
+  return unpackTopicPhotoRow({
+    ...existing,
+    enhanced_url: cleanCoverUrl,
+  });
+}
+
 export async function deleteTopicPhoto(
   companyId: string,
   photoId: string
@@ -3456,14 +3577,15 @@ export async function deleteTopicPhoto(
 export async function pickNextTopicPhoto(
   companyId: string,
   topicId: string,
-  options?: { onlyUnused?: boolean }
+  options?: { onlyUnused?: boolean; mediaType?: "IMAGE" | "VIDEO" }
 ): Promise<TopicPhoto | null> {
   const all = await listPhotosByCompany(companyId);
   const candidates = all.filter(
     (p) =>
       p.topic_id === topicId &&
       p.include_in_ai !== false &&
-      (!options?.onlyUnused || (p.times_used || 0) === 0)
+      (!options?.onlyUnused || (p.times_used || 0) === 0) &&
+      (!options?.mediaType || (p.media_type || "IMAGE") === options.mediaType)
   );
   if (candidates.length === 0) return null;
 
@@ -3484,14 +3606,15 @@ export async function pickNextTopicPhotosBatch(
   companyId: string,
   topicId: string,
   count: number,
-  options?: { onlyUnused?: boolean }
+  options?: { onlyUnused?: boolean; mediaType?: "IMAGE" | "VIDEO" }
 ): Promise<TopicPhoto[]> {
   const all = await listPhotosByCompany(companyId);
   const rawCandidates = all.filter(
     (p) =>
       p.topic_id === topicId &&
       p.include_in_ai !== false &&
-      (!options?.onlyUnused || (p.times_used || 0) === 0)
+      (!options?.onlyUnused || (p.times_used || 0) === 0) &&
+      (!options?.mediaType || (p.media_type || "IMAGE") === options.mediaType)
   );
   if (rawCandidates.length === 0 || count <= 0) return [];
 
@@ -4110,6 +4233,17 @@ function classifyStorageKey(key: string): StorageObjectCategory {
   const lower = key.toLowerCase();
   if (lower.includes("/brand/")) return "BRAND_LOGOS";
   if (lower.includes("/stories-916/")) return "STORIES";
+  if (lower.includes("/topic-videos/")) {
+    if (
+      lower.endsWith(".mp4") ||
+      lower.endsWith(".mov") ||
+      lower.endsWith(".m4v") ||
+      lower.endsWith(".webm")
+    ) {
+      return "REELS_VIDEOS";
+    }
+    return "TOPIC_PHOTOS";
+  }
   if (lower.includes("/reels/") || lower.endsWith(".mp4") || lower.endsWith(".mov")) {
     return "REELS_VIDEOS";
   }
@@ -4242,6 +4376,7 @@ export async function getCompanyStorageSnapshot(
     raw?: string | null
   ): StorageCreationMode | null => {
     if (!raw) return null;
+    if (raw === "RAW_VIDEO") return "RAW_VIDEO";
     if (raw === "RAW_ART") return "RAW_ART";
     if (raw === "NONE") return "NONE";
     if (
@@ -4287,6 +4422,12 @@ export async function getCompanyStorageSnapshot(
   ): StorageCreationMode | null => {
     const logsText = Array.isArray(p.logs_json) ? p.logs_json.join("\n") : "";
     if (
+      p.content_json?.is_raw_video ||
+      /Modo 4\s*\(|V[ií]deo Pronto/i.test(logsText)
+    ) {
+      return "RAW_VIDEO";
+    }
+    if (
       /Modo 3\s*\(|Modo 100% IA|100% IA — Prompt Livre|Criativo 100% IA/i.test(
         logsText
       )
@@ -4302,6 +4443,9 @@ export async function getCompanyStorageSnapshot(
     const firstImg = Array.isArray(p.image_urls_json)
       ? p.image_urls_json[0] || ""
       : "";
+    if (/\/topic-videos\//i.test(firstImg) || /\/topic-videos\//i.test(p.content_json?.video_url || "")) {
+      return "RAW_VIDEO";
+    }
     if (/\/ai-creatives\//i.test(firstImg) || /\/enhanced\//i.test(firstImg)) {
       return "AI_FULL_CREATIVE";
     }
@@ -4374,7 +4518,9 @@ export async function getCompanyStorageSnapshot(
         inUseReason = "Logomarca";
       } else if (activePhotoUrls.has(cleanUrl)) {
         inUse = true;
-        inUseReason = "Foto em Assunto";
+        inUseReason = /\.(mp4|mov|m4v|webm)(\?|$)/i.test(cleanUrl)
+          ? "Vídeo em Assunto"
+          : "Foto em Assunto";
       } else if (draftMediaUrls.has(cleanUrl)) {
         inUse = true;
         inUseReason = "Rascunho pendente";

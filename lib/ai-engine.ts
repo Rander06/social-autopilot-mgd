@@ -6,6 +6,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { GoogleGenAI, Type } from "@google/genai";
 import sharp from "sharp";
 import {
@@ -17,7 +18,13 @@ import {
   MAX_PHOTO_UPLOAD_BYTES,
   validatePhotoDimensions,
 } from "./presets";
-import { publishFacebookReel, publishInstagramReel } from "./reels-engine";
+import {
+  publishFacebookFeedVideo,
+  publishFacebookReel,
+  publishFacebookVideoStory,
+  publishInstagramReel,
+  publishInstagramVideoStory,
+} from "./reels-engine";
 import {
   AIProvider,
   AIPhotoMode,
@@ -115,6 +122,31 @@ function getR2Client(r2Config?: R2StorageConfig) {
   return { client, bucketName, publicUrl, mode };
 }
 
+export const MAX_TOPIC_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024;
+export const WARN_TOPIC_VIDEO_UPLOAD_BYTES = 40 * 1024 * 1024;
+
+export async function createR2PresignedPutUrl(params: {
+  key: string;
+  contentType: string;
+  expiresInSec?: number;
+  r2Config?: R2StorageConfig;
+}): Promise<{ uploadUrl: string; publicUrl: string; key: string }> {
+  const { client, bucketName, publicUrl } = getR2Client(params.r2Config);
+  const cmd = new PutObjectCommand({
+    Bucket: bucketName,
+    Key: params.key,
+    ContentType: params.contentType,
+  });
+  const uploadUrl = await getSignedUrl(client, cmd, {
+    expiresIn: params.expiresInSec ?? 600,
+  });
+  return {
+    uploadUrl,
+    publicUrl: `${publicUrl}/${params.key}`,
+    key: params.key,
+  };
+}
+
 export async function listCompanyR2Objects(params: {
   companyId: string;
   r2Config?: R2StorageConfig;
@@ -131,6 +163,7 @@ export async function listCompanyR2Objects(params: {
   const { client, bucketName, publicUrl, mode } = getR2Client(params.r2Config);
   const prefix = `companies/${params.companyId}/`;
   const tmpPrefix = `${prefix}tmp-uploads/`;
+  const tmpStoriesPrefix = `${prefix}tmp-stories/`;
   const items: Array<{
     key: string;
     url: string;
@@ -151,7 +184,14 @@ export async function listCompanyR2Objects(params: {
     );
     for (const obj of out.Contents || []) {
       const key = obj.Key || "";
-      if (!key || !key.startsWith(prefix) || key.startsWith(tmpPrefix)) continue;
+      if (
+        !key ||
+        !key.startsWith(prefix) ||
+        key.startsWith(tmpPrefix) ||
+        key.startsWith(tmpStoriesPrefix)
+      ) {
+        continue;
+      }
       items.push({
         key,
         url: `${publicUrl}/${key}`,
@@ -2667,6 +2707,8 @@ export async function publishToMetaChannels(params: {
   imageUrls: string[];
   storyImageUrls?: string[];
   videoUrl?: string | null;
+  isRawVideo?: boolean;
+  storyVideoUrls?: string[];
   caption: string;
   publishToStories?: boolean;
   publishTargets?: PublishTargets;
@@ -2688,8 +2730,18 @@ export async function publishToMetaChannels(params: {
   const doIgStories = t ? t.ig_stories : Boolean(params.publishToStories);
   const doFbStories = t ? t.fb_stories : Boolean(params.publishToStories);
   const hasVideoUrl = Boolean(params.videoUrl?.trim());
-  const doIgReels = Boolean(t?.ig_reels && hasVideoUrl);
+  const isRawVideo = Boolean(params.isRawVideo && hasVideoUrl);
+  const doIgReels = Boolean(
+    (t?.ig_reels || (isRawVideo && doIgFeed)) && hasVideoUrl
+  );
   const doFbReels = Boolean(t?.fb_reels && hasVideoUrl);
+  const effectiveStoryVideoUrls = (
+    params.storyVideoUrls && params.storyVideoUrls.length > 0
+      ? params.storyVideoUrls
+      : hasVideoUrl
+        ? [params.videoUrl!.trim()]
+        : []
+  ).filter((u) => Boolean(u?.trim()));
 
   if (
     !doIgFeed &&
@@ -2785,7 +2837,7 @@ export async function publishToMetaChannels(params: {
   await Promise.all([
     // 1. INSTAGRAM BUSINESS (FEED)
     (async () => {
-      if (!doIgFeed) return;
+      if (!doIgFeed || isRawVideo) return;
       if (!params.igUserId?.trim()) {
         appendLog(params.logs, "Meta IG: IG_USER_ID não informado, pulando.");
         return;
@@ -2927,13 +2979,20 @@ export async function publishToMetaChannels(params: {
       if (!doIgReels || !params.igUserId?.trim() || !params.videoUrl?.trim()) {
         return;
       }
+      const isNonVideoUrl = (u?: string | null): boolean =>
+        Boolean(u?.trim() && !/\.(mp4|mov|m4v|webm)(\?|$)/i.test(u.trim()));
+      const safeReelCover = isRawVideo
+        ? (isNonVideoUrl(params.imageUrls[0]) ? params.imageUrls[0] : null) ||
+          (isNonVideoUrl(storyImgUrls[0]) ? storyImgUrls[0] : null)
+        : (isNonVideoUrl(storyImgUrls[0]) ? storyImgUrls[0] : null) ||
+          (isNonVideoUrl(params.imageUrls[0]) ? params.imageUrls[0] : null);
       try {
         const reelId = await publishInstagramReel({
           igUserId: params.igUserId.trim(),
           metaAccessToken: token,
           videoUrl: params.videoUrl.trim(),
           caption: params.caption,
-          coverUrl: storyImgUrls[0] || params.imageUrls[0] || null,
+          coverUrl: safeReelCover,
           logs: params.logs,
         });
         igReelPostId = reelId;
@@ -2952,13 +3011,80 @@ export async function publishToMetaChannels(params: {
       }
     })(),
 
-    // 2. INSTAGRAM STORIES (cria todos em paralelo e publica na sequência 1 -> N)
+    // 2. INSTAGRAM STORIES (vídeo no Modo 4 ou imagens em sequência 1 -> N)
     (async () => {
-      if (!doIgStories || storyImgUrls.length === 0 || !params.igUserId?.trim()) {
+      if (!doIgStories || !params.igUserId?.trim()) {
         return;
       }
       const igId = params.igUserId.trim();
-      const totalStories = storyImgUrls.length;
+
+      if (isRawVideo && effectiveStoryVideoUrls.length > 0) {
+        const totalParts = effectiveStoryVideoUrls.length;
+        for (let i = 0; i < totalParts; i += 1) {
+          const vidUrl = effectiveStoryVideoUrls[i];
+          let published = false;
+          for (let attempt = 0; attempt < 2 && !published; attempt += 1) {
+            try {
+              if (attempt > 0) {
+                await new Promise((r) => setTimeout(r, 2000));
+                appendLog(
+                  params.logs,
+                  `Meta IG Stories Vídeo: Repetindo parte ${i + 1}/${totalParts}...`
+                );
+              } else {
+                appendLog(
+                  params.logs,
+                  totalParts > 1
+                    ? `Meta IG Stories Vídeo: Publicando parte ${i + 1}/${totalParts}...`
+                    : "Meta IG Stories Vídeo: Publicando vídeo..."
+                );
+              }
+              const stId = await publishInstagramVideoStory({
+                igUserId: igId,
+                metaAccessToken: token,
+                videoUrl: vidUrl,
+                logs: params.logs,
+              });
+              if (!igStoryPostIds.includes(stId)) {
+                igStoryPostIds.push(stId);
+              }
+              await Promise.resolve(
+                params.onPartialPublish?.({ channelIds: snapshotChannelIds() })
+              ).catch(() => {});
+              published = true;
+            } catch (err) {
+              if (attempt === 1) {
+                appendLog(
+                  params.logs,
+                  `Meta IG Stories Vídeo aviso (parte ${i + 1}/${totalParts}): ${
+                    err instanceof Error ? err.message : String(err)
+                  }`
+                );
+              }
+            }
+          }
+          if (i < totalParts - 1) {
+            await new Promise((r) => setTimeout(r, 600));
+          }
+        }
+        if (igStoryPostIds.length > 0) {
+          return;
+        }
+        const safeFallbackCover =
+          storyImgUrls[0] &&
+          !/\.(mp4|mov|m4v|webm)(\?|$)/i.test(storyImgUrls[0])
+            ? storyImgUrls[0]
+            : null;
+        if (!safeFallbackCover) return;
+        appendLog(
+          params.logs,
+          "Meta IG Stories Vídeo: nenhum trecho publicado, tentando fallback com capa 9:16..."
+        );
+      }
+
+      if (storyImgUrls.length === 0) return;
+      const fallbackUrls = isRawVideo ? [storyImgUrls[0]] : storyImgUrls;
+      const totalStories = fallbackUrls.length;
       try {
         appendLog(
           params.logs,
@@ -2967,7 +3093,7 @@ export async function publishToMetaChannels(params: {
             : "Meta IG Stories: Criando Story..."
         );
         const createdResults = await Promise.all(
-          storyImgUrls.map(async (url, idx) => {
+          fallbackUrls.map(async (url, idx) => {
             try {
               const stMediaRes = await fetch(
                 `${META_GRAPH_BASE_URL}/${igId}/media`,
@@ -3096,6 +3222,24 @@ export async function publishToMetaChannels(params: {
         (async () => {
           if (!doFbFeed || !fbPageToken) return;
           try {
+            if (isRawVideo && params.videoUrl?.trim()) {
+              const fbVidId = await publishFacebookFeedVideo({
+                fbPageId: fbId,
+                fbPageToken,
+                videoUrl: params.videoUrl.trim(),
+                description: params.caption,
+                logs: params.logs,
+              });
+              facebookPostId = fbVidId;
+              fbFeedPostId = fbVidId;
+              await Promise.resolve(
+                params.onPartialPublish?.({
+                  facebookPostId,
+                  channelIds: snapshotChannelIds(),
+                })
+              ).catch(() => {});
+              return;
+            }
             if (params.imageUrls.length === 1) {
               const fbRes = await fetch(`${META_GRAPH_BASE_URL}/${fbId}/photos`, {
                 method: "POST",
@@ -3243,10 +3387,68 @@ export async function publishToMetaChannels(params: {
           }
         })(),
 
-        // 3B. Facebook Stories (sobe todas em paralelo e publica na sequência 1 -> N)
+        // 3B. Facebook Stories (vídeo no Modo 4 ou imagens em sequência 1 -> N)
         (async () => {
-          if (!doFbStories || storyImgUrls.length === 0 || !fbPageToken) return;
-          const totalStories = storyImgUrls.length;
+          if (!doFbStories || !fbPageToken) return;
+
+          if (isRawVideo && effectiveStoryVideoUrls.length > 0) {
+            const totalParts = effectiveStoryVideoUrls.length;
+            for (let i = 0; i < totalParts; i += 1) {
+              const vidUrl = effectiveStoryVideoUrls[i];
+              try {
+                appendLog(
+                  params.logs,
+                  totalParts > 1
+                    ? `Meta FB Stories Vídeo: Publicando parte ${i + 1}/${totalParts}...`
+                    : "Meta FB Stories Vídeo: Publicando vídeo..."
+                );
+                const fbStId = await publishFacebookVideoStory({
+                  fbPageId: fbId,
+                  fbPageToken,
+                  videoUrl: vidUrl,
+                  logs: params.logs,
+                });
+                if (
+                  isRealExternalPostId(fbStId) &&
+                  !fbStoryPostIds.includes(fbStId.trim())
+                ) {
+                  fbStoryPostIds.push(fbStId.trim());
+                  await Promise.resolve(
+                    params.onPartialPublish?.({
+                      channelIds: snapshotChannelIds(),
+                    })
+                  ).catch(() => {});
+                }
+              } catch (err) {
+                appendLog(
+                  params.logs,
+                  `Meta FB Stories Vídeo aviso (parte ${i + 1}/${totalParts}): ${
+                    err instanceof Error ? err.message : String(err)
+                  }`
+                );
+              }
+              if (i < totalParts - 1) {
+                await new Promise((r) => setTimeout(r, 400));
+              }
+            }
+            if (fbStoryPostIds.length > 0) {
+              return;
+            }
+            const safeFallbackCover =
+              storyImgUrls[0] &&
+              !/\.(mp4|mov|m4v|webm)(\?|$)/i.test(storyImgUrls[0])
+                ? storyImgUrls[0]
+                : null;
+            if (!safeFallbackCover) return;
+            appendLog(
+              params.logs,
+              "Meta FB Stories Vídeo: nenhum trecho publicado, tentando fallback com capa 9:16..."
+            );
+          }
+
+          if (storyImgUrls.length === 0) return;
+          const fallbackUrls = isRawVideo ? [storyImgUrls[0]] : storyImgUrls;
+          const totalStories = fallbackUrls.length;
           try {
             appendLog(
               params.logs,
@@ -3256,7 +3458,7 @@ export async function publishToMetaChannels(params: {
             );
 
             const uploadResults = await Promise.all(
-              storyImgUrls.map(async (url, idx) => {
+              fallbackUrls.map(async (url, idx) => {
                 try {
                   const photoRes = await fetch(
                     `${META_GRAPH_BASE_URL}/${fbId}/photos`,
@@ -3390,18 +3592,23 @@ export async function publishToMetaChannels(params: {
     })(),
   ]);
 
-  if (doIgFeed && doFbFeed && feedErrors.ig && feedErrors.fb) {
+  if (
+    (doIgFeed && !isRawVideo) &&
+    doFbFeed &&
+    feedErrors.ig &&
+    feedErrors.fb
+  ) {
     throw new Error(
       `IG: ${feedErrors.ig.message} | FB: ${feedErrors.fb.message}`
     );
   }
-  if (doIgFeed && !doFbFeed && feedErrors.ig) {
+  if (doIgFeed && !isRawVideo && !doFbFeed && feedErrors.ig) {
     throw feedErrors.ig;
   }
-  if (doFbFeed && !doIgFeed && feedErrors.fb) {
+  if (doFbFeed && (!doIgFeed || isRawVideo) && feedErrors.fb) {
     throw feedErrors.fb;
   }
-  if (!doIgFeed && !doFbFeed) {
+  if ((!doIgFeed || isRawVideo) && !doFbFeed) {
     if (doIgReels && doFbReels && reelsErrors.ig && reelsErrors.fb) {
       throw new Error(
         `IG Reels: ${reelsErrors.ig.message} | FB Reels: ${reelsErrors.fb.message}`
@@ -3634,6 +3841,7 @@ export async function publishToTikTok(params: {
   tiktokAccessToken?: string | null;
   enabled: boolean;
   imageUrls: string[];
+  videoUrl?: string | null;
   caption: string;
   logs: string[];
   onPublished?: (publishId: string) => Promise<void> | void;
@@ -3642,9 +3850,12 @@ export async function publishToTikTok(params: {
     return null;
   }
 
+  const isVideo = Boolean(params.videoUrl?.trim());
   appendLog(
     params.logs,
-    "TikTok Photo API v2: Enviando publicação de imagens..."
+    isVideo
+      ? "TikTok Video API v2: Enviando vídeo MP4 via PULL_FROM_URL..."
+      : "TikTok Photo API v2: Enviando publicação de imagens..."
   );
 
   let preferredPrivacy:
@@ -3691,15 +3902,24 @@ export async function publishToTikTok(params: {
       | "MUTUAL_FOLLOW_FRIENDS"
       | "SELF_ONLY"
   ) => {
-    const res = await fetch(
-      "https://open.tiktokapis.com/v2/post/publish/content/init/",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${params.tiktokAccessToken!.trim()}`,
-          "Content-Type": "application/json; charset=UTF-8",
-        },
-        body: JSON.stringify({
+    const endpoint = isVideo
+      ? "https://open.tiktokapis.com/v2/post/publish/video/init/"
+      : "https://open.tiktokapis.com/v2/post/publish/content/init/";
+    const payload = isVideo
+      ? {
+          post_info: {
+            title: params.caption.slice(0, 2200),
+            privacy_level: privacyLevel,
+            disable_duet: false,
+            disable_comment: false,
+            disable_stitch: false,
+          },
+          source_info: {
+            source: "PULL_FROM_URL",
+            video_url: params.videoUrl!.trim(),
+          },
+        }
+      : {
           post_info: {
             title: params.caption.slice(0, 90),
             description: params.caption.slice(0, 4000),
@@ -3713,9 +3933,15 @@ export async function publishToTikTok(params: {
           },
           post_mode: "DIRECT_POST",
           media_type: "PHOTO",
-        }),
-      }
-    );
+        };
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.tiktokAccessToken!.trim()}`,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: JSON.stringify(payload),
+    });
     const data = (await res.json()) as {
       data?: { publish_id?: string };
       error?: { code?: string; message?: string };
@@ -3749,34 +3975,45 @@ export async function publishToTikTok(params: {
 
   const publishId = data.data?.publish_id || null;
   if (publishId) {
-    // Aguarda 1s e consulta status inicial do processamento no TikTok
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Consulta status inicial (até 3x para vídeos) para registrar imediatamente caso o TikTok falhe ao baixar via proxy
+    const maxPolls = isVideo ? 3 : 1;
+    let lastStatus = "PROCESSING";
     try {
-      const statusRes = await fetch(
-        "https://open.tiktokapis.com/v2/post/publish/status/fetch/",
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${params.tiktokAccessToken.trim()}`,
-            "Content-Type": "application/json; charset=UTF-8",
-          },
-          body: JSON.stringify({ publish_id: publishId }),
-          signal: AbortSignal.timeout(8000),
-        }
-      );
-      const statusData = (await statusRes.json()) as {
-        data?: { status?: string; fail_reason?: string };
-      };
-      if (statusData.data?.status === "FAILED") {
-        appendLog(
-          params.logs,
-          `TikTok API falhou após envio (${publishId}): ${statusData.data.fail_reason || "FAILED"}`
+      for (let poll = 0; poll < maxPolls; poll += 1) {
+        await new Promise((resolve) => setTimeout(resolve, poll === 0 ? 1500 : 3000));
+        const statusRes = await fetch(
+          "https://open.tiktokapis.com/v2/post/publish/status/fetch/",
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${params.tiktokAccessToken.trim()}`,
+              "Content-Type": "application/json; charset=UTF-8",
+            },
+            body: JSON.stringify({ publish_id: publishId }),
+            signal: AbortSignal.timeout(8000),
+          }
         );
-        return null;
+        const statusData = (await statusRes.json()) as {
+          data?: { status?: string; fail_reason?: string };
+        };
+        lastStatus = statusData.data?.status || lastStatus;
+        if (lastStatus === "FAILED") {
+          appendLog(
+            params.logs,
+            `TikTok API falhou após envio (${publishId}): ${statusData.data?.fail_reason || "FAILED"}`
+          );
+          return null;
+        }
+        if (
+          lastStatus === "PUBLISH_COMPLETE" ||
+          lastStatus === "SEND_TO_USER_INBOX"
+        ) {
+          break;
+        }
       }
       appendLog(
         params.logs,
-        `TikTok API concluído (${statusData.data?.status || "PROCESSING"}): publish_id=${publishId}.`
+        `TikTok API concluído (${lastStatus}): publish_id=${publishId}.`
       );
       await Promise.resolve(params.onPublished?.(publishId)).catch(() => {});
       return publishId;

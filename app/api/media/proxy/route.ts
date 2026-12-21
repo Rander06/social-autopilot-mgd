@@ -36,7 +36,13 @@ async function isAllowedMediaUrl(rawUrl: string): Promise<boolean> {
 }
 
 function sanitizeDownloadFilename(rawName: string, contentType: string): string {
-  const ext = contentType.includes("png")
+  const ext = contentType.includes("mp4")
+    ? ".mp4"
+    : contentType.includes("quicktime")
+    ? ".mov"
+    : contentType.includes("video/webm")
+    ? ".webm"
+    : contentType.includes("png")
     ? ".png"
     : contentType.includes("webp")
     ? ".webp"
@@ -48,7 +54,7 @@ function sanitizeDownloadFilename(rawName: string, contentType: string): string 
     .slice(0, 80);
 
   const base = cleaned || "pilotflow-arte";
-  if (/\.(jpg|jpeg|png|webp)$/i.test(base)) {
+  if (/\.(jpg|jpeg|png|webp|mp4|mov|m4v|webm)$/i.test(base)) {
     return base;
   }
   return `${base}${ext}`;
@@ -77,6 +83,34 @@ function unwrapProxyTarget(
   return { targetUrl, format };
 }
 
+export async function HEAD(request: NextRequest) {
+  const rawTargetUrl = request.nextUrl.searchParams.get("url")?.trim() || "";
+  const rawFormat =
+    request.nextUrl.searchParams.get("format")?.trim().toLowerCase() || "";
+  const { targetUrl } = unwrapProxyTarget(rawTargetUrl, rawFormat);
+
+  if (!targetUrl || !(await isAllowedMediaUrl(targetUrl))) {
+    return new NextResponse(null, { status: 400 });
+  }
+
+  try {
+    const upstream = await fetch(targetUrl, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(15_000),
+    });
+    const headers = new Headers();
+    const ct = upstream.headers.get("content-type");
+    if (ct) headers.set("Content-Type", ct);
+    const cl = upstream.headers.get("content-length");
+    if (cl) headers.set("Content-Length", cl);
+    headers.set("Accept-Ranges", "bytes");
+    headers.set("Cache-Control", "public, max-age=86400");
+    return new NextResponse(null, { status: upstream.status, headers });
+  } catch {
+    return new NextResponse(null, { status: 502 });
+  }
+}
+
 export async function GET(request: NextRequest) {
   const rawTargetUrl = request.nextUrl.searchParams.get("url")?.trim() || "";
   const rawFormat =
@@ -94,15 +128,53 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "URL de mídia inválida." }, { status: 400 });
   }
 
+  const isVideoRequest =
+    effectiveFormat === "video" ||
+    /\.(mp4|mov|m4v|webm)(\?|$)/i.test(targetUrl);
+  const rangeHeader = request.headers.get("range");
+
   try {
     const upstream = await fetch(targetUrl, {
-      signal: AbortSignal.timeout(15_000),
+      headers: rangeHeader ? { Range: rangeHeader } : undefined,
+      signal: AbortSignal.timeout(45_000),
     });
     if (!upstream.ok) {
       return NextResponse.json(
         { error: "Mídia não encontrada." },
         { status: upstream.status }
       );
+    }
+
+    const upstreamType =
+      upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ||
+      "";
+    if (isVideoRequest || upstreamType.startsWith("video/")) {
+      const contentType = upstreamType.startsWith("video/")
+        ? upstreamType
+        : "video/mp4";
+      const headers = new Headers();
+      headers.set("Content-Type", contentType);
+      const cl = upstream.headers.get("content-length");
+      if (cl) headers.set("Content-Length", cl);
+      const cr = upstream.headers.get("content-range");
+      if (cr) headers.set("Content-Range", cr);
+      headers.set("Accept-Ranges", "bytes");
+      headers.set(
+        "Cache-Control",
+        isDownload ? "private, max-age=3600" : "public, max-age=86400"
+      );
+      const safeName = sanitizeDownloadFilename(
+        requestedFilename || "pilotflow-video",
+        contentType
+      );
+      headers.set(
+        "Content-Disposition",
+        `${isDownload ? "attachment" : "inline"}; filename="${safeName}"`
+      );
+      return new NextResponse(upstream.body, {
+        status: upstream.status,
+        headers,
+      });
     }
 
     const rawBuffer = Buffer.from(await upstream.arrayBuffer());

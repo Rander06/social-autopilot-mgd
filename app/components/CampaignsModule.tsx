@@ -28,6 +28,7 @@ import type { AIServiceKey, AIServicePreference } from "@/lib/ai-catalog";
 import { canEditMetaAdSetStartTime } from "@/lib/ads-schedule-rules";
 import { INTEGRATION_GUIDES } from "@/lib/integration-guides";
 import { CampaignsReportCharts } from "./CampaignsReportCharts";
+import { FloatingNoticeToast } from "./FloatingNoticeToast";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import { LocationPinMapModal } from "./LocationPinMapModal";
 import { PdfGuideButton } from "./PdfGuideButton";
@@ -1199,7 +1200,7 @@ export function BoostCampaignModal({
         window.requestAnimationFrame(() => {
           previewBoxRef.current?.scrollIntoView({
             behavior: "smooth",
-            block: "nearest",
+            block: "start",
           });
         });
       }
@@ -2437,7 +2438,7 @@ export function BoostCampaignModal({
           {plan && (
             <div
               ref={previewBoxRef}
-              className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 text-xs"
+              className="scroll-mt-4 space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-extrabold text-indigo-900">
@@ -5105,8 +5106,25 @@ export function CampaignsPanel({
     null
   );
   const [advisor, setAdvisor] = useState<AdsAdvisorReport | null>(null);
+  const [advisorModalOpen, setAdvisorModalOpen] = useState(false);
+  const [advisorModalError, setAdvisorModalError] = useState<string | null>(
+    null
+  );
   const [metricsDiagnosis, setMetricsDiagnosis] =
     useState<AdsMetricsAIDiagnosis | null>(null);
+  const [diagnosisModalOpen, setDiagnosisModalOpen] = useState(false);
+  const [diagnosisModalScope, setDiagnosisModalScope] = useState<string>("");
+  const [diagnosisModalCampaignId, setDiagnosisModalCampaignId] = useState<
+    string | null
+  >(null);
+  const [diagnosisModalError, setDiagnosisModalError] = useState<string | null>(
+    null
+  );
+  const [diagnosisBarVisible, setDiagnosisBarVisible] = useState(false);
+  const [advisorBarVisible, setAdvisorBarVisible] = useState(false);
+  const [openingPdfType, setOpeningPdfType] = useState<
+    "diagnosis" | "advisor" | null
+  >(null);
   const [selectedWindow, setSelectedWindow] = useState<AdInsightsWindow>("7d");
   const perfDefaultEndDate = getLocalIsoDate(0);
   const perfDefaultStartDate = getLocalIsoDate(-6);
@@ -5189,11 +5207,30 @@ export function CampaignsPanel({
   useEffect(() => {
     resetAndCloseAccountForm();
     setAdvisor(null);
+    setAdvisorModalOpen(false);
+    setAdvisorModalError(null);
+    setAdvisorBarVisible(false);
     setMetricsDiagnosis(null);
+    setDiagnosisModalOpen(false);
+    setDiagnosisModalError(null);
+    setDiagnosisModalCampaignId(null);
+    setDiagnosisBarVisible(false);
     setRemoteBusinesses([]);
     setRemoteAccounts([]);
     setAccountBillingMap({});
   }, [companyId, resetAndCloseAccountForm]);
+
+  useEffect(() => {
+    if (!diagnosisModalOpen && !advisorModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDiagnosisModalOpen(false);
+        setAdvisorModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [diagnosisModalOpen, advisorModalOpen]);
 
   const applyAccountToForm = useCallback((acc: AdAccountConfig) => {
     setAccId(acc.ad_account_id);
@@ -5588,6 +5625,8 @@ export function CampaignsPanel({
   async function handleLoadAdvisor() {
     setBusyAction("advisor");
     setNotice(null);
+    setAdvisorModalError(null);
+    setAdvisorModalOpen(true);
     try {
       const res = await fetch("/api/ads", {
         method: "POST",
@@ -5603,26 +5642,22 @@ export function CampaignsPanel({
       if (!res.ok) throw new Error(data.error || "Erro ao gerar recomendações.");
       const adv = data.advice as AdsAdvisorReport;
       setAdvisor(adv);
-      const recsCount = adv.budget_recommendations?.length || 0;
-      const hooksCount = adv.creative_hooks?.length || 0;
-      const nextNotices: NoticeItem[] = [];
+      setAdvisorBarVisible(true);
       if (adv.fallback_notice) {
-        nextNotices.push({
+        setNotice({
           type: "error",
           text: adv.fallback_notice,
         });
+      } else {
+        setNotice(null);
       }
-      nextNotices.push({
-        type: "success",
-        text: `Consultor IA executado por ${adv.provider_used} (${recsCount} recomendação(ões) e ${hooksCount} gancho(s)).`,
-        anchorId: "consultor-ia-verba",
-        anchorLabel: "Ver",
-      });
-      setNotice(nextNotices);
     } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : "Erro no Consultor IA.";
+      setAdvisorModalError(errMsg);
       setNotice({
         type: "error",
-        text: err instanceof Error ? err.message : "Erro no Consultor IA.",
+        text: errMsg,
       });
     } finally {
       setBusyAction(null);
@@ -5630,8 +5665,26 @@ export function CampaignsPanel({
   }
 
   async function handleAnalyzeMetricsWithAI(campaignId?: string) {
+    const scopeLabel = campaignId
+      ? state?.campaigns.find((c) => c.id === campaignId)?.name ||
+        "Campanha selecionada"
+      : accountFilter !== "ALL"
+        ? (() => {
+            const matchedAcc = state?.ad_accounts.find(
+              (a) => a.ad_account_id === accountFilter
+            );
+            return matchedAcc
+              ? formatAccountDisplayLabel(matchedAcc)
+              : accountFilter;
+          })()
+        : "Todas as contas";
+
     setBusyAction(campaignId ? `metrics-ai-${campaignId}` : "metrics-ai");
     setNotice(null);
+    setDiagnosisModalScope(scopeLabel);
+    setDiagnosisModalCampaignId(campaignId || null);
+    setDiagnosisModalError(null);
+    setDiagnosisModalOpen(true);
     try {
       const res = await fetch("/api/ads", {
         method: "POST",
@@ -5651,30 +5704,97 @@ export function CampaignsPanel({
       }
       const diag = data.diagnosis as AdsMetricsAIDiagnosis;
       setMetricsDiagnosis(diag);
-      const nextNotices: NoticeItem[] = [];
+      setDiagnosisBarVisible(true);
       if (diag.fallback_notice) {
-        nextNotices.push({
+        setNotice({
           type: "error",
           text: diag.fallback_notice,
         });
+      } else {
+        setNotice(null);
       }
-      nextNotices.push({
-        type: "success",
-        text: `Diagnóstico executado por ${diag.provider_used} — ${diag.scope_label}.`,
-        anchorId: "diagnostico-ia-metricas",
-        anchorLabel: "Ver",
-      });
-      setNotice(nextNotices);
     } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : "Erro ao gerar diagnóstico de métricas com IA.";
+      setDiagnosisModalError(errMsg);
       setNotice({
         type: "error",
-        text:
-          err instanceof Error
-            ? err.message
-            : "Erro ao gerar diagnóstico de métricas com IA.",
+        text: errMsg,
       });
     } finally {
       setBusyAction(null);
+    }
+  }
+
+  function resolveActiveAccountLabel(): string {
+    if (accountFilter !== "ALL") {
+      const matched = state?.ad_accounts.find(
+        (a) => a.ad_account_id === accountFilter
+      );
+      return matched ? formatAccountDisplayLabel(matched) : accountFilter;
+    }
+    if (state?.default_ad_account) {
+      return formatAccountDisplayLabel(state.default_ad_account);
+    }
+    return "Todas as Contas";
+  }
+
+  async function handleOpenDiagnosisPdf() {
+    if (!metricsDiagnosis || openingPdfType !== null) return;
+    const previewWin =
+      typeof window !== "undefined" ? window.open("", "_blank") : null;
+    setOpeningPdfType("diagnosis");
+    try {
+      const { openMetricsDiagnosisPdf } = await import("@/lib/ads-report-pdf");
+      await openMetricsDiagnosisPdf(
+        {
+          companyName: companyName || "Empresa",
+          accountLabel: resolveActiveAccountLabel(),
+          windowLabel: selectedWindow,
+          diagnosis: metricsDiagnosis,
+        },
+        previewWin
+      );
+    } catch (err) {
+      if (previewWin && !previewWin.closed) previewWin.close();
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Erro ao gerar PDF do diagnóstico.";
+      setDiagnosisModalError(msg);
+      setNotice({ type: "error", text: msg });
+    } finally {
+      setOpeningPdfType(null);
+    }
+  }
+
+  async function handleOpenAdvisorPdf() {
+    if (!advisor || openingPdfType !== null) return;
+    const previewWin =
+      typeof window !== "undefined" ? window.open("", "_blank") : null;
+    setOpeningPdfType("advisor");
+    try {
+      const { openAdvisorReportPdf } = await import("@/lib/ads-report-pdf");
+      await openAdvisorReportPdf(
+        {
+          companyName: companyName || "Empresa",
+          accountLabel: resolveActiveAccountLabel(),
+          advisor,
+        },
+        previewWin
+      );
+    } catch (err) {
+      if (previewWin && !previewWin.closed) previewWin.close();
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Erro ao gerar PDF do Consultor IA.";
+      setAdvisorModalError(msg);
+      setNotice({ type: "error", text: msg });
+    } finally {
+      setOpeningPdfType(null);
     }
   }
 
@@ -6143,36 +6263,107 @@ export function CampaignsPanel({
         </ul>
       </details>
 
-      {notices.length > 0 && (
+      <FloatingNoticeToast
+        items={notices.map((n, idx) => ({
+          id: `cmp-notice-${idx}-${n.type}`,
+          type: n.type,
+          text: n.text,
+          actionLabel: n.anchorId ? n.anchorLabel || "Ver" : undefined,
+          onAction: n.anchorId
+            ? () => {
+                if (
+                  n.anchorId === "diagnostico-ia-metricas" &&
+                  metricsDiagnosis
+                ) {
+                  setDiagnosisModalScope(metricsDiagnosis.scope_label);
+                  setDiagnosisModalCampaignId(
+                    metricsDiagnosis.campaign_id || null
+                  );
+                  setDiagnosisModalError(null);
+                  setDiagnosisModalOpen(true);
+                  return;
+                }
+                if (n.anchorId === "consultor-ia-verba" && advisor) {
+                  setAdvisorModalError(null);
+                  setAdvisorModalOpen(true);
+                  return;
+                }
+                document
+                  .getElementById(n.anchorId!)
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }
+            : undefined,
+        }))}
+        onDismiss={(idx) =>
+          setNotices((prev) => prev.filter((_, i) => i !== idx))
+        }
+      />
+
+      {((metricsDiagnosis && diagnosisBarVisible) ||
+        (advisor && advisorBarVisible)) && (
         <div className="space-y-2">
-          {notices.map((n, idx) => (
-            <div
-              key={idx}
-              className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-bold ${
-                n.type === "error"
-                  ? "border-rose-200 bg-rose-50 text-rose-800"
-                  : n.type === "warning"
-                    ? "border-amber-300 bg-amber-50 text-amber-900"
-                    : "border-emerald-200 bg-emerald-50 text-emerald-800"
-              }`}
-            >
-              <span className="min-w-0 flex-1">{n.text}</span>
-              {n.anchorId && (
-                <a
-                  href={`#${n.anchorId}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    document
-                      .getElementById(n.anchorId!)
-                      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+          {metricsDiagnosis && diagnosisBarVisible && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800">
+              <span className="min-w-0 flex-1">
+                Diagnóstico executado por {metricsDiagnosis.provider_used} —{" "}
+                {metricsDiagnosis.scope_label}.
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDiagnosisModalScope(metricsDiagnosis.scope_label);
+                    setDiagnosisModalCampaignId(
+                      metricsDiagnosis.campaign_id || null
+                    );
+                    setDiagnosisModalError(null);
+                    setDiagnosisModalOpen(true);
                   }}
-                  className="shrink-0 rounded-lg border border-emerald-300 bg-white px-3 py-1 text-[11px] font-extrabold text-emerald-800 shadow-xs hover:bg-emerald-100"
+                  className="rounded-lg border border-emerald-300 bg-white px-3 py-1 text-[11px] font-extrabold text-emerald-800 shadow-xs hover:bg-emerald-100"
                 >
-                  {n.anchorLabel || "Ver"}
-                </a>
-              )}
+                  Ver
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDiagnosisBarVisible(false)}
+                  aria-label="Fechar barra de diagnóstico"
+                  className="rounded-lg border border-emerald-200 bg-white/70 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100"
+                >
+                  Fechar
+                </button>
+              </div>
             </div>
-          ))}
+          )}
+
+          {advisor && advisorBarVisible && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800">
+              <span className="min-w-0 flex-1">
+                Consultor IA executado por {advisor.provider_used} (
+                {advisor.budget_recommendations?.length || 0} recomendação(ões)
+                e {advisor.creative_hooks?.length || 0} gancho(s)).
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdvisorModalError(null);
+                    setAdvisorModalOpen(true);
+                  }}
+                  className="rounded-lg border border-emerald-300 bg-white px-3 py-1 text-[11px] font-extrabold text-emerald-800 shadow-xs hover:bg-emerald-100"
+                >
+                  Ver
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdvisorBarVisible(false)}
+                  aria-label="Fechar barra do consultor"
+                  className="rounded-lg border border-emerald-200 bg-white/70 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -6204,188 +6395,6 @@ export function CampaignsPanel({
           busyAction && busyAction.startsWith("scale-") ? busyAction : null
         }
       />
-
-      {/* Diagnóstico IA das Métricas (por Conta ou Campanha) */}
-      {metricsDiagnosis && (
-        <div
-          id="diagnostico-ia-metricas"
-          className="scroll-mt-4 space-y-4 rounded-2xl border border-cyan-200 bg-cyan-50/40 p-4 shadow-sm sm:p-6"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-extrabold text-cyan-950">
-                Diagnóstico IA de Métricas — {metricsDiagnosis.scope_label}
-              </h3>
-              <p className="text-[11px] text-cyan-800/80">
-                Gerado em{" "}
-                {new Date(metricsDiagnosis.generated_at).toLocaleString(
-                  "pt-BR"
-                )}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-cyan-800">
-                Motor: {metricsDiagnosis.provider_used}
-              </span>
-              <button
-                type="button"
-                onClick={() => setMetricsDiagnosis(null)}
-                className="rounded-lg border border-cyan-200 bg-white px-2.5 py-1 text-[10px] font-bold text-cyan-800 hover:bg-cyan-100"
-              >
-                Fechar
-              </button>
-            </div>
-          </div>
-
-          <p className="rounded-xl border border-cyan-200/80 bg-white p-3.5 text-xs leading-relaxed text-slate-800">
-            {metricsDiagnosis.summary}
-          </p>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <div className="rounded-xl border border-emerald-200 bg-white p-3.5 text-xs">
-              <p className="font-extrabold text-emerald-900">Pontos Fortes</p>
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
-                {metricsDiagnosis.highlights.length > 0 ? (
-                  metricsDiagnosis.highlights.map((item, idx) => (
-                    <li key={idx}>{item}</li>
-                  ))
-                ) : (
-                  <li>Sem destaques positivos relevantes ainda.</li>
-                )}
-              </ul>
-            </div>
-            <div className="rounded-xl border border-amber-200 bg-white p-3.5 text-xs">
-              <p className="font-extrabold text-amber-900">Alertas</p>
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
-                {metricsDiagnosis.alerts.length > 0 ? (
-                  metricsDiagnosis.alerts.map((item, idx) => (
-                    <li key={idx}>{item}</li>
-                  ))
-                ) : (
-                  <li>Nenhum alerta crítico neste período.</li>
-                )}
-              </ul>
-            </div>
-            <div className="rounded-xl border border-indigo-200 bg-white p-3.5 text-xs">
-              <p className="font-extrabold text-indigo-900">Próximas Ações</p>
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
-                {metricsDiagnosis.next_actions.length > 0 ? (
-                  metricsDiagnosis.next_actions.map((item, idx) => (
-                    <li key={idx}>{item}</li>
-                  ))
-                ) : (
-                  <li>Continue monitorando após atingir a amostra mínima.</li>
-                )}
-              </ul>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Consultor IA (Verba & Novos Ganchos) */}
-      {advisor && (
-        <div
-          id="consultor-ia-verba"
-          className="scroll-mt-4 space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 shadow-sm sm:p-6"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-extrabold text-indigo-950">
-                Consultor IA de Verba &amp; Novos Ganchos Orgânicos
-              </h3>
-              <p className="text-[11px] text-indigo-800/80">
-                Gerado em{" "}
-                {new Date(advisor.generated_at).toLocaleString("pt-BR")}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                Motor: {advisor.provider_used}
-              </span>
-              <button
-                type="button"
-                onClick={() => setAdvisor(null)}
-                className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
-              >
-                Fechar
-              </button>
-            </div>
-          </div>
-
-          {advisor.budget_recommendations.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-700">
-                Realocação de Orçamento:
-              </p>
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                {advisor.budget_recommendations.map((rec, i) => (
-                  <div
-                    key={i}
-                    className="rounded-xl border border-slate-200 bg-white p-3 text-xs"
-                  >
-                    <span
-                      className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                        rec.action === "ESCALAR"
-                          ? "bg-emerald-100 text-emerald-800"
-                          : rec.action === "PAUSAR"
-                            ? "bg-rose-100 text-rose-800"
-                            : "bg-indigo-100 text-indigo-800"
-                      }`}
-                    >
-                      {rec.action}
-                    </span>
-                    <p className="mt-1 font-extrabold text-slate-900">
-                      {rec.title}
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-slate-600">
-                      {rec.reason}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {advisor.creative_hooks.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-700">
-                Novos Ganchos de Copy para Testar no Estúdio Manual:
-              </p>
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                {advisor.creative_hooks.map((hook, i) => (
-                  <div
-                    key={i}
-                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 text-xs"
-                  >
-                    <div>
-                      <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
-                        {hook.angle}
-                      </span>
-                      <p className="mt-1.5 font-extrabold text-slate-900">
-                        {hook.headline_suggestion}
-                      </p>
-                      <p className="mt-1 text-[11px] text-slate-600">
-                        {hook.hook_text}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUseHookInStudio(
-                          `Título em destaque: "${hook.headline_suggestion}"\nÂngulo: ${hook.angle}\nDireção: ${hook.hook_text}`
-                        )
-                      }
-                      className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
-                    >
-                      Testar no Estúdio Manual →
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Conta de Anúncios & Metas decide() */}
       <form
@@ -8917,6 +8926,403 @@ export function CampaignsPanel({
           }}
         />
       )}
+
+      {diagnosisModalOpen && (() => {
+        const isDiagnosisLoading =
+          busyAction === "metrics-ai" ||
+          Boolean(busyAction?.startsWith("metrics-ai-"));
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs"
+            onClick={() => setDiagnosisModalOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Diagnóstico IA de Métricas"
+              className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-cyan-200 bg-white p-5 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-cyan-100 pb-3">
+                <div className="min-w-0">
+                  <h3 className="text-base font-extrabold text-cyan-950">
+                    Diagnóstico IA de Métricas
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-cyan-800/80">
+                    {isDiagnosisLoading ? (
+                      <>
+                        {diagnosisModalScope || "Analisando..."} • Janela:{" "}
+                        {selectedWindow}
+                      </>
+                    ) : metricsDiagnosis ? (
+                      <>
+                        {metricsDiagnosis.scope_label || diagnosisModalScope} •
+                        Gerado em{" "}
+                        {new Date(metricsDiagnosis.generated_at).toLocaleString(
+                          "pt-BR"
+                        )}
+                      </>
+                    ) : (
+                      diagnosisModalScope || `Janela: ${selectedWindow}`
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!isDiagnosisLoading && metricsDiagnosis && (
+                    <span className="rounded-full border border-cyan-200 bg-cyan-50 px-2.5 py-0.5 text-[10px] font-bold text-cyan-800">
+                      Motor: {metricsDiagnosis.provider_used}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDiagnosisModalOpen(false)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-4">
+                {isDiagnosisLoading ? (
+                  <div className="flex flex-col items-center justify-center rounded-xl border border-cyan-200 bg-cyan-50/60 px-6 py-12 text-center">
+                    <div className="h-8 w-8 animate-spin rounded-full border-4 border-cyan-200 border-t-cyan-600" />
+                    <p className="mt-4 text-sm font-extrabold text-cyan-950">
+                      Analisando métricas com IA...
+                    </p>
+                    <p className="mt-1 text-xs text-cyan-800/80">
+                      {diagnosisModalScope || "Escopo selecionado"} • Janela:{" "}
+                      {selectedWindow}
+                    </p>
+                    <p className="mt-2 text-[11px] text-slate-600">
+                      Aguarde alguns segundos — o diagnóstico aparecerá
+                      automaticamente aqui.
+                    </p>
+                  </div>
+                ) : diagnosisModalError ? (
+                  <div className="space-y-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800">
+                    <p className="font-bold">{diagnosisModalError}</p>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void handleAnalyzeMetricsWithAI(
+                          diagnosisModalCampaignId || undefined
+                        )
+                      }
+                      className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                    >
+                      Tentar novamente
+                    </button>
+                  </div>
+                ) : metricsDiagnosis ? (
+                  <>
+                    {metricsDiagnosis.fallback_notice && (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-900">
+                        {metricsDiagnosis.fallback_notice}
+                      </div>
+                    )}
+
+                    <p className="rounded-xl border border-cyan-200/80 bg-cyan-50/40 p-3.5 text-xs leading-relaxed text-slate-800">
+                      {metricsDiagnosis.summary}
+                    </p>
+
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      <div className="rounded-xl border border-emerald-200 bg-white p-3.5 text-xs">
+                        <p className="font-extrabold text-emerald-900">
+                          Pontos Fortes
+                        </p>
+                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
+                          {metricsDiagnosis.highlights.length > 0 ? (
+                            metricsDiagnosis.highlights.map((item, idx) => (
+                              <li key={idx}>{item}</li>
+                            ))
+                          ) : (
+                            <li>Sem destaques positivos relevantes ainda.</li>
+                          )}
+                        </ul>
+                      </div>
+                      <div className="rounded-xl border border-amber-200 bg-white p-3.5 text-xs">
+                        <p className="font-extrabold text-amber-900">Alertas</p>
+                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
+                          {metricsDiagnosis.alerts.length > 0 ? (
+                            metricsDiagnosis.alerts.map((item, idx) => (
+                              <li key={idx}>{item}</li>
+                            ))
+                          ) : (
+                            <li>Nenhum alerta crítico neste período.</li>
+                          )}
+                        </ul>
+                      </div>
+                      <div className="rounded-xl border border-indigo-200 bg-white p-3.5 text-xs">
+                        <p className="font-extrabold text-indigo-900">
+                          Próximas Ações
+                        </p>
+                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] text-slate-700">
+                          {metricsDiagnosis.next_actions.length > 0 ? (
+                            metricsDiagnosis.next_actions.map((item, idx) => (
+                              <li key={idx}>{item}</li>
+                            ))
+                          ) : (
+                            <li>
+                              Continue monitorando após atingir a amostra
+                              mínima.
+                            </li>
+                          )}
+                        </ul>
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+
+              <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-3">
+                {!isDiagnosisLoading && metricsDiagnosis && (
+                  <button
+                    type="button"
+                    disabled={openingPdfType !== null}
+                    onClick={() => void handleOpenDiagnosisPdf()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-800 shadow-xs hover:border-red-300 hover:bg-red-50/50 disabled:opacity-60"
+                  >
+                    <span className="inline-flex items-center rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-black leading-none tracking-wide text-white">
+                      PDF
+                    </span>
+                    <span>
+                      {openingPdfType === "diagnosis"
+                        ? "Abrindo PDF..."
+                        : "Abrir PDF"}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="text-[10px] text-slate-400"
+                    >
+                      ↗
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() =>
+                    void handleAnalyzeMetricsWithAI(
+                      diagnosisModalCampaignId || undefined
+                    )
+                  }
+                  className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-2 text-xs font-extrabold text-cyan-800 hover:bg-cyan-100 disabled:opacity-60"
+                >
+                  Reanalisar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDiagnosisModalOpen(false)}
+                  className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {advisorModalOpen && (() => {
+        const isAdvisorLoading = busyAction === "advisor";
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs"
+            onClick={() => setAdvisorModalOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Consultor IA de Verba e Novos Ganchos"
+              className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-indigo-200 bg-white p-5 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-indigo-100 pb-3">
+                <div>
+                  <h3 className="text-base font-extrabold text-indigo-950">
+                    Consultor IA de Verba &amp; Novos Ganchos Orgânicos
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-indigo-800/80">
+                    {isAdvisorLoading
+                      ? "Analisando campanhas e oportunidades de copy..."
+                      : advisor
+                        ? `Gerado em ${new Date(
+                            advisor.generated_at
+                          ).toLocaleString("pt-BR")}`
+                        : "Recomendações estratégicas"}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!isAdvisorLoading && advisor && (
+                    <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                      Motor: {advisor.provider_used}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setAdvisorModalOpen(false)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-4">
+                {isAdvisorLoading ? (
+                  <div className="flex flex-col items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50/60 px-6 py-12 text-center">
+                    <div className="h-8 w-8 animate-spin rounded-full border-4 border-indigo-200 border-t-indigo-600" />
+                    <p className="mt-4 text-sm font-extrabold text-indigo-950">
+                      Gerando recomendações de verba e novos ganchos com IA...
+                    </p>
+                    <p className="mt-2 text-[11px] text-slate-600">
+                      Aguarde alguns segundos — o relatório aparecerá
+                      automaticamente aqui.
+                    </p>
+                  </div>
+                ) : advisorModalError ? (
+                  <div className="space-y-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800">
+                    <p className="font-bold">{advisorModalError}</p>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleLoadAdvisor()}
+                      className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                    >
+                      Tentar novamente
+                    </button>
+                  </div>
+                ) : advisor ? (
+                  <>
+                    {advisor.fallback_notice && (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-900">
+                        {advisor.fallback_notice}
+                      </div>
+                    )}
+
+                    {advisor.budget_recommendations.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-slate-700">
+                          Realocação de Orçamento:
+                        </p>
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                          {advisor.budget_recommendations.map((rec, i) => (
+                            <div
+                              key={i}
+                              className="rounded-xl border border-slate-200 bg-white p-3 text-xs"
+                            >
+                              <span
+                                className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                  rec.action === "ESCALAR"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : rec.action === "PAUSAR"
+                                      ? "bg-rose-100 text-rose-800"
+                                      : "bg-indigo-100 text-indigo-800"
+                                }`}
+                              >
+                                {rec.action}
+                              </span>
+                              <p className="mt-1 font-extrabold text-slate-900">
+                                {rec.title}
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-slate-600">
+                                {rec.reason}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {advisor.creative_hooks.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-slate-700">
+                          Novos Ganchos de Copy para Testar no Estúdio Manual:
+                        </p>
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+                          {advisor.creative_hooks.map((hook, i) => (
+                            <div
+                              key={i}
+                              className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 text-xs"
+                            >
+                              <div>
+                                <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
+                                  {hook.angle}
+                                </span>
+                                <p className="mt-1.5 font-extrabold text-slate-900">
+                                  {hook.headline_suggestion}
+                                </p>
+                                <p className="mt-1 text-[11px] text-slate-600">
+                                  {hook.hook_text}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAdvisorModalOpen(false);
+                                  onUseHookInStudio(
+                                    `Título em destaque: "${hook.headline_suggestion}"\nÂngulo: ${hook.angle}\nDireção: ${hook.hook_text}`
+                                  );
+                                }}
+                                className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+                              >
+                                Testar no Estúdio Manual →
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : null}
+              </div>
+
+              <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-3">
+                {!isAdvisorLoading && advisor && (
+                  <button
+                    type="button"
+                    disabled={openingPdfType !== null}
+                    onClick={() => void handleOpenAdvisorPdf()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-800 shadow-xs hover:border-red-300 hover:bg-red-50/50 disabled:opacity-60"
+                  >
+                    <span className="inline-flex items-center rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-black leading-none tracking-wide text-white">
+                      PDF
+                    </span>
+                    <span>
+                      {openingPdfType === "advisor"
+                        ? "Abrindo PDF..."
+                        : "Abrir PDF"}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="text-[10px] text-slate-400"
+                    >
+                      ↗
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleLoadAdvisor()}
+                  className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-extrabold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                >
+                  Reanalisar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdvisorModalOpen(false)}
+                  className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {lightboxState && (
         <ImageLightboxModal

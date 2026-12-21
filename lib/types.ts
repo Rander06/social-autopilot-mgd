@@ -25,7 +25,8 @@ export type AIPhotoMode =
   | "EDITORIAL_MOCKUP"
   | "AI_FULL_CREATIVE"
   | "AI_REAL_PHOTOS"
-  | "RAW_ART";
+  | "RAW_ART"
+  | "RAW_VIDEO";
 
 export function isCreativeAiPhotoMode(mode?: AIPhotoMode | null): boolean {
   return mode === "AI_FULL_CREATIVE" || mode === "AI_REAL_PHOTOS";
@@ -79,7 +80,7 @@ export type StorageObjectCategory =
   | "BRAND_LOGOS"
   | "OTHER";
 
-export type StorageCreationMode = "NONE" | "RAW_ART" | "AI_FULL_CREATIVE";
+export type StorageCreationMode = "NONE" | "RAW_ART" | "AI_FULL_CREATIVE" | "RAW_VIDEO";
 
 export interface StorageObjectItem {
   key: string;
@@ -263,6 +264,11 @@ export interface TopicPhoto {
   role?: TopicPhotoRole;
   label?: string | null;
   include_in_ai?: boolean;
+  media_type?: "IMAGE" | "VIDEO";
+  duration_sec?: number | null;
+  width?: number | null;
+  height?: number | null;
+  size_bytes?: number | null;
   times_used: number;
   last_used_at?: string | null;
   created_at: string;
@@ -331,6 +337,7 @@ export interface GeneratedContentPayload {
   is_repost?: boolean;
   reposted_from_post_id?: string | null;
   exclude_from_repost?: boolean;
+  is_raw_video?: boolean;
 }
 
 export interface PostHistoryItem {

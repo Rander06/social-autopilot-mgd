@@ -89,6 +89,21 @@ export interface CampaignReportPdfInput {
   advisor: AdsAdvisorReport | null;
 }
 
+export interface MetricsDiagnosisPdfInput {
+  companyName: string;
+  accountLabel?: string | null;
+  windowLabel?: string | null;
+  diagnosis: AdsMetricsAIDiagnosis;
+  logoDataUrl?: string | null;
+}
+
+export interface AdvisorReportPdfInput {
+  companyName: string;
+  accountLabel?: string | null;
+  advisor: AdsAdvisorReport;
+  logoDataUrl?: string | null;
+}
+
 export type PdfDeliveryOutcome =
   | { status: "downloaded" | "shared" | "opened_viewer" | "cancelled"; message: string };
 
@@ -934,4 +949,501 @@ export async function generateAndDownloadCampaignReportPdf(
   const logoDataUrl = input.logoDataUrl ?? (await loadPilotFlowLogoDataUrl());
   const blob = buildCampaignReportPdfBlob({ ...input, logoDataUrl });
   return deliverPdfBlob(blob, input.fileName);
+}
+
+function slugifyFilePart(raw: string): string {
+  return String(raw || "relatorio")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48) || "relatorio";
+}
+
+function drawExecutivePdfHeader(
+  doc: jsPDF,
+  opts: {
+    logoDataUrl?: string | null;
+    badgeText: string;
+    companyName: string;
+    metaLine: string;
+    generatedAtLabel: string;
+  }
+): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 12;
+  const contentWidth = pageWidth - margin * 2;
+  const headerY = 10;
+  const headerH = 26;
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(margin, headerY, contentWidth, headerH, 2.5, 2.5, "FD");
+
+  const stripColors: [number, number, number][] = [
+    [6, 182, 212],
+    [59, 130, 246],
+    [79, 70, 229],
+    [124, 58, 237],
+  ];
+  const segW = contentWidth / stripColors.length;
+  stripColors.forEach((rgb, idx) => {
+    doc.setFillColor(...rgb);
+    doc.rect(margin + idx * segW, headerY, segW, 1.5, "F");
+  });
+
+  const logoBoxX = margin + 3.5;
+  const logoBoxY = headerY + 4.5;
+  const logoBoxSize = 15;
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(logoBoxX, logoBoxY, logoBoxSize, logoBoxSize, 2.5, 2.5, "FD");
+
+  if (opts.logoDataUrl) {
+    try {
+      const imgFormat = opts.logoDataUrl.startsWith("data:image/png")
+        ? "PNG"
+        : "JPEG";
+      doc.addImage(
+        opts.logoDataUrl,
+        imgFormat,
+        logoBoxX + 1.1,
+        logoBoxY + 1.1,
+        logoBoxSize - 2.2,
+        logoBoxSize - 2.2
+      );
+    } catch {
+      doc.setFillColor(79, 70, 229);
+      doc.circle(
+        logoBoxX + logoBoxSize / 2,
+        logoBoxY + logoBoxSize / 2,
+        4.5,
+        "F"
+      );
+    }
+  } else {
+    doc.setFillColor(79, 70, 229);
+    doc.circle(
+      logoBoxX + logoBoxSize / 2,
+      logoBoxY + logoBoxSize / 2,
+      4.5,
+      "F"
+    );
+  }
+
+  const textX = logoBoxX + logoBoxSize + 4;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text("Social PilotFlow SaaS", textX, headerY + 8.5);
+
+  const badgeText = pdfText(opts.badgeText).toUpperCase();
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(6.5);
+  const badgeW = doc.getTextWidth(badgeText) + 6;
+  const badgeX = pageWidth - margin - badgeW - 3;
+  doc.setFillColor(224, 231, 255);
+  doc.setDrawColor(165, 180, 252);
+  doc.roundedRect(badgeX, headerY + 4.3, badgeW, 5.2, 2.2, 2.2, "FD");
+  doc.setTextColor(67, 56, 202);
+  doc.text(badgeText, badgeX + 3, headerY + 7.8);
+
+  const prefixLabel = "Empresa ativa: ";
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(prefixLabel, textX, headerY + 13.8);
+  const prefixWidth = doc.getTextWidth(prefixLabel);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.setTextColor(67, 56, 202);
+  const maxCompanyWidth = contentWidth - (textX - margin) - prefixWidth - 4;
+  const companyLine = doc.splitTextToSize(
+    pdfText(opts.companyName),
+    Math.max(30, maxCompanyWidth)
+  )[0];
+  doc.text(companyLine || "-", textX + prefixWidth, headerY + 13.8);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.2);
+  doc.setTextColor(71, 85, 105);
+  const metaWrapped = doc.splitTextToSize(
+    pdfText(opts.metaLine),
+    contentWidth - (textX - margin) - 42
+  );
+  doc.text(metaWrapped.slice(0, 2), textX, headerY + 18.6);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.7);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    pdfText(`Gerado em ${opts.generatedAtLabel}`),
+    pageWidth - margin - 3,
+    headerY + 23.2,
+    { align: "right" }
+  );
+
+  return headerY + headerH + 6;
+}
+
+function drawPageFooters(doc: jsPDF, companyName: string): void {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 12;
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7);
+    doc.setTextColor(148, 163, 184);
+    doc.text(pdfText(`PilotFlow · ${companyName}`), margin, pageHeight - 6);
+    doc.text(
+      `Página ${p} de ${totalPages}`,
+      pageWidth - margin,
+      pageHeight - 6,
+      { align: "right" }
+    );
+  }
+}
+
+async function openPdfBlobInNewTab(
+  blob: Blob,
+  fileName: string,
+  preOpenedWindow?: Window | null
+): Promise<PdfDeliveryOutcome> {
+  const blobUrl = URL.createObjectURL(blob);
+  setTimeout(() => {
+    URL.revokeObjectURL(blobUrl);
+  }, 180_000);
+
+  if (preOpenedWindow && !preOpenedWindow.closed) {
+    preOpenedWindow.location.href = blobUrl;
+    return {
+      status: "opened_viewer",
+      message: "PDF aberto em nova aba.",
+    };
+  }
+
+  const opened =
+    typeof window !== "undefined" ? window.open(blobUrl, "_blank") : null;
+  if (opened) {
+    return {
+      status: "opened_viewer",
+      message: "PDF aberto em nova aba.",
+    };
+  }
+
+  return deliverPdfBlob(blob, fileName);
+}
+
+export function buildMetricsDiagnosisPdfBlob(
+  input: MetricsDiagnosisPdfInput
+): Blob {
+  const doc = new jsPDF({
+    orientation: "portrait",
+    unit: "mm",
+    format: "a4",
+    compress: true,
+  });
+  const margin = 12;
+  const { diagnosis } = input;
+  const metaLine = [
+    `Escopo: ${diagnosis.scope_label}`,
+    input.accountLabel ? `Conta: ${input.accountLabel}` : null,
+    input.windowLabel ? `Janela: ${input.windowLabel}` : null,
+    `Motor: ${diagnosis.provider_used}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  let y = drawExecutivePdfHeader(doc, {
+    logoDataUrl: input.logoDataUrl,
+    badgeText: "DIAGNÓSTICO IA DE MÉTRICAS",
+    companyName: input.companyName,
+    metaLine,
+    generatedAtLabel: new Date(diagnosis.generated_at).toLocaleString("pt-BR"),
+  });
+
+  if (diagnosis.fallback_notice) {
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      theme: "grid",
+      styles: {
+        font: "helvetica",
+        fontSize: 7.5,
+        cellPadding: 2.5,
+        textColor: [146, 64, 14],
+        lineColor: [252, 211, 77],
+        fillColor: [255, 251, 235],
+        fontStyle: "bold",
+      },
+      body: [[pdfText(diagnosis.fallback_notice)]],
+    });
+    y = getLastTableY(doc, y) + 4;
+  }
+
+  y = drawSectionHeading(doc, "Resumo Executivo", y, [22, 78, 99]);
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin },
+    theme: "grid",
+    styles: {
+      font: "helvetica",
+      fontSize: 8.2,
+      cellPadding: 3,
+      textColor: [30, 41, 59],
+      lineColor: [165, 243, 252],
+      fillColor: [236, 254, 255],
+    },
+    body: [[pdfText(diagnosis.summary)]],
+  });
+  y = getLastTableY(doc, y) + 5;
+
+  const sections: {
+    title: string;
+    items: string[];
+    fallback: string;
+    headFill: [number, number, number];
+    headText: [number, number, number];
+    lineColor: [number, number, number];
+  }[] = [
+    {
+      title: "Pontos Fortes",
+      items: diagnosis.highlights,
+      fallback: "Sem destaques positivos relevantes ainda.",
+      headFill: [209, 250, 229],
+      headText: [6, 95, 70],
+      lineColor: [167, 243, 208],
+    },
+    {
+      title: "Alertas",
+      items: diagnosis.alerts,
+      fallback: "Nenhum alerta crítico neste período.",
+      headFill: [254, 243, 199],
+      headText: [146, 64, 14],
+      lineColor: [253, 230, 138],
+    },
+    {
+      title: "Próximas Ações",
+      items: diagnosis.next_actions,
+      fallback: "Continue monitorando após atingir a amostra mínima.",
+      headFill: [224, 231, 255],
+      headText: [49, 46, 129],
+      lineColor: [199, 210, 254],
+    },
+  ];
+
+  for (const sec of sections) {
+    y = ensureSpace(doc, y, 22);
+    const rows = (sec.items.length > 0 ? sec.items : [sec.fallback]).map(
+      (item) => [`- ${pdfText(item)}`]
+    );
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      theme: "grid",
+      styles: {
+        font: "helvetica",
+        fontSize: 7.8,
+        cellPadding: 2.5,
+        textColor: [30, 41, 59],
+        lineColor: sec.lineColor,
+      },
+      headStyles: {
+        fillColor: sec.headFill,
+        textColor: sec.headText,
+        fontStyle: "bold",
+        fontSize: 8.2,
+      },
+      head: [[pdfText(sec.title)]],
+      body: rows,
+    });
+    y = getLastTableY(doc, y) + 4;
+  }
+
+  drawPageFooters(doc, input.companyName);
+  return doc.output("blob");
+}
+
+export function buildAdvisorReportPdfBlob(input: AdvisorReportPdfInput): Blob {
+  const doc = new jsPDF({
+    orientation: "portrait",
+    unit: "mm",
+    format: "a4",
+    compress: true,
+  });
+  const margin = 12;
+  const { advisor } = input;
+  const metaLine = `Conta: ${input.accountLabel || "Todas as Contas"} · Motor: ${advisor.provider_used}`;
+
+  let y = drawExecutivePdfHeader(doc, {
+    logoDataUrl: input.logoDataUrl,
+    badgeText: "CONSULTOR IA · VERBA & COPY",
+    companyName: input.companyName,
+    metaLine,
+    generatedAtLabel: new Date(advisor.generated_at).toLocaleString("pt-BR"),
+  });
+
+  if (advisor.fallback_notice) {
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      theme: "grid",
+      styles: {
+        font: "helvetica",
+        fontSize: 7.5,
+        cellPadding: 2.5,
+        textColor: [146, 64, 14],
+        lineColor: [252, 211, 77],
+        fillColor: [255, 251, 235],
+        fontStyle: "bold",
+      },
+      body: [[pdfText(advisor.fallback_notice)]],
+    });
+    y = getLastTableY(doc, y) + 4;
+  }
+
+  if (advisor.budget_recommendations.length > 0) {
+    y = drawSectionHeading(doc, "Realocação de Orçamento", y, [49, 46, 129]);
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      theme: "grid",
+      styles: {
+        font: "helvetica",
+        fontSize: 7.6,
+        cellPadding: 2.5,
+        textColor: [30, 41, 59],
+        lineColor: [199, 210, 254],
+        valign: "top",
+      },
+      headStyles: {
+        fillColor: [224, 231, 255],
+        textColor: [49, 46, 129],
+        fontStyle: "bold",
+      },
+      columnStyles: {
+        0: { cellWidth: 24, fontStyle: "bold" },
+        1: { cellWidth: 54, fontStyle: "bold" },
+        2: { cellWidth: 108 },
+      },
+      head: [["Ação", "Recomendação", "Justificativa"]],
+      body: advisor.budget_recommendations.map((rec) => [
+        pdfText(rec.action),
+        pdfText(rec.title),
+        pdfText(rec.reason),
+      ]),
+      didParseCell: (data) => {
+        if (data.section !== "body" || data.column.index !== 0) return;
+        const val = String(data.cell.raw || "").toUpperCase();
+        if (val === "ESCALAR") {
+          data.cell.styles.textColor = [6, 95, 70];
+        } else if (val === "PAUSAR") {
+          data.cell.styles.textColor = [159, 18, 57];
+        } else {
+          data.cell.styles.textColor = [49, 46, 129];
+        }
+      },
+    });
+    y = getLastTableY(doc, y) + 5;
+  }
+
+  if (advisor.creative_hooks.length > 0) {
+    y = drawSectionHeading(
+      doc,
+      "Novos Ganchos de Copy (Estúdio Manual)",
+      y,
+      [91, 33, 182]
+    );
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      theme: "grid",
+      styles: {
+        font: "helvetica",
+        fontSize: 7.6,
+        cellPadding: 2.5,
+        textColor: [30, 41, 59],
+        lineColor: [221, 214, 254],
+        valign: "top",
+      },
+      headStyles: {
+        fillColor: [237, 233, 254],
+        textColor: [91, 33, 182],
+        fontStyle: "bold",
+      },
+      columnStyles: {
+        0: { cellWidth: 36, fontStyle: "bold" },
+        1: { cellWidth: 54, fontStyle: "bold" },
+        2: { cellWidth: 96 },
+      },
+      head: [["Ângulo", "Sugestão de Headline", "Gancho de Copy"]],
+      body: advisor.creative_hooks.map((hook) => [
+        pdfText(hook.angle),
+        pdfText(hook.headline_suggestion),
+        pdfText(hook.hook_text),
+      ]),
+    });
+    y = getLastTableY(doc, y) + 4;
+  }
+
+  if (
+    advisor.budget_recommendations.length === 0 &&
+    advisor.creative_hooks.length === 0
+  ) {
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      theme: "grid",
+      styles: {
+        font: "helvetica",
+        fontSize: 8,
+        cellPadding: 3,
+        textColor: [71, 85, 105],
+        lineColor: [226, 232, 240],
+        fillColor: [248, 250, 252],
+      },
+      body: [
+        [
+          pdfText(
+            "Nenhuma recomendação ou gancho disponível neste relatório."
+          ),
+        ],
+      ],
+    });
+  }
+
+  drawPageFooters(doc, input.companyName);
+  return doc.output("blob");
+}
+
+export async function openMetricsDiagnosisPdf(
+  input: MetricsDiagnosisPdfInput,
+  preOpenedWindow?: Window | null
+): Promise<PdfDeliveryOutcome> {
+  const logoDataUrl = input.logoDataUrl ?? (await loadPilotFlowLogoDataUrl());
+  const blob = buildMetricsDiagnosisPdfBlob({ ...input, logoDataUrl });
+  const datePart = new Date(input.diagnosis.generated_at)
+    .toISOString()
+    .slice(0, 10);
+  const fileName = `diagnostico-ia-${slugifyFilePart(input.diagnosis.scope_label)}-${datePart}.pdf`;
+  return openPdfBlobInNewTab(blob, fileName, preOpenedWindow);
+}
+
+export async function openAdvisorReportPdf(
+  input: AdvisorReportPdfInput,
+  preOpenedWindow?: Window | null
+): Promise<PdfDeliveryOutcome> {
+  const logoDataUrl = input.logoDataUrl ?? (await loadPilotFlowLogoDataUrl());
+  const blob = buildAdvisorReportPdfBlob({ ...input, logoDataUrl });
+  const datePart = new Date(input.advisor.generated_at)
+    .toISOString()
+    .slice(0, 10);
+  const fileName = `consultor-ia-${slugifyFilePart(input.companyName)}-${datePart}.pdf`;
+  return openPdfBlobInNewTab(blob, fileName, preOpenedWindow);
 }

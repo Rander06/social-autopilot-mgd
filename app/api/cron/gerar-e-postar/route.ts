@@ -14,6 +14,7 @@ import {
   buildOnTheFlyStory916Url,
   buildVertical916FromFeedUrl,
   cleanCreativePrompt,
+  deleteR2AssetsByUrls,
   encodeCreativeJpegBuffer,
   enhanceProductPhotoWithAI,
   generateContentWithMultiAI,
@@ -40,6 +41,7 @@ import {
   generateVeoBackgroundClip,
   ReelsAudioMood,
   renderReelsMp4WithCloudRun,
+  splitVideoForStoriesWithCloudRun,
 } from "@/lib/reels-engine";
 import {
   appendAuditLog,
@@ -142,6 +144,7 @@ async function runPostPipeline(params: {
   existingImageUrls?: string[] | null;
   existingStoryImageUrls?: string[] | null;
   existingVideoUrl?: string | null;
+  videoDurationSec?: number | null;
   reelsAudioMood?: ReelsAudioMood | null;
   previewOnly?: boolean;
   saveAsDraft?: boolean;
@@ -175,6 +178,7 @@ async function runPostPipeline(params: {
       ? "AI_FULL_CREATIVE"
       : rawAiPhotoMode;
   const isCreativeAi = isCreativeAiPhotoMode(aiPhotoMode);
+  const isRawVideo = aiPhotoMode === "RAW_VIDEO";
   const resolvedPhotoUsageMode: TopicPhotoUsageMode =
     params.photoUsageMode ||
     topic?.photo_usage_mode ||
@@ -229,9 +233,10 @@ async function runPostPipeline(params: {
         ? slidesCount
         : 1;
   const rawArtPauseWhenDone =
-    aiPhotoMode === "RAW_ART" &&
+    (aiPhotoMode === "RAW_ART" || isRawVideo) &&
     topic?.raw_art_queue_mode === "PAUSE_WHEN_DONE";
   const onlyUnusedForRawArt = rawArtPauseWhenDone && !params.previewOnly;
+  const queueMediaFilter: "IMAGE" | "VIDEO" = isRawVideo ? "VIDEO" : "IMAGE";
   const [prefetchedPhotoBatch, prefetchedRefPhotos] =
     shouldPickQueuedPhoto && topic && !shouldUseSemanticSlideMatcher
       ? shouldUseMultiRef
@@ -245,16 +250,18 @@ async function runPostPipeline(params: {
                 params.companyId,
                 topic.id,
                 effectiveQueueCount,
-                onlyUnusedForRawArt ? { onlyUnused: true } : undefined
+                {
+                  onlyUnused: onlyUnusedForRawArt ? true : undefined,
+                  mediaType: queueMediaFilter,
+                }
               ),
               [] as Awaited<ReturnType<typeof pickTopicReferencePhotos>>,
             ]
           : [
-              await pickNextTopicPhoto(
-                params.companyId,
-                topic.id,
-                onlyUnusedForRawArt ? { onlyUnused: true } : undefined
-              ).then((p) => (p ? [p] : [])),
+              await pickNextTopicPhoto(params.companyId, topic.id, {
+                onlyUnused: onlyUnusedForRawArt ? true : undefined,
+                mediaType: queueMediaFilter,
+              }).then((p) => (p ? [p] : [])),
               [] as Awaited<ReturnType<typeof pickTopicReferencePhotos>>,
             ]
       : [
@@ -320,6 +327,7 @@ async function runPostPipeline(params: {
     !params.manualPhotoUrl?.trim() &&
     !params.manualPhotoBase64 &&
     aiPhotoMode !== "RAW_ART" &&
+    !isRawVideo &&
     Boolean(topic?.repost_mode && topic.repost_mode !== "OFF");
 
   if (manualRepostPostId || shouldCheckTopicRepost) {
@@ -806,7 +814,9 @@ async function runPostPipeline(params: {
   }
 
   if (!isDemoCompany(params.companyId)) {
+    if (!isRawVideo) {
     await assertCompanyStorageQuota(params.companyId, 500 * 1024);
+  }
   }
 
   if (!hasAnyClientAiKey) {
@@ -926,7 +936,10 @@ async function runPostPipeline(params: {
     prefetchedPhotoBatch.length === 0
   ) {
     const allTopicPhotos = (await listPhotosByCompany(params.companyId)).filter(
-      (p) => p.topic_id === topic.id && p.include_in_ai !== false
+      (p) =>
+        p.topic_id === topic.id &&
+        p.include_in_ai !== false &&
+        (p.media_type || "IMAGE") === queueMediaFilter
     );
     if (allTopicPhotos.length > 0) {
       await upsertTopic(
@@ -934,7 +947,9 @@ async function runPostPipeline(params: {
         { ...topic, is_active: false },
         params.userId ?? undefined
       );
-      const doneMsg = `Todas as ${allTopicPhotos.length} arte(s) pronta(s) do assunto "${topicTitle}" já foram postadas 1x. Assunto pausado automaticamente.`;
+      const doneMsg = isRawVideo
+        ? `Todos os ${allTopicPhotos.length} vídeo(s) do assunto "${topicTitle}" já foram postados 1x. Assunto pausado automaticamente.`
+        : `Todas as ${allTopicPhotos.length} arte(s) pronta(s) do assunto "${topicTitle}" já foram postadas 1x. Assunto pausado automaticamente.`;
       log(doneMsg);
       await appendAuditLog({
         company_id: params.companyId,
@@ -950,17 +965,89 @@ async function runPostPipeline(params: {
     }
   }
 
+  if (
+    isRawVideo &&
+    !params.existingVideoUrl?.trim() &&
+    !params.editedContent?.video_url &&
+    prefetchedPhotoBatch.length === 0
+  ) {
+    throw new Error(
+      "Nenhum vídeo MP4 ativo encontrado no assunto. Envie ao menos 1 vídeo na fila do assunto ou selecione um vídeo manual no Estúdio."
+    );
+  }
+
   log(
     `Iniciando pipeline para "${quota.company.name}" | Assunto: "${topicTitle}" | ${format} (${slidesCount}x ${aspectRatio})`
   );
 
+  const isVideoMediaUrl = (u?: string | null): boolean =>
+    Boolean(u && /\.(mp4|mov|m4v|webm)(\?|$)/i.test(u.trim()));
+
   // 1. Resolver Foto(s) Original(is) do Produto (Manual, Kit Multi-Referência, Fila Sequencial ou Sem Foto)
-  let originalPhotoUrl = params.manualPhotoUrl?.trim() || null;
+  let originalPhotoUrl =
+    params.manualPhotoUrl?.trim() && !isVideoMediaUrl(params.manualPhotoUrl)
+      ? params.manualPhotoUrl.trim()
+      : null;
   let queuedPhoto = null as Awaited<ReturnType<typeof pickNextTopicPhoto>>;
   let queuedPhotoBatch = [] as Awaited<ReturnType<typeof pickNextTopicPhotosBatch>>;
   let queuedRefPhotos = [] as Awaited<ReturnType<typeof pickTopicReferencePhotos>>;
 
-  if (!originalPhotoUrl && params.manualPhotoBase64) {
+  if (isRawVideo) {
+    if (prefetchedPhotoBatch.length > 0) {
+      queuedPhotoBatch = prefetchedPhotoBatch;
+      queuedPhoto = prefetchedPhotoBatch[0];
+    }
+    const manualVidCandidate =
+      params.existingVideoUrl?.trim() ||
+      params.editedContent?.video_url?.trim() ||
+      null;
+    if (manualVidCandidate && !queuedPhoto && topic) {
+      const topicItems = await listPhotosByCompany(params.companyId);
+      const matched = topicItems.find(
+        (p) =>
+          p.topic_id === topic.id &&
+          p.original_url.trim() === manualVidCandidate
+      );
+      if (matched) queuedPhoto = matched;
+    }
+    if (!originalPhotoUrl && params.manualPhotoBase64) {
+      const cleanB64 = params.manualPhotoBase64.replace(
+        /^data:[^;]+;base64,/,
+        ""
+      );
+      const mime = params.manualPhotoContentType || "image/jpeg";
+      const optimized = await optimizeOriginalPhotoForR2(
+        Buffer.from(cleanB64, "base64"),
+        mime
+      );
+      originalPhotoUrl = await uploadBufferToR2(
+        optimized.buffer,
+        `companies/${params.companyId}/originals/${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 7)}.${optimized.ext}`,
+        optimized.contentType,
+        secrets.r2_config
+      );
+      log(`Capa personalizada do vídeo enviada ao R2: ${originalPhotoUrl}`);
+    } else if (
+      !originalPhotoUrl &&
+      params.editedContent?.original_photo_url &&
+      !isVideoMediaUrl(params.editedContent.original_photo_url)
+    ) {
+      originalPhotoUrl = params.editedContent.original_photo_url.trim();
+    } else if (
+      !originalPhotoUrl &&
+      queuedPhoto?.enhanced_url?.trim() &&
+      !isVideoMediaUrl(queuedPhoto.enhanced_url)
+    ) {
+      originalPhotoUrl = queuedPhoto.enhanced_url.trim();
+    }
+    if (queuedPhoto) {
+      log(
+        `Fila de vídeos selecionou vídeo ${queuedPhoto.id} (usado ${queuedPhoto.times_used}x).`
+      );
+    }
+  } else if (!originalPhotoUrl && params.manualPhotoBase64) {
     const cleanB64 = params.manualPhotoBase64.replace(
       /^data:[^;]+;base64,/,
       ""
@@ -1088,12 +1175,24 @@ async function runPostPipeline(params: {
           : photoToRender
             ? [photoToRender]
             : []
-        : [];
+        : isRawVideo && topic?.raw_art_vision_caption !== false
+          ? originalPhotoUrl?.trim() && !isVideoMediaUrl(originalPhotoUrl)
+            ? [originalPhotoUrl.trim()]
+            : queuedPhoto?.enhanced_url?.trim() &&
+                !isVideoMediaUrl(queuedPhoto.enhanced_url)
+              ? [queuedPhoto.enhanced_url.trim()]
+              : []
+          : [];
+
+    const effectivePromptForAI =
+      isRawVideo && queuedPhoto?.label?.trim()
+        ? `${promptInstructions}\n\nCONTEXTO ESPECÍFICO DESTE VÍDEO: ${queuedPhoto.label.trim()}`
+        : promptInstructions;
 
     const aiRes = await generateContentWithMultiAI({
       companyName: quota.company.name,
       topicTitle,
-      promptInstructions,
+      promptInstructions: effectivePromptForAI,
       offerPrice,
       benefits,
       format,
@@ -1214,7 +1313,10 @@ async function runPostPipeline(params: {
 
     if (rawArtPauseWhenDone && topic) {
       const activeAfter = (await listPhotosByCompany(params.companyId)).filter(
-        (p) => p.topic_id === topic.id && p.include_in_ai !== false
+        (p) =>
+          p.topic_id === topic.id &&
+          p.include_in_ai !== false &&
+          (p.media_type || "IMAGE") === queueMediaFilter
       );
       const remainingUnused = activeAfter.filter(
         (p) => (p.times_used || 0) === 0
@@ -1226,7 +1328,9 @@ async function runPostPipeline(params: {
           params.userId ?? undefined
         );
         log(
-          `Última arte da fila publicada (${activeAfter.length}/${activeAfter.length}). Assunto pausado automaticamente.`
+          isRawVideo
+            ? `Último vídeo da fila publicado (${activeAfter.length}/${activeAfter.length}). Assunto pausado automaticamente.`
+            : `Última arte da fila publicada (${activeAfter.length}/${activeAfter.length}). Assunto pausado automaticamente.`
         );
         await appendAuditLog({
           company_id: params.companyId,
@@ -1265,7 +1369,29 @@ async function runPostPipeline(params: {
   // 4. Renderizar Artes PNG via @vercel/og (ou Criativo IA / Arte Pronta) e Subir no Cloudflare R2
   const imageUrls: string[] = [];
 
-  if (
+  if (isRawVideo) {
+    const rawVideoUrl =
+      params.existingVideoUrl?.trim() ||
+      queuedPhoto?.original_url?.trim() ||
+      params.editedContent?.video_url?.trim() ||
+      "";
+    const coverThumbUrl =
+      originalPhotoUrl?.trim() && !isVideoMediaUrl(originalPhotoUrl)
+        ? originalPhotoUrl.trim()
+        : queuedPhoto?.enhanced_url?.trim() &&
+            !isVideoMediaUrl(queuedPhoto.enhanced_url)
+          ? queuedPhoto.enhanced_url.trim()
+          : null;
+    log(
+      "Modo 4 (Vídeo Pronto): reutilizando vídeo MP4 enviado sem regravar no R2."
+    );
+    if (coverThumbUrl) {
+      imageUrls.push(coverThumbUrl);
+    }
+    content.original_photo_url = coverThumbUrl;
+    content.video_url = rawVideoUrl || null;
+    content.is_raw_video = true;
+  } else if (
     !params.previewOnly &&
     params.existingImageUrls &&
     params.existingImageUrls.length > 0
@@ -1519,7 +1645,13 @@ async function runPostPipeline(params: {
     params.reelsAudioMood || content.reels_audio_mood || "energetic";
 
   let videoUrl: string | null = null;
-  if (needsReels) {
+  if (isRawVideo) {
+    videoUrl =
+      params.existingVideoUrl?.trim() ||
+      queuedPhoto?.original_url?.trim() ||
+      params.editedContent?.video_url?.trim() ||
+      null;
+  } else if (needsReels) {
     if (!params.previewOnly && params.existingVideoUrl?.trim()) {
       videoUrl = params.existingVideoUrl.trim();
       log(`Reaproveitando vídeo Reels já renderizado na prévia: ${videoUrl}`);
@@ -1585,7 +1717,9 @@ async function runPostPipeline(params: {
   }
 
   content.video_url = videoUrl;
-  content.reels_audio_mood = needsReels ? effectiveAudioMood : null;
+  content.is_raw_video = isRawVideo || Boolean(content.is_raw_video);
+  content.reels_audio_mood =
+    needsReels && !isRawVideo ? effectiveAudioMood : null;
 
   const formatDetectedModel = (raw: string): string => {
     const trimmed = raw.trim();
@@ -1785,6 +1919,49 @@ async function runPostPipeline(params: {
   let facebookPostId: string | null = null;
   let tiktokPostId: string | null = null;
   let publishedMetaIds: PublishedMetaChannelIds = {};
+  let tempStoryVideoUrls: string[] = [];
+
+  const effectiveVideoDurationSec =
+    typeof params.videoDurationSec === "number" &&
+    Number.isFinite(params.videoDurationSec) &&
+    params.videoDurationSec > 0
+      ? params.videoDurationSec
+      : queuedPhoto?.duration_sec || 0;
+
+  if (
+    isRawVideo &&
+    videoUrl &&
+    (publishTargets.ig_stories || publishTargets.fb_stories) &&
+    effectiveVideoDurationSec > 60
+  ) {
+    try {
+      const splitRes = await splitVideoForStoriesWithCloudRun({
+        companyId: params.companyId,
+        videoUrl,
+        durationSec: effectiveVideoDurationSec,
+        segmentSec: 58,
+        maxParts: 3,
+        r2Config: secrets.r2_config,
+        uploadToR2: async (buf, key, ct, r2) =>
+          uploadBufferToR2(buf, key, ct, r2),
+        logs,
+      });
+      tempStoryVideoUrls = splitRes.segmentUrls;
+    } catch (splitErr) {
+      log(
+        `Aviso Stories > 60s: não foi possível dividir automaticamente (${
+          splitErr instanceof Error ? splitErr.message : String(splitErr)
+        }). Será tentado envio direto ou fallback de capa 9:16.`
+      );
+    }
+  }
+
+  const tiktokVideoUrl =
+    isRawVideo && videoUrl
+      ? `${siteBaseUrl}/api/media/proxy?format=video&url=${encodeURIComponent(
+          videoUrl
+        )}`
+      : null;
 
   try {
     const [metaSettled, tkSettled] = await Promise.allSettled([
@@ -1795,6 +1972,8 @@ async function runPostPipeline(params: {
         imageUrls,
         storyImageUrls,
         videoUrl,
+        isRawVideo,
+        storyVideoUrls: tempStoryVideoUrls,
         caption: fullCaption,
         publishTargets,
         publishToStories:
@@ -1823,6 +2002,7 @@ async function runPostPipeline(params: {
         tiktokAccessToken: freshTikTokToken,
         enabled: Boolean(secrets.tiktok_enabled && publishTargets.tiktok_feed),
         imageUrls: tiktokImageUrls,
+        videoUrl: tiktokVideoUrl,
         caption: fullCaption,
         logs,
         onPublished: async (tkId) => {
@@ -1892,6 +2072,14 @@ async function runPostPipeline(params: {
       }).catch(() => {});
     }
     throw pubErr;
+  } finally {
+    if (tempStoryVideoUrls.length > 0) {
+      await deleteR2AssetsByUrls({
+        urls: tempStoryVideoUrls,
+        r2Config: secrets.r2_config,
+        companyId: params.companyId,
+      }).catch(() => {});
+    }
   }
 
   await appendAuditLog({
@@ -2173,6 +2361,7 @@ export async function POST(request: NextRequest) {
           body.aiPhotoMode === "AI_FULL_CREATIVE" ||
           body.aiPhotoMode === "AI_REAL_PHOTOS" ||
           body.aiPhotoMode === "RAW_ART" ||
+          body.aiPhotoMode === "RAW_VIDEO" ||
           body.aiPhotoMode === "NONE"
           ? body.aiPhotoMode
           : undefined,
@@ -2260,6 +2449,12 @@ export async function POST(request: NextRequest) {
       existingVideoUrl:
         typeof body.existingVideoUrl === "string" && body.existingVideoUrl.trim()
           ? body.existingVideoUrl.trim()
+          : null,
+      videoDurationSec:
+        typeof body.videoDurationSec === "number" &&
+        Number.isFinite(body.videoDurationSec) &&
+        body.videoDurationSec > 0
+          ? body.videoDurationSec
           : null,
       reelsAudioMood:
         body.reelsAudioMood === "none" ||

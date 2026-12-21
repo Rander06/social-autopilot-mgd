@@ -10,10 +10,12 @@ import { validateProviderApiKey } from "@/lib/ai-key-validator";
 import {
   assembleAndCleanupR2Chunks,
   buildVertical916FromFeedUrl,
+  createR2PresignedPutUrl,
   deleteMetaPublishedPosts,
   deleteR2AssetsByUrls,
   inspectMetaTokenValidity,
   MAX_ORIGINAL_PHOTO_UPLOAD_BYTES,
+  MAX_TOPIC_VIDEO_UPLOAD_BYTES,
   optimizeOriginalPhotoForR2,
   publishToMetaChannels,
   publishToTikTok,
@@ -22,6 +24,7 @@ import {
   uploadBufferToR2,
   uploadPhotoChunkToR2,
 } from "@/lib/ai-engine";
+import { splitVideoForStoriesWithCloudRun } from "@/lib/reels-engine";
 import {
   getSessionFromRequest,
   SESSION_COOKIE,
@@ -80,6 +83,7 @@ import {
   updateImprovementTipStatus,
   updatePlanByAdmin,
   updatePostRecord,
+  updateTopicPhotoCoverUrl,
   updateTopicPhotoMetadata,
   upsertTopic,
 } from "@/lib/store";
@@ -1691,8 +1695,271 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ photo: updated });
     }
 
+    if (action === "prepare_topic_video_upload") {
+      if (isDemoVisitorSession(session.role, targetCompanyId)) {
+        return NextResponse.json(
+          { error: DEMO_MODE_READONLY_MESSAGE },
+          { status: 403 }
+        );
+      }
+      const topicId = String(body.topicId || "").trim();
+      const fileSizeBytes = Number(body.fileSizeBytes || 0);
+      const rawContentType = String(body.contentType || "video/mp4")
+        .split(";")[0]
+        .trim()
+        .toLowerCase();
+      const allowedTypes: Record<string, string> = {
+        "video/mp4": "mp4",
+        "video/quicktime": "mov",
+        "video/x-m4v": "m4v",
+        "video/webm": "webm",
+      };
+      const ext = allowedTypes[rawContentType];
+      if (!topicId || !ext) {
+        return NextResponse.json(
+          { error: "Envie um vídeo válido nos formatos MP4, MOV ou WebM." },
+          { status: 400 }
+        );
+      }
+      if (
+        !Number.isFinite(fileSizeBytes) ||
+        fileSizeBytes <= 0 ||
+        fileSizeBytes > MAX_TOPIC_VIDEO_UPLOAD_BYTES
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "O vídeo excede o limite máximo de 100 MB por arquivo. Exporte em 1080p MP4 (H.264) e tente novamente.",
+          },
+          { status: 400 }
+        );
+      }
+
+      try {
+        await assertCompanyStorageQuota(
+          targetCompanyId,
+          fileSizeBytes + 200_000
+        );
+      } catch (quotaErr) {
+        return NextResponse.json(
+          {
+            error:
+              quotaErr instanceof Error
+                ? quotaErr.message
+                : "Limite de armazenamento atingido.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const secrets = await getCompanySecrets(targetCompanyId);
+      const uniqueSuffix = `${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 7)}`;
+      const videoKey = `companies/${targetCompanyId}/topic-videos/${topicId}/${uniqueSuffix}.${ext}`;
+      const presigned = await createR2PresignedPutUrl({
+        key: videoKey,
+        contentType: rawContentType,
+        expiresInSec: 900,
+        r2Config: secrets.r2_config,
+      });
+
+      let thumbnailUrl: string | null = null;
+      if (
+        typeof body.thumbnailBase64 === "string" &&
+        body.thumbnailBase64.trim()
+      ) {
+        try {
+          const cleanB64 = body.thumbnailBase64.replace(
+            /^data:[^;]+;base64,/,
+            ""
+          );
+          const optimizedThumb = await optimizeOriginalPhotoForR2(
+            Buffer.from(cleanB64, "base64"),
+            "image/jpeg"
+          );
+          thumbnailUrl = await uploadBufferToR2(
+            optimizedThumb.buffer,
+            `companies/${targetCompanyId}/topic-videos/${topicId}/${uniqueSuffix}-thumb.${optimizedThumb.ext}`,
+            optimizedThumb.contentType,
+            secrets.r2_config
+          );
+        } catch {
+          thumbnailUrl = null;
+        }
+      }
+
+      return NextResponse.json({
+        uploadUrl: presigned.uploadUrl,
+        videoUrl: presigned.publicUrl,
+        thumbnailUrl,
+        videoKey: presigned.key,
+      });
+    }
+
+    if (action === "register_topic_video") {
+      if (isDemoVisitorSession(session.role, targetCompanyId)) {
+        return NextResponse.json(
+          { error: DEMO_MODE_READONLY_MESSAGE },
+          { status: 403 }
+        );
+      }
+      const topicId = String(body.topicId || "").trim();
+      const videoUrl = String(body.videoUrl || "").trim();
+      const thumbnailUrl =
+        typeof body.thumbnailUrl === "string" && body.thumbnailUrl.trim()
+          ? body.thumbnailUrl.trim()
+          : null;
+      const label =
+        typeof body.label === "string" ? body.label.trim() || null : null;
+      const durationSec =
+        typeof body.durationSec === "number" &&
+        Number.isFinite(body.durationSec) &&
+        body.durationSec > 0
+          ? body.durationSec
+          : null;
+      const width =
+        typeof body.width === "number" && Number.isFinite(body.width)
+          ? body.width
+          : null;
+      const height =
+        typeof body.height === "number" && Number.isFinite(body.height)
+          ? body.height
+          : null;
+      const sizeBytes =
+        typeof body.sizeBytes === "number" && Number.isFinite(body.sizeBytes)
+          ? body.sizeBytes
+          : null;
+
+      if (!topicId || !videoUrl) {
+        return NextResponse.json(
+          { error: "Informe topicId e videoUrl válidos." },
+          { status: 400 }
+        );
+      }
+
+      const photo = await addTopicPhoto({
+        company_id: targetCompanyId,
+        topic_id: topicId,
+        original_url: videoUrl,
+        enhanced_url: thumbnailUrl,
+        role: "REFERENCE",
+        label,
+        include_in_ai: true,
+        media_type: "VIDEO",
+        duration_sec: durationSec,
+        width,
+        height,
+        size_bytes: sizeBytes,
+        user_id: session.userId,
+      });
+
+      return NextResponse.json({ photo });
+    }
+
+    if (action === "upload_topic_video_cover") {
+      if (isDemoVisitorSession(session.role, targetCompanyId)) {
+        return NextResponse.json(
+          { error: DEMO_MODE_READONLY_MESSAGE },
+          { status: 403 }
+        );
+      }
+      const photoId = String(body.photoId || "").trim();
+      if (!photoId) {
+        return NextResponse.json(
+          { error: "Informe photoId." },
+          { status: 400 }
+        );
+      }
+      const allItems = await listPhotosByCompany(targetCompanyId);
+      const found = allItems.find((p) => p.id === photoId);
+      if (!found || found.media_type !== "VIDEO") {
+        return NextResponse.json(
+          { error: "Vídeo não encontrado neste assunto." },
+          { status: 404 }
+        );
+      }
+
+      const contentType =
+        typeof body.contentType === "string"
+          ? body.contentType
+          : "image/jpeg";
+      const secrets = await getCompanySecrets(targetCompanyId);
+      let optimized: Awaited<ReturnType<typeof optimizeOriginalPhotoForR2>>;
+      try {
+        const rawBuffer = await resolveUploadedPhotoBuffer({
+          body,
+          companyId: targetCompanyId,
+          r2Config: secrets.r2_config,
+        });
+        optimized = await optimizeOriginalPhotoForR2(rawBuffer, contentType);
+        await assertCompanyStorageQuota(
+          targetCompanyId,
+          optimized.buffer.byteLength
+        );
+      } catch (optErr) {
+        return NextResponse.json(
+          {
+            error:
+              optErr instanceof Error
+                ? optErr.message
+                : "Imagem de capa fora do padrão exigido.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const uniqueSuffix = `${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 7)}`;
+      const newCoverUrl = await uploadBufferToR2(
+        optimized.buffer,
+        `companies/${targetCompanyId}/topic-videos/${found.topic_id}/cover-${uniqueSuffix}.${optimized.ext}`,
+        optimized.contentType,
+        secrets.r2_config
+      );
+
+      const updated = await updateTopicPhotoCoverUrl({
+        companyId: targetCompanyId,
+        photoId,
+        coverUrl: newCoverUrl,
+      });
+
+      if (
+        found.enhanced_url &&
+        found.enhanced_url.trim() &&
+        found.enhanced_url.trim() !== newCoverUrl
+      ) {
+        await deleteR2AssetsByUrls({
+          urls: [found.enhanced_url.trim()],
+          r2Config: secrets.r2_config,
+          companyId: targetCompanyId,
+        }).catch(() => {});
+      }
+
+      return NextResponse.json({ photo: updated });
+    }
+
     if (action === "delete_topic_photo") {
-      await deleteTopicPhoto(targetCompanyId, String(body.photoId || ""));
+      const photoId = String(body.photoId || "");
+      if (photoId) {
+        const allItems = await listPhotosByCompany(targetCompanyId);
+        const found = allItems.find((p) => p.id === photoId);
+        if (found && found.media_type === "VIDEO") {
+          const secrets = await getCompanySecrets(targetCompanyId);
+          const urlsToDelete = [found.original_url, found.enhanced_url].filter(
+            (u): u is string => typeof u === "string" && u.trim().length > 0
+          );
+          if (urlsToDelete.length > 0) {
+            await deleteR2AssetsByUrls({
+              urls: urlsToDelete,
+              r2Config: secrets.r2_config,
+              companyId: targetCompanyId,
+            }).catch(() => {});
+          }
+        }
+      }
+      await deleteTopicPhoto(targetCompanyId, photoId);
       return NextResponse.json({ ok: true });
     }
 
@@ -1823,10 +2090,75 @@ export async function POST(request: NextRequest) {
           : `${siteBaseUrl}/api/media/proxy?url=${encodeURIComponent(u)}`
       );
 
+      const draftVideoUrl =
+        finalContent.video_url?.trim() ||
+        draft.content_json?.video_url?.trim() ||
+        null;
+      const isRawVideo = Boolean(
+        finalContent.is_raw_video ||
+          draft.content_json?.is_raw_video ||
+          matchedTopic?.ai_photo_mode === "RAW_VIDEO"
+      );
+
+      const isVideoUrl = (u?: string | null): boolean =>
+        Boolean(u && /\.(mp4|mov|m4v|webm)(\?|$)/i.test(u.trim()));
+
+      let safeFinalImageUrls = finalImageUrls;
+      let safeFinalStoryUrls = finalStoryUrls;
       let instagramPostId: string | null = null;
       let facebookPostId: string | null = null;
       let tiktokPostId: string | null = null;
       let publishedMetaIds: PublishedMetaChannelIds = {};
+      let tempStoryVideoUrls: string[] = [];
+
+      if (isRawVideo) {
+        const topicItems = await listPhotosByCompany(targetCompanyId);
+        const matchedVideo = draftVideoUrl
+          ? topicItems.find((p) => p.original_url.trim() === draftVideoUrl)
+          : undefined;
+        safeFinalImageUrls = finalImageUrls.filter((u) => !isVideoUrl(u));
+        safeFinalStoryUrls = finalStoryUrls.filter((u) => !isVideoUrl(u));
+        if (
+          safeFinalImageUrls.length === 0 &&
+          matchedVideo?.enhanced_url?.trim() &&
+          !isVideoUrl(matchedVideo.enhanced_url)
+        ) {
+          safeFinalImageUrls = [matchedVideo.enhanced_url.trim()];
+        }
+        if (
+          draftVideoUrl &&
+          (publishTargets.ig_stories || publishTargets.fb_stories) &&
+          (matchedVideo?.duration_sec || 0) > 60
+        ) {
+          try {
+            const splitRes = await splitVideoForStoriesWithCloudRun({
+              companyId: targetCompanyId,
+              videoUrl: draftVideoUrl,
+              durationSec: matchedVideo!.duration_sec!,
+              segmentSec: 58,
+              maxParts: 3,
+              r2Config: secrets.r2_config,
+              uploadToR2: async (buf, key, ct, r2) =>
+                uploadBufferToR2(buf, key, ct, r2),
+              logs,
+            });
+            tempStoryVideoUrls = splitRes.segmentUrls;
+          } catch (splitErr) {
+            logs.push(
+              `[${new Date().toISOString()}] Aviso Stories > 60s: ${
+                splitErr instanceof Error ? splitErr.message : String(splitErr)
+              }`
+            );
+          }
+        }
+      }
+
+      const tiktokVideoUrl =
+        isRawVideo && draftVideoUrl
+          ? `${siteBaseUrl}/api/media/proxy?format=video&url=${encodeURIComponent(
+              draftVideoUrl
+            )}`
+          : null;
 
       try {
         const [metaSettled, tkSettled] = await Promise.allSettled([
@@ -1834,9 +2166,11 @@ export async function POST(request: NextRequest) {
             igUserId: secrets.ig_user_id,
             fbPageId: secrets.fb_page_id,
             metaAccessToken: secrets.meta_access_token,
-            imageUrls: finalImageUrls,
-            storyImageUrls: finalStoryUrls,
-            videoUrl: draft.content_json?.video_url || null,
+            imageUrls: safeFinalImageUrls,
+            storyImageUrls: safeFinalStoryUrls,
+            videoUrl: draftVideoUrl,
+            isRawVideo,
+            storyVideoUrls: tempStoryVideoUrls,
             caption: fullCaption,
             publishTargets,
             publishToStories:
@@ -1866,6 +2200,7 @@ export async function POST(request: NextRequest) {
               secrets.tiktok_enabled && publishTargets.tiktok_feed
             ),
             imageUrls: tiktokImageUrls,
+            videoUrl: tiktokVideoUrl,
             caption: fullCaption,
             logs,
             onPublished: async (tkId) => {
@@ -1916,6 +2251,14 @@ export async function POST(request: NextRequest) {
           logs_json: logs,
         }).catch(() => {});
         throw pubErr;
+      } finally {
+        if (tempStoryVideoUrls.length > 0) {
+          await deleteR2AssetsByUrls({
+            urls: tempStoryVideoUrls,
+            r2Config: secrets.r2_config,
+            companyId: targetCompanyId,
+          }).catch(() => {});
+        }
       }
 
       const publishedAtIso = new Date().toISOString();

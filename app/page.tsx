@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { FloatingNoticeToast } from "@/app/components/FloatingNoticeToast";
 import {
   sharePostToWhatsApp,
   type WhatsAppPostPayload,
@@ -409,6 +410,7 @@ function daysUntil(isoDate?: string | null): number | null {
 
 function normalizeVisualMode(mode?: AIPhotoMode): AIPhotoMode {
   if (mode === "RAW_ART") return "RAW_ART";
+  if (mode === "RAW_VIDEO") return "RAW_VIDEO";
   if (
     mode === "AI_FULL_CREATIVE" ||
     mode === "AI_REAL_PHOTOS" ||
@@ -418,6 +420,139 @@ function normalizeVisualMode(mode?: AIPhotoMode): AIPhotoMode {
     return "AI_FULL_CREATIVE";
   }
   return "NONE";
+}
+
+function formatVideoDuration(sec?: number | null): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return "MP4";
+  const total = Math.round(sec);
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${mins}:${String(rem).padStart(2, "0")}`;
+}
+
+function formatVideoSizeMb(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
+  return `${(bytes / 1_000_000).toFixed(1).replace(".", ",")} MB`;
+}
+
+async function extractVideoMetadataAndCover(file: File): Promise<{
+  durationSec: number;
+  width: number;
+  height: number;
+  thumbnailBase64: string | null;
+}> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.muted = true;
+    video.playsInline = true;
+    video.src = objectUrl;
+
+    const cleanup = () => {
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(objectUrl);
+    };
+
+    const timeout = window.setTimeout(() => {
+      cleanup();
+      resolve({
+        durationSec: 0,
+        width: 0,
+        height: 0,
+        thumbnailBase64: null,
+      });
+    }, 12_000);
+
+    video.onerror = () => {
+      window.clearTimeout(timeout);
+      cleanup();
+      reject(
+        new Error(
+          `Não foi possível ler o vídeo "${file.name}". Use um arquivo MP4 (H.264) válido.`
+        )
+      );
+    };
+
+    video.onloadedmetadata = () => {
+      const durationSec = Number.isFinite(video.duration) ? video.duration : 0;
+      const width = video.videoWidth || 0;
+      const height = video.videoHeight || 0;
+      const captureAt = Math.min(1.0, Math.max(0.1, durationSec * 0.15));
+      try {
+        video.currentTime = durationSec > 0.2 ? captureAt : 0;
+      } catch {
+        window.clearTimeout(timeout);
+        cleanup();
+        resolve({ durationSec, width, height, thumbnailBase64: null });
+      }
+    };
+
+    video.onseeked = () => {
+      window.clearTimeout(timeout);
+      const durationSec = Number.isFinite(video.duration) ? video.duration : 0;
+      const width = video.videoWidth || 0;
+      const height = video.videoHeight || 0;
+      let thumbnailBase64: string | null = null;
+      try {
+        const maxSide = 1080;
+        const scale =
+          width > 0 && height > 0
+            ? Math.min(1, maxSide / Math.max(width, height))
+            : 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round((width || 720) * scale));
+        canvas.height = Math.max(1, Math.round((height || 1280) * scale));
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          thumbnailBase64 = canvas.toDataURL("image/jpeg", 0.84);
+        }
+      } catch {
+        thumbnailBase64 = null;
+      }
+      cleanup();
+      resolve({ durationSec, width, height, thumbnailBase64 });
+    };
+  });
+}
+
+function uploadVideoToR2WithProgress(
+  uploadUrl: string,
+  file: File,
+  contentType: string,
+  onPercent: (pct: number) => void
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", uploadUrl, true);
+    xhr.setRequestHeader("Content-Type", contentType);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onPercent(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        reject(
+          new Error(
+            `Falha ao enviar vídeo direto ao Cloudflare R2 (HTTP ${xhr.status}).`
+          )
+        );
+      }
+    };
+    xhr.onerror = () => {
+      reject(
+        new Error(
+          "Falha de rede/CORS ao enviar vídeo direto para o Cloudflare R2. Verifique se a regra de CORS (PUT) está configurada no bucket."
+        )
+      );
+    };
+    xhr.send(file);
+  });
 }
 
 function parseScheduleTimesList(
@@ -1794,6 +1929,10 @@ export default function SaasAppPage() {
     title: string;
     initialIndex?: number;
   } | null>(null);
+  const [videoPreviewModal, setVideoPreviewModal] = useState<{
+    url: string;
+    title: string;
+  } | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantMessages, setAssistantMessages] = useState<
     AssistantChatMessage[]
@@ -2186,6 +2325,9 @@ export default function SaasAppPage() {
   const [uploadingPhotoProgress, setUploadingPhotoProgress] = useState<
     string | null
   >(null);
+  const [uploadingCoverPhotoId, setUploadingCoverPhotoId] = useState<
+    string | null
+  >(null);
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
   const [editingPhotoRole, setEditingPhotoRole] =
     useState<TopicPhotoRole>("REFERENCE");
@@ -2315,6 +2457,15 @@ export default function SaasAppPage() {
   const [studioSlides, setStudioSlides] = useState(3);
   const [studioRatio, setStudioRatio] = useState<AspectRatio>("1:1");
   const [studioPhotoMode, setStudioPhotoMode] = useState<AIPhotoMode>("NONE");
+  const [studioManualVideo, setStudioManualVideo] = useState<{
+    url: string;
+    thumbnailUrl: string | null;
+    durationSec: number | null;
+    name: string;
+    sizeBytes: number;
+  } | null>(null);
+  const [uploadingStudioVideoProgress, setUploadingStudioVideoProgress] =
+    useState<string | null>(null);
   const [studioPhotoUsageMode, setStudioPhotoUsageMode] =
     useState<TopicPhotoUsageMode>("MULTI_REFERENCE");
   const [studioTextAi, setStudioTextAi] = useState<string>("");
@@ -2500,6 +2651,7 @@ export default function SaasAppPage() {
         setStudioPublishTargets(targets);
         setStudioRatio(deriveRatioFromTargets(targets));
         setStudioPhotoMode(normalizeVisualMode(first.ai_photo_mode));
+        setStudioManualVideo(null);
         setStudioTextAi(
           encodeTextSelectionOverride(
             first.preferred_text_ai,
@@ -2535,6 +2687,7 @@ export default function SaasAppPage() {
         setStudioPublishTargets(targets);
         setStudioRatio("1:1");
         setStudioPhotoMode("NONE");
+        setStudioManualVideo(null);
         setStudioTextAi("");
         setStudioImageAi("");
         setStudioPublishToStories(false);
@@ -3857,7 +4010,10 @@ export default function SaasAppPage() {
             schedule_days: topicDays,
             schedule_time: topicTimes.join(","),
             schedule_times: topicTimes,
-            repost_mode: topicPhotoMode === "RAW_ART" ? "OFF" : topicRepostMode,
+            repost_mode:
+              topicPhotoMode === "RAW_ART" || topicPhotoMode === "RAW_VIDEO"
+                ? "OFF"
+                : topicRepostMode,
             repost_target_pool: Math.max(
               1,
               Math.min(200, Math.round(Number(topicRepostTargetPool) || 15))
@@ -4029,6 +4185,224 @@ export default function SaasAppPage() {
       });
     } finally {
       setDuplicatingTopic(false);
+    }
+  }
+
+  async function handleUploadTopicVideoCover(photoId: string, file: File) {
+    if (!workspace) return;
+    setUploadingCoverPhotoId(photoId);
+    setGlobalNotice(null);
+    try {
+      const { base64, contentType } = await fileToBase64(file);
+      const uploadPayload = await preparePhotoUploadPayload({
+        file,
+        base64,
+        contentType,
+        companyId: workspace.company.id,
+      });
+      const res = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "upload_topic_video_cover",
+          companyId: workspace.company.id,
+          photoId,
+          ...uploadPayload,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || "Erro ao enviar capa do vídeo.");
+      }
+      await loadState(workspace.company.id);
+      setGlobalNotice({
+        type: "success",
+        text: "Capa personalizada do vídeo atualizada com sucesso!",
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao atualizar capa do vídeo.",
+      });
+    } finally {
+      setUploadingCoverPhotoId(null);
+    }
+  }
+
+  async function handleUploadTopicVideos(
+    topicId: string,
+    fileInput: File | File[] | FileList
+  ) {
+    if (!workspace) return;
+    const files = Array.isArray(fileInput)
+      ? fileInput
+      : fileInput instanceof File
+        ? [fileInput]
+        : Array.from(fileInput);
+    if (files.length === 0) return;
+
+    const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+    const WARN_VIDEO_BYTES = 40 * 1024 * 1024;
+
+    setUploadingPhotoTopicId(topicId);
+    setUploadingPhotoProgress("Analisando vídeo(s)...");
+    setGlobalNotice(null);
+
+    const blockedReasons: string[] = [];
+    const warnings: string[] = [];
+    let uploadedCount = 0;
+
+    try {
+      for (let i = 0; i < files.length; i += 1) {
+        const f = files[i];
+        const rawMime = (f.type || "").split(";")[0].trim().toLowerCase();
+        const extLower = f.name.toLowerCase();
+        const contentType =
+          rawMime === "video/mp4" ||
+          rawMime === "video/quicktime" ||
+          rawMime === "video/x-m4v" ||
+          rawMime === "video/webm"
+            ? rawMime
+            : extLower.endsWith(".mov")
+              ? "video/quicktime"
+              : extLower.endsWith(".webm")
+                ? "video/webm"
+                : extLower.endsWith(".mp4") || extLower.endsWith(".m4v")
+                  ? "video/mp4"
+                  : "";
+        if (!contentType) {
+          blockedReasons.push(
+            `"${f.name}" não é um formato suportado (use MP4, MOV ou WebM).`
+          );
+          continue;
+        }
+        if (f.size > MAX_VIDEO_BYTES) {
+          blockedReasons.push(
+            `"${f.name}" tem ${formatVideoSizeMb(f.size)} e excede o limite de 100 MB por vídeo.`
+          );
+          continue;
+        }
+        if (f.size > WARN_VIDEO_BYTES) {
+          warnings.push(
+            `"${f.name}" tem ${formatVideoSizeMb(f.size)} (acima de 40 MB). Dica: exportar em 1080p MP4 (H.264) economiza cota.`
+          );
+        }
+
+        setUploadingPhotoProgress(
+          files.length > 1
+            ? `Lendo capa do vídeo ${i + 1}/${files.length}...`
+            : "Lendo capa e duração do vídeo..."
+        );
+        const meta = await extractVideoMetadataAndCover(f);
+
+        setUploadingPhotoProgress(
+          files.length > 1
+            ? `Preparando envio ${i + 1}/${files.length}...`
+            : "Preparando upload direto no R2..."
+        );
+        const prepRes = await fetch("/api/saas/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "prepare_topic_video_upload",
+            companyId: workspace.company.id,
+            topicId,
+            fileSizeBytes: f.size,
+            contentType,
+            thumbnailBase64: meta.thumbnailBase64,
+          }),
+        });
+        const prepData = (await prepRes.json()) as {
+          uploadUrl?: string;
+          videoUrl?: string;
+          thumbnailUrl?: string | null;
+          error?: string;
+        };
+        if (!prepRes.ok || !prepData.uploadUrl || !prepData.videoUrl) {
+          blockedReasons.push(
+            prepData.error || `Falha ao preparar envio de "${f.name}".`
+          );
+          continue;
+        }
+
+        await uploadVideoToR2WithProgress(
+          prepData.uploadUrl,
+          f,
+          contentType,
+          (pct) =>
+            setUploadingPhotoProgress(
+              files.length > 1
+                ? `Enviando vídeo ${i + 1}/${files.length} (${pct}%)...`
+                : `Enviando vídeo ao R2 (${pct}%)...`
+            )
+        );
+
+        const regRes = await fetch("/api/saas/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "register_topic_video",
+            companyId: workspace.company.id,
+            topicId,
+            videoUrl: prepData.videoUrl,
+            thumbnailUrl: prepData.thumbnailUrl || null,
+            durationSec: meta.durationSec || null,
+            width: meta.width || null,
+            height: meta.height || null,
+            sizeBytes: f.size,
+            label: f.name.replace(/\.[^.]+$/, "").slice(0, 80),
+          }),
+        });
+        const regData = (await regRes.json()) as { error?: string };
+        if (!regRes.ok) {
+          blockedReasons.push(
+            regData.error || `Erro ao registrar "${f.name}" na fila.`
+          );
+          continue;
+        }
+        uploadedCount += 1;
+      }
+
+      if (uploadedCount > 0) {
+        await loadState(workspace.company.id);
+        setExpandedPhotoTopicIds((prev) =>
+          prev.includes(topicId) ? prev : [...prev, topicId]
+        );
+      }
+
+      if (uploadedCount === 0) {
+        setGlobalNotice({
+          type: "error",
+          text:
+            blockedReasons.slice(0, 2).join(" | ") ||
+            "Nenhum vídeo pôde ser enviado.",
+        });
+      } else if (blockedReasons.length > 0 || warnings.length > 0) {
+        setGlobalNotice({
+          type: "warning",
+          text: [
+            `${uploadedCount} vídeo(s) adicionado(s) à fila.`,
+            ...warnings.slice(0, 1),
+            ...blockedReasons.slice(0, 1),
+          ].join(" "),
+        });
+      } else {
+        setGlobalNotice({
+          type: "success",
+          text: `${uploadedCount} vídeo(s) MP4 adicionado(s) à fila do assunto!`,
+        });
+      }
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Erro ao enviar vídeo.",
+      });
+    } finally {
+      setUploadingPhotoTopicId(null);
+      setUploadingPhotoProgress("");
     }
   }
 
@@ -4409,6 +4783,109 @@ export default function SaasAppPage() {
     writeStudioPreviewCache(studioPreview);
   }, [studioPreview, workspace?.company.id]);
 
+  async function handleSelectStudioManualVideo(file: File) {
+    if (!workspace) return;
+    const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+    const WARN_VIDEO_BYTES = 40 * 1024 * 1024;
+    const rawMime = (file.type || "").split(";")[0].trim().toLowerCase();
+    const extLower = file.name.toLowerCase();
+    const contentType =
+      rawMime === "video/mp4" ||
+      rawMime === "video/quicktime" ||
+      rawMime === "video/x-m4v" ||
+      rawMime === "video/webm"
+        ? rawMime
+        : extLower.endsWith(".mov")
+          ? "video/quicktime"
+          : extLower.endsWith(".webm")
+            ? "video/webm"
+            : extLower.endsWith(".mp4") || extLower.endsWith(".m4v")
+              ? "video/mp4"
+              : "";
+    if (!contentType) {
+      setGlobalNotice({
+        type: "error",
+        text: "Formato inválido. Envie um vídeo MP4, MOV ou WebM.",
+      });
+      return;
+    }
+    if (file.size > MAX_VIDEO_BYTES) {
+      setGlobalNotice({
+        type: "error",
+        text: `"${file.name}" tem ${formatVideoSizeMb(file.size)} e excede o limite de 100 MB por vídeo.`,
+      });
+      return;
+    }
+
+    setUploadingStudioVideoProgress("Lendo capa e duração do vídeo...");
+    setGlobalNotice(null);
+    try {
+      const meta = await extractVideoMetadataAndCover(file);
+      setUploadingStudioVideoProgress("Preparando upload direto no R2...");
+      const prepRes = await fetch("/api/saas/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "prepare_topic_video_upload",
+          companyId: workspace.company.id,
+          topicId: studioTopicId !== "__free__" ? studioTopicId : "studio-manual",
+          fileSizeBytes: file.size,
+          contentType,
+          thumbnailBase64: meta.thumbnailBase64,
+        }),
+      });
+      const prepData = (await prepRes.json()) as {
+        uploadUrl?: string;
+        videoUrl?: string;
+        thumbnailUrl?: string | null;
+        error?: string;
+      };
+      if (!prepRes.ok || !prepData.uploadUrl || !prepData.videoUrl) {
+        throw new Error(
+          prepData.error || `Falha ao preparar envio de "${file.name}".`
+        );
+      }
+      await uploadVideoToR2WithProgress(
+        prepData.uploadUrl,
+        file,
+        contentType,
+        (pct) => setUploadingStudioVideoProgress(`Enviando vídeo ao R2 (${pct}%)...`)
+      );
+      setStudioManualVideo({
+        url: prepData.videoUrl,
+        thumbnailUrl: prepData.thumbnailUrl || null,
+        durationSec: meta.durationSec || null,
+        name: file.name,
+        sizeBytes: file.size,
+      });
+      setStudioPhotoMode("RAW_VIDEO");
+      setStudioFormat("SINGLE");
+      setStudioPhotoBase64(null);
+      setStudioPublishTargets((prev) => ({
+        ...prev,
+        ig_reels: prev.ig_reels || prev.fb_reels ? prev.ig_reels : true,
+        fb_reels: prev.ig_reels || prev.fb_reels ? prev.fb_reels : true,
+      }));
+      setGlobalNotice({
+        type: file.size > WARN_VIDEO_BYTES ? "warning" : "success",
+        text:
+          file.size > WARN_VIDEO_BYTES
+            ? `Vídeo "${file.name}" carregado (${formatVideoSizeMb(file.size)}, acima de 40 MB). Dica: exportar em 1080p H.264 economiza cota.`
+            : `Vídeo "${file.name}" pronto no R2 para prévia e publicação!`,
+      });
+    } catch (err) {
+      setGlobalNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao enviar vídeo no Estúdio Manual.",
+      });
+    } finally {
+      setUploadingStudioVideoProgress(null);
+    }
+  }
+
   async function handleRunStudio(options: {
     previewOnly: boolean;
     useEditedContent?: boolean;
@@ -4431,14 +4908,15 @@ export default function SaasAppPage() {
     ) {
       setGlobalNotice({
         type: "error",
-        text: `O plano "${workspace.plan.name}" não habilita Imagem/Foto com IA. Use 1 - Padrão (Cards originais) ou 2 - Arte Pronta (Imagem limpa).`,
+        text: `O plano "${workspace.plan.name}" não habilita Imagem/Foto com IA. Use 1 - Padrão, 2 - Arte Pronta ou 4 - Vídeo Pronto.`,
       });
       return;
     }
     if (
       studioTopicId === "__free__" &&
       !studioPrompt.trim() &&
-      effectiveMode !== "RAW_ART"
+      effectiveMode !== "RAW_ART" &&
+      effectiveMode !== "RAW_VIDEO"
     ) {
       setGlobalNotice({
         type: "error",
@@ -4496,6 +4974,16 @@ export default function SaasAppPage() {
         saveAsDraft: Boolean(options.saveAsDraft),
       };
 
+      if (effectiveMode === "RAW_VIDEO" && studioManualVideo) {
+        payload.existingVideoUrl = studioManualVideo.url;
+        if (!studioPhotoBase64 && studioManualVideo.thumbnailUrl) {
+          payload.manualPhotoUrl = studioManualVideo.thumbnailUrl;
+        }
+        if (studioManualVideo.durationSec) {
+          payload.videoDurationSec = studioManualVideo.durationSec;
+        }
+      }
+
       if (options.useEditedContent && studioPreview) {
         payload.editedContent = {
           ...studioPreview.post,
@@ -4515,11 +5003,11 @@ export default function SaasAppPage() {
           ) {
             payload.existingStoryImageUrls = studioPreview.storyImageUrls;
           }
-          const existingReelsVideo =
-            studioPreview.videoUrl || studioPreview.post.video_url;
-          if (existingReelsVideo) {
-            payload.existingVideoUrl = existingReelsVideo;
-          }
+        }
+        const existingReelsVideo =
+          studioPreview.videoUrl || studioPreview.post.video_url;
+        if (!options.previewOnly && existingReelsVideo) {
+          payload.existingVideoUrl = existingReelsVideo;
         }
         if (studioPreview.draftPostId) {
           payload.draftPostId = studioPreview.draftPostId;
@@ -6616,27 +7104,10 @@ export default function SaasAppPage() {
           </div>
         )}
 
-        {globalNotice && (
-          <div
-            className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-semibold shadow-sm sm:text-sm ${globalNotice.type === "success"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : globalNotice.type === "warning"
-                ? "border-amber-200 bg-amber-50 text-amber-900"
-                : "border-rose-200 bg-rose-50 text-rose-800"
-              }`}
-          >
-            <span className="min-w-0 flex-1 break-words">
-              {globalNotice.text}
-            </span>
-            <button
-              type="button"
-              onClick={() => setGlobalNotice(null)}
-              className="shrink-0 text-xs underline opacity-75"
-            >
-              Fechar
-            </button>
-          </div>
-        )}
+        <FloatingNoticeToast
+          items={globalNotice ? [globalNotice] : []}
+          onDismiss={() => setGlobalNotice(null)}
+        />
 
         {/* ==================== VISÃO SUPER ADMIN ==================== */}
         {viewScope === "admin" && user.role === "SUPER_ADMIN" && adminSnapshot && (
@@ -8694,13 +9165,18 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     .filter(
                       (t) =>
                         !t.is_active &&
-                        t.ai_photo_mode === "RAW_ART" &&
+                        (t.ai_photo_mode === "RAW_ART" ||
+                          t.ai_photo_mode === "RAW_VIDEO") &&
                         t.raw_art_queue_mode === "PAUSE_WHEN_DONE"
                     )
                     .map((t) => {
+                      const expectedType =
+                        t.ai_photo_mode === "RAW_VIDEO" ? "VIDEO" : "IMAGE";
                       const activePhotos = workspace.photos.filter(
                         (ph) =>
-                          ph.topic_id === t.id && ph.include_in_ai !== false
+                          ph.topic_id === t.id &&
+                          ph.include_in_ai !== false &&
+                          (ph.media_type || "IMAGE") === expectedType
                       );
                       if (
                         activePhotos.length === 0 ||
@@ -8718,7 +9194,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   return (
                     <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-xs text-indigo-950">
                       <p className="text-sm font-extrabold text-indigo-900">
-                        Fila de Artes Prontas concluída
+                        Fila de Mídia Pronta concluída
                       </p>
                       {completedRawArtTopics.map(({ topic, totalPhotos }) => (
                         <div
@@ -8730,10 +9206,13 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               Assunto: {topic.title}
                             </p>
                             <p className="text-[11px] text-slate-600">
-                              Todas as <strong>{totalPhotos}</strong> arte(s)
-                              foram publicadas e o assunto foi pausado
-                              automaticamente. Suba novas artes ou zere a fila
-                              para repetir.
+                              Todos os <strong>{totalPhotos}</strong>{" "}
+                              {topic.ai_photo_mode === "RAW_VIDEO"
+                                ? "vídeo(s)"
+                                : "item(ns)"}{" "}
+                              foram publicados e o assunto foi pausado
+                              automaticamente. Suba novos arquivos ou zere a
+                              fila para repetir.
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -9927,12 +10406,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                         </span>
                                       )}
                                       {t.ai_photo_mode !== "RAW_ART" &&
+                                        t.ai_photo_mode !== "RAW_VIDEO" &&
                                         t.repost_mode === "REPOST_ONLY" && (
                                         <span className="inline-block max-w-full truncate rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-extrabold text-teal-800">
                                           ♻️ Só Repost
                                         </span>
                                       )}
                                       {t.ai_photo_mode !== "RAW_ART" &&
+                                        t.ai_photo_mode !== "RAW_VIDEO" &&
                                         t.repost_mode === "AFTER_POOL" && (
                                         <span className="inline-block max-w-full truncate rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-extrabold text-teal-800">
                                           {(t.repost_cycle_new ?? 0) > 0
@@ -10095,11 +10576,21 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
 
                                 {/* Kit Visual / Acordeão compacto para não alongar a lista */}
                                 {(() => {
-                                  const orderedPhotos = [...topicPhotos].sort(
-                                    (a, b) =>
-                                      new Date(a.created_at).getTime() -
-                                      new Date(b.created_at).getTime()
-                                  );
+                                  const isRawVideoTopic =
+                                    t.ai_photo_mode === "RAW_VIDEO";
+                                  const orderedPhotos = [...topicPhotos]
+                                    .filter((item) =>
+                                      isRawVideoTopic
+                                        ? (item.media_type || "IMAGE") ===
+                                          "VIDEO"
+                                        : (item.media_type || "IMAGE") !==
+                                          "VIDEO"
+                                    )
+                                    .sort(
+                                      (a, b) =>
+                                        new Date(a.created_at).getTime() -
+                                        new Date(b.created_at).getTime()
+                                    );
                                   const isPhotosExpanded =
                                     expandedPhotoTopicIds.includes(t.id);
                                   const previewPhotos = orderedPhotos.slice(
@@ -10121,37 +10612,56 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                                   key={ph.id}
                                                   type="button"
                                                   onClick={() =>
-                                                    setLightboxState({
-                                                      images: orderedPhotos.map(
-                                                        (item) =>
-                                                          item.enhanced_url ||
-                                                          item.original_url
-                                                      ),
-                                                      title: `${t.title} — Foto ${
-                                                        idx + 1
-                                                      }/${orderedPhotos.length}`,
-                                                      initialIndex: idx,
-                                                    })
+                                                    isRawVideoTopic
+                                                      ? setVideoPreviewModal({
+                                                          url: ph.original_url,
+                                                          title:
+                                                            ph.label ||
+                                                            `${t.title} — Vídeo ${idx + 1}`,
+                                                        })
+                                                      : setLightboxState({
+                                                          images:
+                                                            orderedPhotos.map(
+                                                              (item) =>
+                                                                item.enhanced_url ||
+                                                                item.original_url
+                                                            ),
+                                                          title: `${t.title} — Foto ${
+                                                            idx + 1
+                                                          }/${orderedPhotos.length}`,
+                                                          initialIndex: idx,
+                                                        })
                                                   }
-                                                  title="Ampliar foto"
-                                                  className={`h-7 w-7 overflow-hidden rounded border bg-slate-100 ${
+                                                  title={
+                                                    isRawVideoTopic
+                                                      ? "Assistir vídeo"
+                                                      : "Ampliar foto"
+                                                  }
+                                                  className={`relative h-7 w-7 overflow-hidden rounded border bg-slate-900 ${
                                                     ph.include_in_ai !== false
                                                       ? "border-slate-200"
                                                       : "border-slate-200 opacity-50"
                                                   }`}
                                                 >
-                                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                  <img
-                                                    src={
-                                                      ph.enhanced_url ||
-                                                      ph.original_url
-                                                    }
-                                                    alt={
-                                                      ph.label ||
-                                                      "Miniatura do assunto"
-                                                    }
-                                                    className="h-full w-full object-cover"
-                                                  />
+                                                  {ph.enhanced_url ||
+                                                  !isRawVideoTopic ? (
+                                                    /* eslint-disable-next-line @next/next/no-img-element */
+                                                    <img
+                                                      src={
+                                                        ph.enhanced_url ||
+                                                        ph.original_url
+                                                      }
+                                                      alt={
+                                                        ph.label ||
+                                                        "Miniatura do assunto"
+                                                      }
+                                                      className="h-full w-full object-cover"
+                                                    />
+                                                  ) : (
+                                                    <span className="flex h-full w-full items-center justify-center text-[9px] font-bold text-white">
+                                                      ▶
+                                                    </span>
+                                                  )}
                                                 </button>
                                               ))}
                                               {extraPhotosCount > 0 && (
@@ -10180,10 +10690,16 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                             {orderedPhotos.length === 0
                                               ? isPhotosExpanded
                                                 ? "Ocultar detalhes ▲"
-                                                : "Sem fotos (Detalhes ▼)"
+                                                : isRawVideoTopic
+                                                  ? "Sem vídeos (Detalhes ▼)"
+                                                  : "Sem fotos (Detalhes ▼)"
                                               : isPhotosExpanded
-                                                ? `Ocultar Fotos (${orderedPhotos.length}) ▲`
-                                                : `Gerenciar Fotos (${orderedPhotos.length}) ▼`}
+                                                ? isRawVideoTopic
+                                                  ? `Ocultar Vídeos (${orderedPhotos.length}) ▲`
+                                                  : `Ocultar Fotos (${orderedPhotos.length}) ▲`
+                                                : isRawVideoTopic
+                                                  ? `Gerenciar Vídeos (${orderedPhotos.length}) ▼`
+                                                  : `Gerenciar Fotos (${orderedPhotos.length}) ▼`}
                                           </button>
                                           {(() => {
                                             const activeCount =
@@ -10199,7 +10715,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                             if (activeCount === 0) return null;
                                             const isCompleted =
                                               usedCount >= activeCount &&
-                                              t.ai_photo_mode === "RAW_ART" &&
+                                              (t.ai_photo_mode === "RAW_ART" ||
+                                                isRawVideoTopic) &&
                                               t.raw_art_queue_mode ===
                                                 "PAUSE_WHEN_DONE";
                                             return (
@@ -10222,19 +10739,32 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                           {uploadingPhotoTopicId === t.id
                                             ? uploadingPhotoProgress ||
                                               "Enviando ao R2..."
-                                            : "+ Subir Foto(s)"}
+                                            : isRawVideoTopic
+                                              ? "+ Subir Vídeo(s) MP4"
+                                              : "+ Subir Foto(s)"}
                                           <input
                                             type="file"
-                                            accept="image/jpeg,image/png,image/webp,image/*"
+                                            accept={
+                                              isRawVideoTopic
+                                                ? "video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm"
+                                                : "image/jpeg,image/png,image/webp,image/*"
+                                            }
                                             multiple
                                             className="hidden"
                                             onChange={(e) => {
                                               const files = e.target.files;
                                               if (files && files.length > 0) {
-                                                void handleUploadTopicPhoto(
-                                                  t.id,
-                                                  Array.from(files)
-                                                );
+                                                if (isRawVideoTopic) {
+                                                  void handleUploadTopicVideos(
+                                                    t.id,
+                                                    Array.from(files)
+                                                  );
+                                                } else {
+                                                  void handleUploadTopicPhoto(
+                                                    t.id,
+                                                    Array.from(files)
+                                                  );
+                                                }
                                               }
                                               e.target.value = "";
                                             }}
@@ -10265,8 +10795,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                                 onClick={() =>
                                                   void handleResetTopicPhotoQueue(
                                                     t.id,
-                                                    t.ai_photo_mode ===
-                                                      "RAW_ART" &&
+                                                    (t.ai_photo_mode ===
+                                                      "RAW_ART" ||
+                                                      isRawVideoTopic) &&
                                                       t.raw_art_queue_mode ===
                                                         "PAUSE_WHEN_DONE" &&
                                                       !t.is_active
@@ -10282,7 +10813,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                             )}
                                           </div>
                                           <p className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600">
-                                            {PHOTO_UPLOAD_SPEC_TEXT}
+                                            {isRawVideoTopic
+                                              ? "Aceita MP4/MOV/WebM até 100 MB por vídeo (recomendado 1080×1920 H.264 até 40 MB). A capa é gerada automaticamente do vídeo, ou você pode clicar em 'Capa' em qualquer vídeo para subir uma capa personalizada. Vídeos acima de 60s são divididos automaticamente em partes de 59s nos Stories."
+                                              : PHOTO_UPLOAD_SPEC_TEXT}
                                           </p>
                                           {orderedPhotos.length > 0 && (() => {
                                             const activePhotoOrder = new Map<
@@ -10339,33 +10872,62 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                                             : "border-slate-200/70 opacity-60"
                                                         }`}
                                                       >
-                                                        <div className="group relative h-20 w-full overflow-hidden rounded bg-slate-100">
+                                                        <div className="group relative h-20 w-full overflow-hidden rounded bg-slate-900">
                                                           <button
                                                             type="button"
-                                                            onClick={
-                                                              openTopicPhotoLightbox
+                                                            onClick={() =>
+                                                              isRawVideoTopic
+                                                                ? setVideoPreviewModal(
+                                                                    {
+                                                                      url: ph.original_url,
+                                                                      title:
+                                                                        ph.label ||
+                                                                        `${t.title} — Vídeo ${phIdx + 1}`,
+                                                                    }
+                                                                  )
+                                                                : openTopicPhotoLightbox()
                                                             }
-                                                            title="Clique para ampliar a foto"
-                                                            className="block h-full w-full cursor-zoom-in"
+                                                            title={
+                                                              isRawVideoTopic
+                                                                ? "Clique para assistir o vídeo"
+                                                                : "Clique para ampliar a foto"
+                                                            }
+                                                            className="block h-full w-full cursor-pointer"
                                                           >
-                                                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                            <img
-                                                              src={
-                                                                ph.enhanced_url ||
-                                                                ph.original_url
-                                                              }
-                                                              alt={
-                                                                ph.label ||
-                                                                "Foto do assunto"
-                                                              }
-                                                              className="h-full w-full object-cover transition group-hover:scale-105"
-                                                            />
+                                                            {ph.enhanced_url ||
+                                                            !isRawVideoTopic ? (
+                                                              /* eslint-disable-next-line @next/next/no-img-element */
+                                                              <img
+                                                                src={
+                                                                  ph.enhanced_url ||
+                                                                  ph.original_url
+                                                                }
+                                                                alt={
+                                                                  ph.label ||
+                                                                  (isRawVideoTopic
+                                                                    ? "Capa do vídeo"
+                                                                    : "Foto do assunto")
+                                                                }
+                                                                className="h-full w-full object-cover transition group-hover:scale-105"
+                                                              />
+                                                            ) : (
+                                                              <span className="flex h-full w-full items-center justify-center text-xs font-bold text-white">
+                                                                ▶ Vídeo MP4
+                                                              </span>
+                                                            )}
                                                           </button>
                                                           <span className="pointer-events-none absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-bold text-white">
-                                                            {aiNum
-                                                              ? `#${aiNum} • `
-                                                              : ""}
-                                                            {roleShortLabel}
+                                                            {isRawVideoTopic
+                                                              ? `▶ ${formatVideoDuration(ph.duration_sec)}${
+                                                                  ph.size_bytes
+                                                                    ? ` • ${formatVideoSizeMb(ph.size_bytes)}`
+                                                                    : ""
+                                                                }`
+                                                              : `${
+                                                                  aiNum
+                                                                    ? `#${aiNum} • `
+                                                                    : ""
+                                                                }${roleShortLabel}`}
                                                           </span>
                                                           <span
                                                             className={`pointer-events-none absolute bottom-1 left-1 rounded px-1 text-[9px] font-bold text-white ${
@@ -10458,6 +11020,40 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                                               ? "Ativa na IA"
                                                               : "Pausada"}
                                                           </button>
+                                                          {isRawVideoTopic && (
+                                                            <label
+                                                              className={`cursor-pointer rounded bg-cyan-50 px-1.5 py-0.5 text-[9px] font-bold text-cyan-800 hover:bg-cyan-100 ${
+                                                                uploadingCoverPhotoId ===
+                                                                ph.id
+                                                                  ? "pointer-events-none opacity-60"
+                                                                  : ""
+                                                              }`}
+                                                              title="Enviar ou trocar a capa personalizada deste vídeo"
+                                                            >
+                                                              {uploadingCoverPhotoId ===
+                                                              ph.id
+                                                                ? "Enviando..."
+                                                                : "Capa"}
+                                                              <input
+                                                                type="file"
+                                                                accept="image/jpeg,image/png,image/webp,image/*"
+                                                                className="hidden"
+                                                                onChange={(e) => {
+                                                                  const file =
+                                                                    e.target
+                                                                      .files?.[0];
+                                                                  if (file) {
+                                                                    void handleUploadTopicVideoCover(
+                                                                      ph.id,
+                                                                      file
+                                                                    );
+                                                                  }
+                                                                  e.target.value =
+                                                                    "";
+                                                                }}
+                                                              />
+                                                            </label>
+                                                          )}
                                                           <button
                                                             type="button"
                                                             onClick={() =>
@@ -10995,9 +11591,24 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               ? "AI_FULL_CREATIVE"
                               : topicPhotoMode
                         }
-                        onChange={(e) =>
-                          setTopicPhotoMode(e.target.value as AIPhotoMode)
-                        }
+                        onChange={(e) => {
+                          const nextMode = e.target.value as AIPhotoMode;
+                          setTopicPhotoMode(nextMode);
+                          if (nextMode === "RAW_VIDEO") {
+                            setTopicFormat("SINGLE");
+                            setTopicPublishTargets((prev) => ({
+                              ...prev,
+                              ig_reels:
+                                prev.ig_reels || prev.fb_reels
+                                  ? prev.ig_reels
+                                  : true,
+                              fb_reels:
+                                prev.ig_reels || prev.fb_reels
+                                  ? prev.fb_reels
+                                  : true,
+                            }));
+                          }
+                        }}
                         className="w-full min-w-0 max-w-full truncate rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
                       >
                         <option value="NONE">
@@ -11011,12 +11622,15 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             3 - 100% IA (Prompt Livre)
                           </option>
                         )}
+                        <option value="RAW_VIDEO">
+                          4 - Vídeo Pronto (MP4 limpo)
+                        </option>
                       </select>
                     </div>
                     {!allowAiPhotoInPlan && (
                       <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
                         🔒 Criação/edição de imagem com IA (Foto com IA) bloqueada no plano{" "}
-                        <strong>{workspace.plan.name}</strong>. Use 1 - Padrão (Cards originais) ou 2 - Arte Pronta (Imagem limpa).
+                        <strong>{workspace.plan.name}</strong>. Use 1 - Padrão, 2 - Arte Pronta ou 4 - Vídeo Pronto.
                       </p>
                     )}
                     <p className="text-[11px] text-cyan-900/80">
@@ -11026,6 +11640,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           <strong>Prompt / Briefing</strong> comanda toda a arte
                           (sem layout fixo, preço ou logo forçados — se quiser texto,
                           preço ou botão na imagem, peça no próprio prompt).
+                        </>
+                      ) : topicPhotoMode === "RAW_VIDEO" ? (
+                        <>
+                          <strong>Modo 4 — Vídeo Pronto (MP4 limpo):</strong>{" "}
+                          publica seus vídeos MP4 na fila (até 100 MB cada, direto
+                          no R2) sem regravar mídia. Gera apenas legenda e hashtags
+                          com IA e divide vídeos &gt; 60s automaticamente em partes
+                          de 59s nos Stories.
                         </>
                       ) : topicPhotoMode === "RAW_ART" ? (
                         <>
@@ -11041,11 +11663,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         </>
                       )}
                     </p>
-                    {topicPhotoMode === "RAW_ART" && (
+                    {(topicPhotoMode === "RAW_ART" ||
+                      topicPhotoMode === "RAW_VIDEO") && (
                       <div className="min-w-0 max-w-full space-y-2.5 rounded-lg border border-cyan-200/80 bg-white/90 p-2.5">
                         <div>
                           <label className="block text-[11px] font-bold text-cyan-900">
-                            Ao terminar todas as fotos enviadas
+                            {topicPhotoMode === "RAW_VIDEO"
+                              ? "Ao terminar todos os vídeos enviados"
+                              : "Ao terminar todas as fotos enviadas"}
                           </label>
                           <select
                             value={topicRawArtQueueMode}
@@ -11060,8 +11685,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               Repetir a fila em loop (contínuo)
                             </option>
                             <option value="PAUSE_WHEN_DONE">
-                              Pausar assunto automaticamente quando todas forem
-                              postadas 1x
+                              {topicPhotoMode === "RAW_VIDEO"
+                                ? "Pausar assunto automaticamente quando todos forem postados 1x"
+                                : "Pausar assunto automaticamente quando todas forem postadas 1x"}
                             </option>
                           </select>
                         </div>
@@ -11075,10 +11701,15 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             className="mt-0.5 h-3.5 w-3.5 rounded border-cyan-300 text-indigo-600"
                           />
                           <span>
-                            <strong>Leitura visual da arte pela IA (Vision)</strong>
+                            <strong>
+                              {topicPhotoMode === "RAW_VIDEO"
+                                ? "Leitura visual da capa do vídeo pela IA (Vision)"
+                                : "Leitura visual da arte pela IA (Vision)"}
+                            </strong>
                             <span className="block text-[10px] text-slate-500">
-                              A IA lê a imagem da vez (produto, oferta e texto
-                              visível) para escrever uma legenda sob medida.
+                              {topicPhotoMode === "RAW_VIDEO"
+                                ? "A IA lê a capa do vídeo da vez (e a nota de contexto individual, se houver) para escrever uma legenda sob medida."
+                                : "A IA lê a imagem da vez (produto, oferta e texto visível) para escrever uma legenda sob medida."}
                             </span>
                           </span>
                         </label>
@@ -11185,7 +11816,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                     )
                   )}
 
-                  {topicPhotoMode !== "RAW_ART" && (
+                  {topicPhotoMode !== "RAW_ART" &&
+                    topicPhotoMode !== "RAW_VIDEO" && (
                     <div className="space-y-3 rounded-xl border border-teal-200 bg-teal-50/50 p-3.5">
                       <div>
                         <p className="text-xs font-extrabold text-teal-950">
@@ -11790,136 +12422,226 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                   <div className="min-w-0 max-w-full space-y-2.5 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-3 sm:p-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="min-w-0 break-words text-xs font-bold text-slate-700">
-                        Modo de Criação de Texto e Imagem
+                        Modo de Criação de Texto e{" "}
+                        {studioPhotoMode === "RAW_VIDEO" ? "Vídeo" : "Imagem"}
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {studioPhotoBase64 && (
-                          <button
-                            type="button"
-                            onClick={() => setStudioPhotoBase64(null)}
-                            className="rounded-lg bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
-                          >
-                            Remover Imagem
-                          </button>
-                        )}
-                        <label className="cursor-pointer rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700">
-                          Selecionar Imagem
-                          <input
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp,image/*"
-                            className="hidden"
-                            onChange={async (e) => {
-                              const f = e.target.files?.[0];
-                              e.target.value = "";
-                              if (!f) return;
-                              if (f.size > MAX_PHOTO_UPLOAD_BYTES) {
-                                setGlobalNotice({
-                                  type: "error",
-                                  text: "Imagem acima do limite máximo de 10 MB por foto. Reduza o arquivo antes de enviar.",
-                                });
-                                return;
-                              }
-                              const { base64, contentType, width, height } =
-                                await fileToBase64(f);
-                              if (width && height) {
-                                const dimError = validatePhotoDimensions(
-                                  width,
-                                  height,
-                                  f.name
-                                );
-                                if (dimError) {
-                                  setGlobalNotice({
-                                    type: "error",
-                                    text: dimError,
-                                  });
-                                  return;
-                                }
-                              }
-                              if (
-                                (!width ||
-                                  !height ||
-                                  base64.length >
-                                    MAX_SINGLE_REQUEST_BASE64_LEN) &&
-                                workspace
-                              ) {
-                                try {
-                                  const uploadPayload =
-                                    await preparePhotoUploadPayload({
-                                      file: f,
-                                      base64,
-                                      contentType,
-                                      companyId: workspace.company.id,
+                        {studioPhotoMode === "RAW_VIDEO" ? (
+                          <>
+                            {studioManualVideo && (
+                              <button
+                                type="button"
+                                onClick={() => setStudioManualVideo(null)}
+                                className="rounded-lg bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
+                              >
+                                Remover Vídeo
+                              </button>
+                            )}
+                            {studioPhotoBase64 && (
+                              <button
+                                type="button"
+                                onClick={() => setStudioPhotoBase64(null)}
+                                className="rounded-lg bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
+                              >
+                                Remover Capa
+                              </button>
+                            )}
+                            <label
+                              className={`cursor-pointer rounded-lg bg-cyan-50 px-2.5 py-1 text-[11px] font-bold text-cyan-800 hover:bg-cyan-100 ${
+                                uploadingStudioVideoProgress
+                                  ? "pointer-events-none opacity-60"
+                                  : ""
+                              }`}
+                            >
+                              {uploadingStudioVideoProgress ||
+                                "Selecionar Vídeo MP4"}
+                              <input
+                                type="file"
+                                accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = "";
+                                  if (f) void handleSelectStudioManualVideo(f);
+                                }}
+                              />
+                            </label>
+                            <label className="cursor-pointer rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100">
+                              Capa (opcional)
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp,image/*"
+                                className="hidden"
+                                onChange={async (e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = "";
+                                  if (!f) return;
+                                  if (f.size > MAX_PHOTO_UPLOAD_BYTES) {
+                                    setGlobalNotice({
+                                      type: "error",
+                                      text: "Capa acima do limite máximo de 10 MB.",
                                     });
-                                  const optRes = await fetch("/api/saas/state", {
-                                    method: "POST",
-                                    headers: {
-                                      "Content-Type": "application/json",
-                                    },
-                                    body: JSON.stringify({
-                                      action: "optimize_studio_photo",
-                                      companyId: workspace.company.id,
-                                      ...uploadPayload,
-                                    }),
-                                  });
-                                  const optData = (await optRes
-                                    .json()
-                                    .catch(() => ({}))) as {
-                                    dataUrl?: string;
-                                    contentType?: string;
-                                    error?: string;
-                                  };
-                                  if (!optRes.ok || !optData.dataUrl) {
-                                    throw new Error(
-                                      optData.error ||
-                                        `Não foi possível processar "${f.name}" (HTTP ${optRes.status}).`
-                                    );
+                                    return;
                                   }
-                                  setStudioPhotoBase64(optData.dataUrl);
-                                  setStudioPhotoType(
-                                    optData.contentType || "image/jpeg"
-                                  );
-                                } catch (optErr) {
-                                  setGlobalNotice({
-                                    type: "error",
-                                    text:
-                                      optErr instanceof Error
-                                        ? optErr.message
-                                        : "Erro ao processar foto no servidor.",
-                                  });
-                                  return;
-                                }
-                              } else {
-                                setStudioPhotoBase64(base64);
-                                setStudioPhotoType(contentType);
-                              }
-                              if (studioPhotoMode === "NONE") {
-                                setStudioPhotoMode("RAW_ART");
-                              }
-                            }}
-                          />
-                        </label>
+                                  const { base64, contentType } =
+                                    await fileToBase64(f);
+                                  setStudioPhotoBase64(base64);
+                                  setStudioPhotoType(contentType);
+                                }}
+                              />
+                            </label>
+                          </>
+                        ) : (
+                          <>
+                            {studioPhotoBase64 && (
+                              <button
+                                type="button"
+                                onClick={() => setStudioPhotoBase64(null)}
+                                className="rounded-lg bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
+                              >
+                                Remover Imagem
+                              </button>
+                            )}
+                            <label className="cursor-pointer rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700">
+                              Selecionar Imagem
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp,image/*"
+                                className="hidden"
+                                onChange={async (e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = "";
+                                  if (!f) return;
+                                  if (f.size > MAX_PHOTO_UPLOAD_BYTES) {
+                                    setGlobalNotice({
+                                      type: "error",
+                                      text: "Imagem acima do limite máximo de 10 MB por foto. Reduza o arquivo antes de enviar.",
+                                    });
+                                    return;
+                                  }
+                                  const { base64, contentType, width, height } =
+                                    await fileToBase64(f);
+                                  if (width && height) {
+                                    const dimError = validatePhotoDimensions(
+                                      width,
+                                      height,
+                                      f.name
+                                    );
+                                    if (dimError) {
+                                      setGlobalNotice({
+                                        type: "error",
+                                        text: dimError,
+                                      });
+                                      return;
+                                    }
+                                  }
+                                  if (
+                                    (!width ||
+                                      !height ||
+                                      base64.length >
+                                        MAX_SINGLE_REQUEST_BASE64_LEN) &&
+                                    workspace
+                                  ) {
+                                    try {
+                                      const uploadPayload =
+                                        await preparePhotoUploadPayload({
+                                          file: f,
+                                          base64,
+                                          contentType,
+                                          companyId: workspace.company.id,
+                                        });
+                                      const optRes = await fetch(
+                                        "/api/saas/state",
+                                        {
+                                          method: "POST",
+                                          headers: {
+                                            "Content-Type": "application/json",
+                                          },
+                                          body: JSON.stringify({
+                                            action: "optimize_studio_photo",
+                                            companyId: workspace.company.id,
+                                            ...uploadPayload,
+                                          }),
+                                        }
+                                      );
+                                      const optData = (await optRes
+                                        .json()
+                                        .catch(() => ({}))) as {
+                                        dataUrl?: string;
+                                        contentType?: string;
+                                        error?: string;
+                                      };
+                                      if (!optRes.ok || !optData.dataUrl) {
+                                        throw new Error(
+                                          optData.error ||
+                                            `Não foi possível processar "${f.name}" (HTTP ${optRes.status}).`
+                                        );
+                                      }
+                                      setStudioPhotoBase64(optData.dataUrl);
+                                      setStudioPhotoType(
+                                        optData.contentType || "image/jpeg"
+                                      );
+                                    } catch (optErr) {
+                                      setGlobalNotice({
+                                        type: "error",
+                                        text:
+                                          optErr instanceof Error
+                                            ? optErr.message
+                                            : "Erro ao processar foto no servidor.",
+                                      });
+                                      return;
+                                    }
+                                  } else {
+                                    setStudioPhotoBase64(base64);
+                                    setStudioPhotoType(contentType);
+                                  }
+                                  if (studioPhotoMode === "NONE") {
+                                    setStudioPhotoMode("RAW_ART");
+                                  }
+                                }}
+                              />
+                            </label>
+                          </>
+                        )}
                       </div>
                     </div>
                     <p className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600">
-                      {PHOTO_UPLOAD_SPEC_TEXT}
+                      {studioPhotoMode === "RAW_VIDEO"
+                        ? "Aceita MP4/MOV/WebM até 100 MB por vídeo (envio direto ao R2). Se não selecionar um vídeo manual, o Estúdio usa o próximo vídeo da fila do Assunto selecionado. A capa é gerada automaticamente ou você pode subir uma capa opcional."
+                        : PHOTO_UPLOAD_SPEC_TEXT}
                     </p>
-                    {studioPhotoBase64 && (
+                    {studioPhotoMode === "RAW_VIDEO" && studioManualVideo && (
                       <p className="text-[11px] font-semibold text-emerald-700">
-                        Imagem manual carregada pronta para envio ao R2 (substitui o kit do assunto neste post)!
+                        Vídeo manual pronto: {studioManualVideo.name} (
+                        {formatVideoDuration(studioManualVideo.durationSec)} •{" "}
+                        {formatVideoSizeMb(studioManualVideo.sizeBytes)})
                       </p>
                     )}
-                    {!studioPhotoBase64 &&
+                    {studioPhotoBase64 && (
+                      <p className="text-[11px] font-semibold text-emerald-700">
+                        {studioPhotoMode === "RAW_VIDEO"
+                          ? "Capa personalizada carregada (substitui a capa automática do vídeo neste post)!"
+                          : "Imagem manual carregada pronta para envio ao R2 (substitui o kit do assunto neste post)!"}
+                      </p>
+                    )}
+                    {(studioPhotoMode === "RAW_VIDEO"
+                      ? !studioManualVideo
+                      : !studioPhotoBase64) &&
                       studioTopicId !== "__free__" &&
                       !(
                         studioPhotoMode === "AI_FULL_CREATIVE" &&
                         studioPhotoUsageMode === "NO_PHOTO"
                       ) &&
                       (() => {
+                        const isStudioRawVideo = studioPhotoMode === "RAW_VIDEO";
                         const activeTopicKit = (workspace?.photos || [])
                           .filter(
                             (p) =>
                               p.topic_id === studioTopicId &&
-                              p.include_in_ai !== false
+                              p.include_in_ai !== false &&
+                              (isStudioRawVideo
+                                ? (p.media_type || "IMAGE") === "VIDEO"
+                                : (p.media_type || "IMAGE") !== "VIDEO")
                           )
                           .sort(
                             (a, b) =>
@@ -11930,14 +12652,15 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                         return (
                           <div className="rounded-lg border border-cyan-200 bg-cyan-50/70 p-2">
                             <p className="text-[11px] font-semibold text-cyan-900">
-                              Kit Visual deste assunto ({activeTopicKit.length}{" "}
-                              foto(s) ativa(s)
-                              {isCreativeAiPhotoMode(studioPhotoMode)
-                                ? studioPhotoUsageMode === "SINGLE_QUEUE"
-                                  ? ", 1 foto da fila por geração"
-                                  : `, até ${Math.min(6, activeTopicKit.length)} sorteadas em rodízio na IA`
-                                : ", em sequência sem repetição"}
-                              ):
+                              {isStudioRawVideo
+                                ? `Fila de Vídeos deste assunto (${activeTopicKit.length} vídeo(s) ativo(s), em sequência sem repetição):`
+                                : `Kit Visual deste assunto (${activeTopicKit.length} foto(s) ativa(s)${
+                                    isCreativeAiPhotoMode(studioPhotoMode)
+                                      ? studioPhotoUsageMode === "SINGLE_QUEUE"
+                                        ? ", 1 foto da fila por geração"
+                                        : `, até ${Math.min(6, activeTopicKit.length)} sorteadas em rodízio na IA`
+                                      : ", em sequência sem repetição"
+                                  }):`}
                             </p>
                             <div className="mt-1.5 flex flex-wrap gap-1.5">
                               {activeTopicKit.map((kp, kIdx) => (
@@ -11945,46 +12668,50 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                   key={kp.id}
                                   type="button"
                                   onClick={() =>
-                                    setLightboxState({
-                                      images: activeTopicKit.map(
-                                        (item) =>
-                                          item.enhanced_url ||
-                                          item.original_url
-                                      ),
-                                      title: kp.label || `Kit Visual — Foto #${kIdx + 1}`,
-                                      initialIndex: kIdx,
-                                    })
+                                    isStudioRawVideo
+                                      ? setVideoPreviewModal({
+                                          url: kp.original_url,
+                                          title:
+                                            kp.label ||
+                                            `Fila de Vídeos — Vídeo #${kIdx + 1}`,
+                                        })
+                                      : setLightboxState({
+                                          images: activeTopicKit.map(
+                                            (item) =>
+                                              item.enhanced_url ||
+                                              item.original_url
+                                          ),
+                                          title:
+                                            kp.label ||
+                                            `Kit Visual — Foto #${kIdx + 1}`,
+                                          initialIndex: kIdx,
+                                        })
                                   }
-                                  className="group relative h-10 w-10 cursor-zoom-in overflow-hidden rounded border border-cyan-200 bg-white"
+                                  className="group relative h-10 w-10 cursor-pointer overflow-hidden rounded border border-cyan-200 bg-slate-900"
                                   title={
-                                    kp.label
-                                      ? `${kp.label} — Clique para ampliar`
-                                      : `Foto #${kIdx + 1} — Clique para ampliar`
+                                    isStudioRawVideo
+                                      ? `${kp.label || `Vídeo #${kIdx + 1}`} — Clique para assistir`
+                                      : kp.label
+                                        ? `${kp.label} — Clique para ampliar`
+                                        : `Foto #${kIdx + 1} — Clique para ampliar`
                                   }
                                 >
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
-                                    src={kp.enhanced_url || kp.original_url}
-                                    alt={kp.label || `Ref ${kIdx + 1}`}
-                                    className="h-full w-full object-cover transition group-hover:scale-105"
-                                  />
+                                  {kp.enhanced_url || !isStudioRawVideo ? (
+                                    /* eslint-disable-next-line @next/next/no-img-element */
+                                    <img
+                                      src={kp.enhanced_url || kp.original_url}
+                                      alt={kp.label || `Ref ${kIdx + 1}`}
+                                      className="h-full w-full object-cover transition group-hover:scale-105"
+                                    />
+                                  ) : (
+                                    <span className="flex h-full w-full items-center justify-center text-xs font-bold text-white">
+                                      ▶
+                                    </span>
+                                  )}
                                   <span className="pointer-events-none absolute bottom-0 left-0 bg-slate-900/75 px-1 text-[8px] font-bold text-white">
-                                    #{kIdx + 1}
-                                  </span>
-                                  <span className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-slate-900/80 text-white">
-                                    <svg
-                                      xmlns="http://www.w3.org/2000/svg"
-                                      viewBox="0 0 24 24"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      strokeWidth="2.5"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                      className="h-2 w-2"
-                                    >
-                                      <circle cx="11" cy="11" r="7" />
-                                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                                    </svg>
+                                    {isStudioRawVideo
+                                      ? `▶ ${formatVideoDuration(kp.duration_sec)}`
+                                      : `#${kIdx + 1}`}
                                   </span>
                                 </button>
                               ))}
@@ -12002,9 +12729,26 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             ? "AI_FULL_CREATIVE"
                             : studioPhotoMode
                       }
-                      onChange={(e) =>
-                        setStudioPhotoMode(e.target.value as AIPhotoMode)
-                      }
+                      onChange={(e) => {
+                        const nextMode = e.target.value as AIPhotoMode;
+                        setStudioPhotoMode(nextMode);
+                        if (nextMode === "RAW_VIDEO") {
+                          setStudioFormat("SINGLE");
+                          setStudioPublishTargets((prev) => ({
+                            ...prev,
+                            ig_reels:
+                              prev.ig_reels || prev.fb_reels
+                                ? prev.ig_reels
+                                : true,
+                            fb_reels:
+                              prev.ig_reels || prev.fb_reels
+                                ? prev.fb_reels
+                                : true,
+                          }));
+                        } else {
+                          setStudioManualVideo(null);
+                        }
+                      }}
                       className="w-full max-w-full truncate rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
                     >
                       <option value="NONE">
@@ -12018,11 +12762,14 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                           3 - 100% IA (Prompt Livre)
                         </option>
                       )}
+                      <option value="RAW_VIDEO">
+                        4 - Vídeo Pronto (MP4 limpo)
+                      </option>
                     </select>
                     {!allowAiPhotoInPlan && (
                       <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
                         🔒 Foto/Criativo com IA bloqueado no plano{" "}
-                        <strong>{workspace.plan.name}</strong>. Use 1 - Padrão (Cards originais) ou 2 - Arte Pronta (Imagem limpa).
+                        <strong>{workspace.plan.name}</strong>. Use 1 - Padrão, 2 - Arte Pronta ou 4 - Vídeo Pronto.
                       </p>
                     )}
                     {isCreativeAiPhotoMode(studioPhotoMode) && (
@@ -12354,9 +13101,55 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                             : null,
                         ].filter(Boolean);
 
+                        const isRawVideoPreview = Boolean(
+                          studioPreview.post.is_raw_video
+                        );
+
                         return (
                           <div className="space-y-4">
-                            {feedUrls.length > 0 && (
+                            {isRawVideoPreview && activeVideoUrl && (
+                              <div className="space-y-3 rounded-2xl border border-purple-200 bg-purple-50/50 p-3.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-xs font-extrabold text-purple-950">
+                                    Prévia Vídeo Pronto MP4
+                                  </span>
+                                  <a
+                                    href={activeVideoUrl}
+                                    download
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs transition hover:bg-purple-700"
+                                  >
+                                    <DownloadIcon className="h-3.5 w-3.5" />
+                                    Baixar Vídeo MP4
+                                  </a>
+                                </div>
+                                <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
+                                  <video
+                                    src={activeVideoUrl}
+                                    controls
+                                    playsInline
+                                    preload="metadata"
+                                    className="aspect-[9/16] max-h-96 rounded-xl border border-purple-200 bg-black shadow-md"
+                                  />
+                                  {feedUrls[0] && (
+                                    <div className="w-36 shrink-0 space-y-1.5">
+                                      <p className="text-[11px] font-bold text-purple-900">
+                                        Capa do Vídeo (Reels &amp; miniatura)
+                                      </p>
+                                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                                      <img
+                                        src={feedUrls[0]}
+                                        alt="Capa do vídeo"
+                                        className="w-full rounded-xl border border-purple-200 object-cover shadow-xs"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {!isRawVideoPreview && feedUrls.length > 0 && (
                               <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-extrabold text-slate-900">
@@ -12444,7 +13237,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               </div>
                             )}
 
-                            {hasVerticalTarget && verticalUrls.length > 0 && (
+                            {!isRawVideoPreview &&
+                              hasVerticalTarget &&
+                              verticalUrls.length > 0 && (
                               <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-3.5">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-extrabold text-indigo-950">
@@ -12531,7 +13326,8 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               </div>
                             )}
 
-                            {hasVerticalTarget &&
+                            {!isRawVideoPreview &&
+                              hasVerticalTarget &&
                               verticalUrls.length === 0 &&
                               feedUrls.length > 0 && (
                                 <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3.5 text-xs text-indigo-900">
@@ -12545,7 +13341,7 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                 </div>
                               )}
 
-                            {activeVideoUrl && (
+                            {!isRawVideoPreview && activeVideoUrl && (
                               <div className="space-y-2.5 rounded-2xl border border-purple-200 bg-purple-50/50 p-3.5">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-extrabold text-purple-950">
@@ -14972,18 +15768,29 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                               className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-slate-50/60 p-4"
                             >
                               <div className="flex flex-col gap-3 sm:flex-row sm:gap-4">
-                                {p.image_urls_json[0] && (
+                                {p.image_urls_json[0] ? (
                                   <div className="relative h-28 w-28 shrink-0 overflow-hidden rounded-xl border border-slate-200">
                                     <button
                                       type="button"
                                       onClick={() =>
-                                        setLightboxState({
-                                          images: p.image_urls_json,
-                                          title: p.headline,
-                                        })
+                                        p.content_json?.video_url &&
+                                        p.content_json?.is_raw_video
+                                          ? setVideoPreviewModal({
+                                              url: p.content_json.video_url,
+                                              title: p.headline,
+                                            })
+                                          : setLightboxState({
+                                              images: p.image_urls_json,
+                                              title: p.headline,
+                                            })
                                       }
                                       className="block h-full w-full cursor-zoom-in"
-                                      title="Clique para ampliar a imagem"
+                                      title={
+                                        p.content_json?.video_url &&
+                                        p.content_json?.is_raw_video
+                                          ? "Clique para assistir o vídeo"
+                                          : "Clique para ampliar a imagem"
+                                      }
                                     >
                                       {/* eslint-disable-next-line @next/next/no-img-element */}
                                       <img
@@ -14998,7 +15805,9 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       )}
                                       {p.content_json?.video_url && (
                                         <span className="absolute bottom-1 left-1 rounded bg-purple-700/90 px-1.5 py-0.5 text-[9px] font-bold text-white shadow-xs">
-                                          Reels MP4
+                                          {p.content_json?.is_raw_video
+                                            ? "▶ Vídeo MP4"
+                                            : "Reels MP4"}
                                         </span>
                                       )}
                                     </button>
@@ -15030,7 +15839,24 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
                                       <DownloadIcon className="h-3.5 w-3.5" />
                                     </button>
                                   </div>
-                                )}
+                                ) : p.content_json?.video_url ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setVideoPreviewModal({
+                                        url: p.content_json!.video_url!,
+                                        title: p.headline,
+                                      })
+                                    }
+                                    title="Clique para assistir o vídeo"
+                                    className="flex h-28 w-28 shrink-0 flex-col items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-white transition hover:bg-slate-800"
+                                  >
+                                    <span className="text-xl">▶</span>
+                                    <span className="mt-1 text-[10px] font-bold">
+                                      Vídeo MP4
+                                    </span>
+                                  </button>
+                                ) : null}
                                 <div className="min-w-0 flex-1 space-y-1 text-xs">
                                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                                     <div className="flex flex-wrap items-center gap-1.5">
@@ -16389,6 +17215,42 @@ REELS_AUDIO_CORPORATE_URL=https://pub-SEU_BUCKET.r2.dev/audio/corporate.mp3`}
           </div>
         );
       })()}
+
+      {videoPreviewModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+          onClick={() => setVideoPreviewModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+              <p className="truncate text-xs font-bold text-white">
+                {videoPreviewModal.title}
+              </p>
+              <button
+                type="button"
+                onClick={() => setVideoPreviewModal(null)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-700"
+              >
+                Fechar
+              </button>
+            </div>
+            <div className="bg-black">
+              <video
+                src={videoPreviewModal.url}
+                controls
+                autoPlay
+                playsInline
+                className="max-h-[75vh] w-full"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       <DoubleConfirmDeleteModal
         request={deleteConfirmRequest}

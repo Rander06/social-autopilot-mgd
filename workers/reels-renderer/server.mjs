@@ -306,6 +306,76 @@ async function renderReelVideo(body) {
   }
 }
 
+async function trimVideoSegment(body) {
+  const videoUrl =
+    typeof body.videoUrl === "string" && /^https?:\/\//i.test(body.videoUrl)
+      ? body.videoUrl.trim()
+      : "";
+  if (!videoUrl) {
+    throw new Error("Informe uma URL de vídeo válida em videoUrl.");
+  }
+  const startSec = Math.max(0, Number(body.startSec) || 0);
+  const durationSec = Math.max(2, Math.min(58, Number(body.durationSec) || 58));
+
+  const jobDir = path.join(
+    os.tmpdir(),
+    `trim-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`
+  );
+  await fs.mkdir(jobDir, { recursive: true });
+
+  try {
+    const srcPath = path.join(jobDir, "source.mp4");
+    const outPath = path.join(jobDir, "segment.mp4");
+    await downloadToFile(videoUrl, srcPath, 90_000);
+
+    // Re-encode compatível com Instagram Stories (30fps CFR, H.264/AAC, yuv420p, <= 58s e dimensões pares)
+    await runFfmpeg(
+      [
+        "-ss",
+        String(startSec),
+        "-i",
+        srcPath,
+        "-t",
+        String(durationSec),
+        "-threads",
+        "0",
+        "-vf",
+        "scale='min(1080,trunc(iw/2)*2)':-2",
+        "-r",
+        "30",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "24",
+        "-maxrate",
+        "3500k",
+        "-bufsize",
+        "7000k",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-ar",
+        "44100",
+        "-ac",
+        "2",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        outPath,
+      ],
+      150_000
+    );
+
+    return await fs.readFile(outPath);
+  } finally {
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && (req.url === "/" || req.url === "/health")) {
     return sendJson(res, 200, { ok: true, service: "pilotflow-reels-renderer" });
@@ -331,6 +401,31 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, 500, {
         error: err instanceof Error ? err.message : "Erro ao renderizar MP4.",
+      });
+    }
+    return;
+  }
+
+  if (req.method === "POST" && req.url === "/trim") {
+    if (WORKER_SECRET) {
+      const auth = String(req.headers.authorization || "");
+      const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      if (token !== WORKER_SECRET) {
+        return sendJson(res, 401, { error: "Unauthorized" });
+      }
+    }
+
+    try {
+      const body = await readJsonBody(req);
+      const mp4Buffer = await trimVideoSegment(body);
+      res.writeHead(200, {
+        "Content-Type": "video/mp4",
+        "Content-Length": String(mp4Buffer.length),
+      });
+      res.end(mp4Buffer);
+    } catch (err) {
+      return sendJson(res, 500, {
+        error: err instanceof Error ? err.message : "Erro ao cortar vídeo MP4.",
       });
     }
     return;
