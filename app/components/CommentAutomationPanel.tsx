@@ -72,7 +72,6 @@ export function CommentAutomationPanel({
   topics,
   isDemoAccount = false,
   onOpenSettings,
-  onOpenMonitor,
   onLogsViewed,
   onNotice,
 }: CommentAutomationPanelProps) {
@@ -540,41 +539,46 @@ export function CommentAutomationPanel({
               comentar suas palavras-chave.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {onOpenMonitor && (
-              <button
-                type="button"
-                onClick={onOpenMonitor}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
-              >
-                Ver Aba Comentários →
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={busyAction !== null}
-              onClick={() =>
-                void postAction(
-                  "toggle_enabled",
-                  { enabled: !state?.enabled },
-                  !state?.enabled
-                    ? "Automação de Comentários ativada para esta empresa!"
-                    : "Automação de Comentários desligada."
-                )
-              }
-              className={`rounded-xl px-4 py-2 text-xs font-extrabold shadow-xs transition disabled:opacity-60 ${
-                state?.enabled
-                  ? "border border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700"
-                  : "border border-slate-300 bg-slate-200 text-slate-800 hover:bg-slate-300"
-              }`}
-            >
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(state?.enabled)}
+            disabled={busyAction !== null}
+            onClick={() =>
+              void postAction(
+                "toggle_enabled",
+                { enabled: !state?.enabled },
+                !state?.enabled
+                  ? "Automação de Comentários ativada para esta empresa!"
+                  : "Automação de Comentários desligada."
+              )
+            }
+            className={`inline-flex items-center gap-3 rounded-xl border px-3.5 py-2 text-xs font-extrabold transition disabled:opacity-60 ${
+              state?.enabled
+                ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-50"
+                : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            <span>
               {busyAction === "toggle_enabled"
                 ? "Salvando..."
                 : state?.enabled
-                  ? "Ativado (Clique p/ desligar)"
-                  : "Desligado (Clique p/ ativar)"}
-            </button>
-          </div>
+                  ? "Auto-DM Ativado"
+                  : "Auto-DM Desligado"}
+            </span>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                state?.enabled ? "bg-emerald-500" : "bg-slate-300"
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
+                  state?.enabled ? "translate-x-5" : "translate-x-0.5"
+                }`}
+              />
+            </span>
+          </button>
         </div>
 
         {/* Bloco recolhível: Configuração do Webhook na Meta */}
